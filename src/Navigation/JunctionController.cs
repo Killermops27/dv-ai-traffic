@@ -186,8 +186,10 @@ namespace AITraffic.Navigation
 
                 // 1. Strict Physical Occupancy Safety Interlock: NEVER throw a switch under rolling stock!
                 Trainset requesterTrainset = GetTrainsetFromRequester(requester);
+                var reqEngForParked = requester as AITraffic.Driver.AIEngineer;
+                Trainset secondaryAllowed = (reqEngForParked != null) ? reqEngForParked.RunAroundParkedTrainset : null;
                 TrainCar occupyingCar;
-                if (IsJunctionPhysicallyOccupied(junction, out occupyingCar, requesterTrainset))
+                if (IsJunctionPhysicallyOccupied(junction, out occupyingCar, requesterTrainset, secondaryAllowed))
                 {
                     float now = Time.time;
                     float lastLog;
@@ -300,10 +302,12 @@ namespace AITraffic.Navigation
 
             lock (_lock)
             {
+                Trainset requesterTrainset = GetTrainsetFromRequester(requester);
+                var reqEngLock = requester as AITraffic.Driver.AIEngineer;
+                Trainset secondaryAllowed = (reqEngLock != null) ? reqEngLock.RunAroundParkedTrainset : null;
                 TrainCar occupyingCar;
-                if (IsJunctionPhysicallyOccupied(junction, out occupyingCar))
+                if (IsJunctionPhysicallyOccupied(junction, out occupyingCar, null, secondaryAllowed))
                 {
-                    Trainset requesterTrainset = GetTrainsetFromRequester(requester);
                     // If the switch is physically occupied, ONLY the train that is occupying it can hold/refresh the lock!
                     if (requesterTrainset == null || occupyingCar == null || occupyingCar.trainset != requesterTrainset)
                     {
@@ -318,7 +322,6 @@ namespace AITraffic.Navigation
                     bool protectLock = eng.ShouldProtectJunctionLock(junction);
                     if (!rideAlong && !protectLock)
                     {
-                        Trainset requesterTrainset = GetTrainsetFromRequester(requester);
                         if (SignalRegistry.IsJunctionOccupiedByPlayer(junction, requesterTrainset))
                         {
                             return false;
@@ -341,9 +344,16 @@ namespace AITraffic.Navigation
                         return true;
                     }
 
-                    if (lockInfo.IsExpired)
+                    var holderEngLock = lockInfo.Requester as AITraffic.Driver.AIEngineer;
+                    if (holderEngLock != null && holderEngLock.IsTurnaroundActive && !holderEngLock.ShouldProtectJunctionLock(junction))
                     {
-                        if (IsJunctionPhysicallyOccupied(junction))
+                        CancelTrainPassing(holderEngLock, junction);
+                        if (_activeLocks.ContainsKey(junction)) ReleaseJunctionInternal(junction, lockInfo.Requester);
+                    }
+                    else if (lockInfo.IsExpired)
+                    {
+                        TrainCar expOccCar;
+                        if (IsJunctionPhysicallyOccupied(junction, out expOccCar, requesterTrainset, secondaryAllowed))
                         {
                             // Previous train is still physically occupying the switch; extend protection!
                             lockInfo.ExpirationTime = Time.time + 15f;
@@ -351,14 +361,18 @@ namespace AITraffic.Navigation
                         }
                         ReleaseJunctionInternal(junction, lockInfo.Requester);
                     }
-                    else if (!IsJunctionPhysicallyOccupied(junction) && CanAIPreemptJunctionLock(junction, lockInfo.Requester as AITraffic.Driver.AIEngineer, requester as AITraffic.Driver.AIEngineer))
-                    {
-                        // CRITICAL INVARIANT [JNC-09]: Allow signal-reserving or higher-priority AI train to preempt stationary/unprotected AI lock holder
-                        ReleaseJunctionInternal(junction, lockInfo.Requester);
-                    }
                     else
                     {
-                        return false;
+                        TrainCar preemptOccCar;
+                        if (!IsJunctionPhysicallyOccupied(junction, out preemptOccCar, requesterTrainset, secondaryAllowed) && CanAIPreemptJunctionLock(junction, lockInfo.Requester as AITraffic.Driver.AIEngineer, requester as AITraffic.Driver.AIEngineer))
+                        {
+                            // CRITICAL INVARIANT [JNC-09]: Allow signal-reserving or higher-priority AI train to preempt stationary/unprotected AI lock holder
+                            ReleaseJunctionInternal(junction, lockInfo.Requester);
+                        }
+                        else
+                        {
+                            return false;
+                        }
                     }
                 }
 
@@ -421,8 +435,11 @@ namespace AITraffic.Navigation
                         }
 
                         // Absolute physical safety invariant 2: Never release if rolling stock is physically occupying junction!
+                        var relEng = lockInfo.Requester as AITraffic.Driver.AIEngineer;
+                        Trainset relSec = (relEng != null) ? relEng.RunAroundParkedTrainset : null;
+                        Trainset relReqTs = (relEng != null && relEng.TrainCar != null && relEng.IsTurnaroundActive && !relEng.ShouldProtectJunctionLock(junction)) ? relEng.TrainCar.trainset : null;
                         TrainCar occupyingCar;
-                        if (IsJunctionPhysicallyOccupied(junction, out occupyingCar))
+                        if (IsJunctionPhysicallyOccupied(junction, out occupyingCar, relReqTs, relSec))
                         {
                             return; // Retain lock while wheels/cars are physically on the switch
                         }
@@ -494,9 +511,27 @@ namespace AITraffic.Navigation
                             return false;
                         }
 
+                        Trainset engReqTs = (eng.TrainCar != null) ? eng.TrainCar.trainset : null;
+                        Trainset engSecTs = eng.RunAroundParkedTrainset;
+
+                        // CRITICAL INVARIANT [WRK-13]: When a turnaround worker yields to the player (Co-Pilot Standby, blocked alert,
+                        // stationary E-stop, or player signal), allow manual switching unless wheels physically foul the 7m blade zone or straddle/span.
+                        if (eng.IsTurnaroundActive && !eng.ShouldProtectJunctionLock(junction))
+                        {
+                            TrainCar bladeOrExternalOcc;
+                            if (IsJunctionPhysicallyOccupied(junction, out bladeOrExternalOcc, engReqTs, engSecTs))
+                            {
+                                return true;
+                            }
+                            CancelTrainPassing(eng, junction);
+                            ReleaseJunctionInternal(junction, lockInfo.Requester);
+                            return false;
+                        }
+
                         // Absolute physical safety: While train is actively monitored traversing switch or physically occupying it,
                         // lock is 100% protected against player or opposing train intervention!
-                        if (IsJunctionMonitoredForClearance(junction, eng) || IsJunctionPhysicallyOccupied(junction))
+                        TrainCar occForLock;
+                        if (IsJunctionMonitoredForClearance(junction, eng) || IsJunctionPhysicallyOccupied(junction, out occForLock, null, engSecTs))
                         {
                             return true;
                         }
@@ -714,10 +749,13 @@ namespace AITraffic.Navigation
 
             lock (_lock)
             {
+                Trainset requesterTrainset = GetTrainsetFromRequester(requester);
+                var reqEngOther = requester as AITraffic.Driver.AIEngineer;
+                Trainset secondaryAllowed = (reqEngOther != null) ? reqEngOther.RunAroundParkedTrainset : null;
+
                 JunctionLockInfo lockInfo;
                 if (_activeLocks.TryGetValue(junction, out lockInfo))
                 {
-                    Trainset requesterTrainset = GetTrainsetFromRequester(requester);
                     Trainset lockHolderTrainset = GetTrainsetFromRequester(lockInfo.Requester);
 
                     // If requester belongs to the same trainset as the lock holder, it's not locked by "other"
@@ -732,18 +770,31 @@ namespace AITraffic.Navigation
                     }
 
                     // Player Signal Priority: If reserved by player signal, immediately purge AI lock and allow player alignment UNLESS AI is actively moving at speed in this block!
+                    var holderEng = lockInfo.Requester as AITraffic.Driver.AIEngineer;
                     if (SignalRegistry.IsJunctionReservedByPlayerSignal(junction))
                     {
-                        var eng = lockInfo.Requester as AITraffic.Driver.AIEngineer;
-                        if (eng != null && !eng.ShouldProtectJunctionLock(junction))
+                        if (holderEng != null && !holderEng.ShouldProtectJunctionLock(junction))
                         {
                             ReleaseJunctionInternal(junction, lockInfo.Requester);
                             return false;
                         }
                     }
 
+                    // CRITICAL INVARIANT [JNC-05, WRK-13]: If the lock holder is a turnaround worker that has yielded
+                    // (Co-Pilot Standby, 30s blocked alert, stationary E-stop, or passed switch) and is clear of 7m blades/straddling,
+                    // release the lock so opposing ambient AI trains and the player are never deadlocked, while still checking
+                    // physical occupancy (incl. 7-35m active-route frog zone for unrelated requesters) before returning false.
+                    if (holderEng != null && holderEng.IsTurnaroundActive && !holderEng.ShouldProtectJunctionLock(junction))
+                    {
+                        CancelTrainPassing(holderEng, junction);
+                        if (_activeLocks.ContainsKey(junction)) ReleaseJunctionInternal(junction, lockInfo.Requester);
+                        TrainCar yieldOccCar;
+                        return IsJunctionPhysicallyOccupied(junction, out yieldOccCar, requesterTrainset, secondaryAllowed);
+                    }
+
                     // If the switch is physically occupied, lock MUST be preserved and extended!
-                    if (IsJunctionPhysicallyOccupied(junction))
+                    TrainCar activeOccCar;
+                    if (IsJunctionPhysicallyOccupied(junction, out activeOccCar, requesterTrainset, secondaryAllowed))
                     {
                         lockInfo.ExpirationTime = Mathf.Max(lockInfo.ExpirationTime, Time.time + 30f);
                         return true;
@@ -762,7 +813,6 @@ namespace AITraffic.Navigation
                     }
 
                     // Deadlock defense-in-depth: If the lock holder is an AIEngineer that is stopped and blocked by an obstacle ahead:
-                    var holderEng = lockInfo.Requester as AITraffic.Driver.AIEngineer;
                     if (holderEng != null && holderEng.CurrentSpeedKmh < 1.5f && holderEng.DistanceToObstacle < 150f)
                     {
                         // The lock holder is blocked and unable to move; do not block other agents from aligning switch to clear out
@@ -798,9 +848,8 @@ namespace AITraffic.Navigation
 
                 // Fallback: If not in _activeLocks, but is physically occupied by a train other than requester:
                 TrainCar occupyingCar;
-                if (IsJunctionPhysicallyOccupied(junction, out occupyingCar))
+                if (IsJunctionPhysicallyOccupied(junction, out occupyingCar, requesterTrainset, secondaryAllowed))
                 {
-                    Trainset requesterTrainset = GetTrainsetFromRequester(requester);
                     if (occupyingCar != null && occupyingCar.trainset != null)
                     {
                         if (requesterTrainset == null || occupyingCar.trainset != requesterTrainset)
@@ -974,7 +1023,7 @@ namespace AITraffic.Navigation
         /// <summary>
         /// Automatically manages the junction switch lock until the rear bogie of the train clears the switch.
         /// </summary>
-        public void RegisterTrainPassing(object trainRequester, Junction junction, Bogie rearBogie, RailTrack destinationTrack, float timeoutSeconds = 60f)
+        public void RegisterTrainPassing(object trainRequester, Junction junction, Bogie rearBogie, RailTrack destinationTrack, float timeoutSeconds = 60f, float? customClearanceMeters = null)
         {
             if (junction == null || trainRequester == null) return;
 
@@ -986,9 +1035,15 @@ namespace AITraffic.Navigation
                 // CRITICAL INVARIANT [JNC-07]: Never attach a clearance monitor to a lock held by a different requester.
                 if (_activeLocks.TryGetValue(junction, out lockInfo) && lockInfo.Requester == trainRequester)
                 {
+                    if (lockInfo.MonitoredRearBogie != null && lockInfo.MonitoredRearBogie != rearBogie)
+                    {
+                        lockInfo.MonitoredRearBogie.TrackChanged -= OnBogieTrackChanged;
+                    }
                     lockInfo.MonitoredRearBogie = rearBogie;
                     lockInfo.DestinationTrack = destinationTrack;
-                    lockInfo.ClearanceDistanceMeters = CalculateClearanceMargin(junction);
+                    lockInfo.ClearanceDistanceMeters = customClearanceMeters.HasValue
+                        ? Mathf.Max(SwitchBladeZoneMeters + 10f, customClearanceMeters.Value)
+                        : CalculateClearanceMargin(junction);
 
                     if (rearBogie != null)
                     {
@@ -1048,8 +1103,13 @@ namespace AITraffic.Navigation
                     var info = _monitoredTrainPassings[i];
                     if (info.MonitoredRearBogie == bogie)
                     {
+                        var eng = info.Requester as AITraffic.Driver.AIEngineer;
+                        Trainset secTs = (eng != null) ? eng.RunAroundParkedTrainset : null;
                         TrainCar occupyingCar;
-                        if (IsJunctionPhysicallyOccupied(info.Junction, out occupyingCar))
+                        bool occupied = (secTs != null)
+                            ? IsJunctionPhysicallyOccupied(info.Junction, out occupyingCar, null, secTs)
+                            : IsJunctionPhysicallyOccupied(info.Junction, out occupyingCar);
+                        if (occupied)
                         {
                             // Train is still physically occupying the switch! Keep lock active and extend expiration!
                             info.ExpirationTime = Mathf.Max(info.ExpirationTime, Time.time + 30f);
@@ -1112,9 +1172,13 @@ namespace AITraffic.Navigation
                         }
                     }
 
-                    // Check if train cars are still physically on the junction
+                    // Check if train cars are still physically on the junction (only exempting own parked run-around cut in 7..35m frog zone when secTs != null; preserves [JNC-07] entry latch)
+                    var monitorEng = info.Requester as AITraffic.Driver.AIEngineer;
+                    Trainset monitorSecTs = (monitorEng != null) ? monitorEng.RunAroundParkedTrainset : null;
                     TrainCar occupyingCar;
-                    bool isStillOnJunction = IsJunctionPhysicallyOccupied(info.Junction, out occupyingCar);
+                    bool isStillOnJunction = (monitorSecTs != null)
+                        ? IsJunctionPhysicallyOccupied(info.Junction, out occupyingCar, null, monitorSecTs)
+                        : IsJunctionPhysicallyOccupied(info.Junction, out occupyingCar);
 
                     if (isStillOnJunction)
                     {
@@ -1208,7 +1272,10 @@ namespace AITraffic.Navigation
                 for (int i = 0; i < s_expiredLocksScratch.Count; i++)
                 {
                     var item = s_expiredLocksScratch[i];
-                    if (IsJunctionPhysicallyOccupied(item.Junction))
+                    var expEng = item.Requester as AITraffic.Driver.AIEngineer;
+                    Trainset expSec = (expEng != null) ? expEng.RunAroundParkedTrainset : null;
+                    TrainCar expOcc;
+                    if (IsJunctionPhysicallyOccupied(item.Junction, out expOcc, null, expSec))
                     {
                         // Train is still physically traversing or sitting on the switch: extend lock!
                         item.ExpirationTime = Time.time + 30f;
@@ -1370,7 +1437,8 @@ namespace AITraffic.Navigation
             Trainset requesterTrainset,
             ref TrainCar detectedCar,
             ref TrainCar externalCar,
-            ref TrainCar requesterBladeCar)
+            ref TrainCar requesterBladeCar,
+            Trainset secondaryAllowedTrainset = null)
         {
             if (bogie == null || bogie.Car == null) return;
             var car = bogie.Car;
@@ -1394,7 +1462,11 @@ namespace AITraffic.Navigation
                 if (!cList.Contains(car)) cList.Add(car);
             }
 
+            // CRITICAL INVARIANT [WRK-13]: secondaryAllowedTrainset (the worker's own uncoupled parked run-around cut)
+            // is exempted ONLY in the 7.0m..35.0m active-route frog zone — NEVER in the 7.0m movable blade zone ([JNC-02]),
+            // single-car straddling, or whole-trainset spanning checks.
             bool isRequester = (requesterTrainset != null && car.trainset == requesterTrainset);
+            bool isSecondaryAllowed = (secondaryAllowedTrainset != null && car.trainset == secondaryAllowedTrainset);
 
             // 1. Check bogie 3D distance to movable switch points / blades (7.0m physical blade zone)
             // Wheels within this distance are directly on the movable switch rails.
@@ -1418,9 +1490,9 @@ namespace AITraffic.Navigation
             // If the bogie is on inBranch OR on the currently selected outBranch (junction.selectedBranch),
             // wheels within 35.0m are physically on the switch frog and turnout lead rails!
             // Any switch command while wheels are traversing the active route will split or derail the train.
-            // Restrict to external trains (!isRequester): SwitchBladeZoneMeters (7m), single-car straddling,
-            // and multi-branch spanning already protect requester, avoiding false denial when approaching 7m-35m out.
-            if (!isRequester)
+            // Restrict to external trains (!isRequester && !isSecondaryAllowed): SwitchBladeZoneMeters (7m), single-car straddling,
+            // and multi-branch spanning already protect requester and parked run-around cuts, avoiding false denial 7m-35m out.
+            if (!isRequester && !isSecondaryAllowed)
             {
                 bool isOnActiveRoute = false;
                 if (inTrack != null && track == inTrack)
@@ -1499,6 +1571,11 @@ namespace AITraffic.Navigation
                     {
                         IndexTrainsetBogies(ts.cars);
                     }
+                    var parkedTs = eng.RunAroundParkedTrainset;
+                    if (parkedTs != null && s_visitedTrainsetsScratch.Add(parkedTs) && parkedTs.cars != null)
+                    {
+                        IndexTrainsetBogies(parkedTs.cars);
+                    }
                 }
             }
 
@@ -1534,7 +1611,7 @@ namespace AITraffic.Navigation
             list.Add(b);
         }
 
-        public static bool IsJunctionPhysicallyOccupied(Junction junction, out TrainCar occupyingCar, Trainset requesterTrainset = null)
+        public static bool IsJunctionPhysicallyOccupied(Junction junction, out TrainCar occupyingCar, Trainset requesterTrainset = null, Trainset secondaryAllowedTrainset = null)
         {
             occupyingCar = null;
             if (junction == null) return false;
@@ -1567,7 +1644,7 @@ namespace AITraffic.Navigation
                 {
                     foreach (var bogie in bogies)
                     {
-                        ProcessBogieOccupancy(bogie, track, junction, inTrack, connectedTracks, requesterTrainset, ref detectedCar, ref externalCar, ref requesterBladeCar);
+                        ProcessBogieOccupancy(bogie, track, junction, inTrack, connectedTracks, requesterTrainset, ref detectedCar, ref externalCar, ref requesterBladeCar, secondaryAllowedTrainset);
                     }
                 }
             }
@@ -1584,7 +1661,7 @@ namespace AITraffic.Navigation
                 {
                     for (int b = 0; b < cachedBogies.Count; b++)
                     {
-                        ProcessBogieOccupancy(cachedBogies[b], track, junction, inTrack, connectedTracks, requesterTrainset, ref detectedCar, ref externalCar, ref requesterBladeCar);
+                        ProcessBogieOccupancy(cachedBogies[b], track, junction, inTrack, connectedTracks, requesterTrainset, ref detectedCar, ref externalCar, ref requesterBladeCar, secondaryAllowedTrainset);
                     }
                 }
             }
@@ -1694,8 +1771,20 @@ namespace AITraffic.Navigation
                         for (int i = 0; i < active.Count; i++)
                         {
                             var eng = active[i];
-                            if (eng != null && eng.TrainCar != null && eng.TrainCar.trainset == occupyingCar.trainset)
+                            if (eng == null || eng.TrainCar == null) continue;
+                            bool matchesLocoCut = (eng.TrainCar.trainset != null && eng.TrainCar.trainset == occupyingCar.trainset);
+                            bool matchesParkedCut = (eng.RunAroundParkedTrainset != null && eng.RunAroundParkedTrainset == occupyingCar.trainset);
+                            if (matchesLocoCut || matchesParkedCut)
+                            {
+                                // CRITICAL INVARIANT [JNC-04, WRK-13]: If the player is in Co-Pilot Standby or the turnaround worker
+                                // has yielded this junction, only block switching if wheels physically foul the 7m blade zone or straddle/span.
+                                if (eng.IsWorkerDriven && (eng.State == AITraffic.Driver.EngineState.PlayerCoPilotStandby || (eng.IsTurnaroundActive && !eng.ShouldProtectJunctionLock(junction))))
+                                {
+                                    TrainCar strictOcc;
+                                    return IsJunctionPhysicallyOccupied(junction, out strictOcc, eng.TrainCar.trainset ?? occupyingCar.trainset, eng.RunAroundParkedTrainset);
+                                }
                                 return true;
+                            }
                         }
                     }
                     if (AITraffic.Workers.WorkerManager.IsTrainCarInActiveWorkerTask(occupyingCar))

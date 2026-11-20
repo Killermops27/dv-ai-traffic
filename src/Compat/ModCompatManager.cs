@@ -783,6 +783,13 @@ namespace AITraffic.Compat
                     return true;
             }
 
+            // CRITICAL INVARIANT [WRK-13]: Uncoupled parked worker wagons during Run-Around remain protected under
+            // AIDamageImmunityPatches and ZCouplers without being misclassified as ambient AI (IsAmbientAITrain still exits early via IsWorkerTrain).
+            if (AITraffic.Workers.WorkerManager.IsTrainCarInActiveWorkerTask(car))
+            {
+                return true;
+            }
+
             int instId = car.GetInstanceID();
             int curFrame = Time.frameCount;
             int lastCheckedFrame;

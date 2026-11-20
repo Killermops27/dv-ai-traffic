@@ -72,6 +72,28 @@ namespace AITraffic.Driver
 			RealigningAndResuming
 		}
 
+		// CRITICAL INVARIANT [WRK-13]: Package 5 8-stage Locomotive Run-Around & Slow Shunting Reverse Shove enums
+		public enum RunAroundStage
+		{
+			None,
+			SecureConsist,
+			UncoupleLocomotive,
+			AdvancePastThroat,
+			TraverseLoop,
+			SwitchBack,
+			CouplingApproach,
+			ConsistRecommission,
+			ReadyForDeparture
+		}
+
+		public enum ReverseShoveStage
+		{
+			None,
+			HaltingForShove,
+			ShovingToTurnaround,
+			AligningAndResuming
+		}
+
 		private const float RerouteConsumedTtlSeconds = 10f;
 
 		private const float DestinationSignalStopOffsetMeters = 10.0f;
@@ -285,6 +307,59 @@ namespace AITraffic.Driver
 		private byte _trailingSidingMainlineBranch = 0;
 
 		private float _corridorClearConfirmTimer = 0f;
+
+		// Package 5 [WRK-13]: Autonomous Locomotive Run-Around & Slow Shunting Reverse Shove state
+		private RunAroundStage _runAroundStage = RunAroundStage.None;
+
+		private RunAroundPlan _runAroundPlan = null;
+
+		private float _runAroundStageTimer = 0f;
+
+		private float _runAroundBlockedTimer = 0f;
+
+		private float _runAroundStallTimer = 0f;
+
+		private Vector3 _runAroundLastProgressPos = Vector3.zero;
+
+		private float _runAroundInitialPullingReverser = 1f;
+
+		private readonly List<TrainCar> _runAroundLocoSet = new List<TrainCar>();
+
+		private readonly List<TrainCar> _runAroundParkedCars = new List<TrainCar>();
+
+		private TrainCar _runAroundTargetWagon = null;
+
+		private Coupler _runAroundTargetCoupler = null;
+
+		private bool _runAroundUncoupled = false;
+
+		private bool _runAroundPassedFrontThroat = false;
+
+		private bool _runAroundPassedRearThroat = false;
+
+		private float _runAroundRecommissionTimer = 0f;
+
+		private int _runAroundSubPathIndex = 0;
+
+		private ReverseShoveStage _reverseShoveStage = ReverseShoveStage.None;
+
+		private ReverseShovePlan _reverseShovePlan = null;
+
+		private float _reverseShoveTimer = 0f;
+
+		private float _reverseShoveBlockedTimer = 0f;
+
+		private float _reverseShoveStallTimer = 0f;
+
+		private Vector3 _reverseShoveLastProgressPos = Vector3.zero;
+
+		private float _reverseShoveInitialPullingReverser = 1f;
+
+		private bool _reverseShoveReachedStem = false;
+
+		private int _reverseShovePathIndex = 0;
+
+		private readonly Dictionary<Junction, float> _turnaroundSwitchCooldowns = new Dictionary<Junction, float>();
 
 		private bool _isWaitingOutsideStationThroat;
 
@@ -1148,7 +1223,69 @@ namespace AITraffic.Driver
 		{
 			get
 			{
-				return _reverseProtocolStage == SingleTrackReverseStage.ReversingToSiding || _reverseProtocolStage == SingleTrackReverseStage.DuckingIntoSiding || _offRouteReverseStage == OffRouteReverseStage.ReversingBehindSwitch;
+				return _reverseProtocolStage == SingleTrackReverseStage.ReversingToSiding
+					|| _reverseProtocolStage == SingleTrackReverseStage.DuckingIntoSiding
+					|| _offRouteReverseStage == OffRouteReverseStage.ReversingBehindSwitch
+					|| _reverseShoveStage == ReverseShoveStage.ShovingToTurnaround;
+			}
+		}
+
+		public RunAroundStage CurrentRunAroundStage { get { return _runAroundStage; } }
+
+		public ReverseShoveStage CurrentReverseShoveStage { get { return _reverseShoveStage; } }
+
+		public bool IsRunAroundActive { get { return _runAroundStage != RunAroundStage.None; } }
+
+		public bool IsReverseShoveActive { get { return _reverseShoveStage != ReverseShoveStage.None; } }
+
+		public bool IsTurnaroundActive { get { return _runAroundStage != RunAroundStage.None || _reverseShoveStage != ReverseShoveStage.None; } }
+
+		public IReadOnlyList<TrainCar> RunAroundParkedCars { get { return _runAroundParkedCars; } }
+
+		public Trainset RunAroundParkedTrainset
+		{
+			get
+			{
+				if (_runAroundStage == RunAroundStage.None || !_runAroundUncoupled || _runAroundParkedCars.Count == 0)
+					return null;
+				for (int i = 0; i < _runAroundParkedCars.Count; i++)
+				{
+					var c = _runAroundParkedCars[i];
+					if (c != null && c.trainset != null && (_trainCar == null || c.trainset != _trainCar.trainset))
+						return c.trainset;
+				}
+				return null;
+			}
+		}
+
+		public string TurnaroundStatusText
+		{
+			get
+			{
+				if (_runAroundStage != RunAroundStage.None)
+				{
+					switch (_runAroundStage)
+					{
+						case RunAroundStage.SecureConsist: return "RUN-AROUND: SECURING";
+						case RunAroundStage.UncoupleLocomotive: return "RUN-AROUND: UNCOUPLING";
+						case RunAroundStage.AdvancePastThroat: return "RUN-AROUND: HEADSHUNT";
+						case RunAroundStage.TraverseLoop: return "RUN-AROUND: LOOP";
+						case RunAroundStage.SwitchBack: return "RUN-AROUND: SWITCHBACK";
+						case RunAroundStage.CouplingApproach: return "RUN-AROUND: COUPLING";
+						case RunAroundStage.ConsistRecommission: return "RUN-AROUND: CHARGING AIR";
+						case RunAroundStage.ReadyForDeparture: return "RUN-AROUND: DEPARTING";
+					}
+				}
+				if (_reverseShoveStage != ReverseShoveStage.None)
+				{
+					switch (_reverseShoveStage)
+					{
+						case ReverseShoveStage.HaltingForShove: return "SHOVE: PREPARING";
+						case ReverseShoveStage.ShovingToTurnaround: return "SHOVING <=15 KM/H";
+						case ReverseShoveStage.AligningAndResuming: return "SHOVE: REALIGNING";
+					}
+				}
+				return string.Empty;
 			}
 		}
 
@@ -1220,9 +1357,30 @@ namespace AITraffic.Driver
 			if (_trainCar != null)
 			{
 				TrainCar occupyingCar;
-				if (JunctionController.IsJunctionPhysicallyOccupied(junction, out occupyingCar, _trainCar.trainset))
+				if (JunctionController.IsJunctionPhysicallyOccupied(junction, out occupyingCar, _trainCar.trainset, RunAroundParkedTrainset))
 				{
 					return true;
+				}
+				// CRITICAL INVARIANT [WRK-13, JNC-04, QUIRK-05]: During turnaround maneuvers, yield switch locks FIRST when in
+				// Co-Pilot Standby, blocked alert, or stationary E-stop (not trapped behind clearance monitors), check clearance
+				// monitors and stationary player signal reservation (< 1.5 km/h), and protect only upcoming switches on the active stage.
+				if (IsTurnaroundActive)
+				{
+					if (State == EngineState.PlayerCoPilotStandby
+						|| _hasPendingWorkerBlockedAlert
+						|| (_isEmergencyStop && CurrentSpeedKmh < 0.2f))
+					{
+						return false;
+					}
+					if (JunctionController.Instance != null && JunctionController.Instance.IsJunctionMonitoredForClearance(junction, this))
+					{
+						return true;
+					}
+					if (CurrentSpeedKmh < 1.5f && SignalRegistry.IsJunctionReservedByPlayerSignal(junction))
+					{
+						return false;
+					}
+					return IsJunctionOnActiveTurnaroundPath(junction);
 				}
 				if (JunctionController.Instance != null && JunctionController.Instance.IsJunctionMonitoredForClearance(junction, this))
 				{
@@ -1370,6 +1528,12 @@ namespace AITraffic.Driver
 		public bool CanYieldToPlayerAtSwitch(Junction targetJunction)
 		{
 			if (targetJunction == null || _trainCar == null)
+			{
+				return false;
+			}
+			// CRITICAL INVARIANT [WRK-13]: Turnaround trains reverse with stale TargetDirection and no mainline governing signal;
+			// never allow main-signal yield to unlock switches ahead of a moving turnaround consist (standby/blocked yield runs in ShouldProtectJunctionLock).
+			if (IsTurnaroundActive)
 			{
 				return false;
 			}
@@ -1623,8 +1787,11 @@ namespace AITraffic.Driver
 			float pullingReverser,
 			Junction spurSwitch = null,
 			RailTrack spurStemTrack = null,
-			byte spurMainlineBranch = 0)
+			byte spurMainlineBranch = 0,
+			TurnaroundPlan turnaroundPlan = null,
+			RailTrack actualOriginTrack = null)
 		{
+			ClearTurnaroundState();
 			CurrentPath = nextPath;
 			CurrentPathTrackIndex = 0;
 			DistanceToDestination = ((nextPath != null) ? nextPath.TotalDistance : 0f);
@@ -1637,12 +1804,13 @@ namespace AITraffic.Driver
 			StationaryTimer = 0f;
 			_isWaitingOutsideStationThroat = false;
 			_stationThroatPollTimer = 0f;
-			// D1: re-arm the origin-yard clearance window for this leg (see §3.3 D1)
+			// D1: re-arm the origin-yard clearance window for this leg (use actualOriginTrack when turnaround departs from a distant stem)
 			_hasClearedOriginYard = false;
 			_originYardId = null;
-			if (nextPath != null && nextPath.Tracks != null && nextPath.Tracks.Count > 0 && nextPath.Tracks[0] != null)
+			RailTrack yardOriginTrack = actualOriginTrack ?? ((nextPath != null && nextPath.Tracks != null && nextPath.Tracks.Count > 0) ? nextPath.Tracks[0] : null);
+			if (yardOriginTrack != null)
 			{
-				var originLogicTrack = AITraffic.Compat.ModCompatManager.GetLogicTrack(nextPath.Tracks[0]);
+				var originLogicTrack = AITraffic.Compat.ModCompatManager.GetLogicTrack(yardOriginTrack);
 				if (originLogicTrack?.ID != null)
 				{
 					_originYardId = s_trackYardIdGetter(originLogicTrack.ID);
@@ -1657,25 +1825,53 @@ namespace AITraffic.Driver
 			ResetWorkerBlockedAlertState(0f);
 			ClearShuntingState();
 
-			ReleaseAllConsistHandbrakes();
-			if (_controlsOverrider != null && _controlsOverrider.Handbrake != null)
+			bool isRunAroundStart = (turnaroundPlan != null && turnaroundPlan.Kind == TurnaroundKind.RunAround && turnaroundPlan.RunAround != null);
+			if (!isRunAroundStart)
 			{
-				_controlsOverrider.Handbrake.Set(0f);
-			}
-			if (_trainCar != null && _trainCar.brakeSystem != null)
-			{
-				_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
+				ReleaseAllConsistHandbrakes();
+				if (_controlsOverrider != null && _controlsOverrider.Handbrake != null)
+				{
+					_controlsOverrider.Handbrake.Set(0f);
+				}
+				if (_trainCar != null && _trainCar.brakeSystem != null)
+				{
+					_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
+				}
 			}
 
-			if (spurSwitch != null && spurStemTrack != null)
+			_offRouteReverseStage = OffRouteReverseStage.None;
+			_offRouteDivergingSwitch = null;
+			_offRouteRecoveryTargetTrack = null;
+
+			// CRITICAL INVARIANT [WRK-13]: Configure turnaround state BEFORE BeginWorkerCoPilotSession() and EnsureEngineRunning()
+			// so StartEngineSequence never drops brakes or flips reverser to forward mid-turnaround.
+			if (isRunAroundStart)
+			{
+				if (!InitiateRunAround(turnaroundPlan.RunAround, pullingReverser))
+				{
+					SetLockedPullingReverser(pullingReverser);
+				}
+			}
+			else if (turnaroundPlan != null
+				&& (turnaroundPlan.Kind == TurnaroundKind.ReverseShoveSwitchback || turnaroundPlan.Kind == TurnaroundKind.ReverseShoveToLoop)
+				&& turnaroundPlan.ReverseShove != null)
+			{
+				InitiateReverseShove(turnaroundPlan.ReverseShove, pullingReverser);
+			}
+			else if (turnaroundPlan != null && turnaroundPlan.Kind == TurnaroundKind.LightEngineFlip)
+			{
+				SetLockedPullingReverser(-pullingReverser);
+			}
+			else if (turnaroundPlan != null && turnaroundPlan.Kind == TurnaroundKind.SpurEscape && turnaroundPlan.SpurSwitch != null && turnaroundPlan.SpurStemTrack != null)
+			{
+				InitiateSpurReverseEscape(turnaroundPlan.SpurSwitch, turnaroundPlan.SpurStemTrack, turnaroundPlan.SpurMainlineBranch, pullingReverser);
+			}
+			else if (spurSwitch != null && spurStemTrack != null)
 			{
 				InitiateSpurReverseEscape(spurSwitch, spurStemTrack, spurMainlineBranch, pullingReverser);
 			}
 			else
 			{
-				_offRouteReverseStage = OffRouteReverseStage.None;
-				_offRouteDivergingSwitch = null;
-				_offRouteRecoveryTargetTrack = null;
 				SetLockedPullingReverser(pullingReverser);
 			}
 
@@ -1719,6 +1915,20 @@ namespace AITraffic.Driver
 						ConsistEOTMarker.RemoveFromCar(trainCar);
 					}
 				}
+				for (int i = 0; i < _runAroundParkedCars.Count; i++)
+				{
+					TrainCar parkedCar = _runAroundParkedCars[i];
+					if (parkedCar != null)
+					{
+						AILocomotiveLighting parkedLight = parkedCar.GetComponent<AILocomotiveLighting>();
+						if (parkedLight != null)
+						{
+							parkedLight.Shutdown();
+							UnityEngine.Object.Destroy(parkedLight);
+						}
+						ConsistEOTMarker.RemoveFromCar(parkedCar);
+					}
+				}
 				if (IsWorkerDriven)
 				{
 					if (_trainCar != null)
@@ -1731,6 +1941,14 @@ namespace AITraffic.Driver
 						if (trainCar != null && trainCar.IsLoco)
 						{
 							AIDamageImmunityPatches.UnregisterAISimComponents(trainCar);
+						}
+					}
+					for (int i = 0; i < _runAroundParkedCars.Count; i++)
+					{
+						TrainCar parkedCar = _runAroundParkedCars[i];
+						if (parkedCar != null)
+						{
+							AIDamageImmunityPatches.UnregisterAISimComponents(parkedCar);
 						}
 					}
 				}
@@ -1755,6 +1973,7 @@ namespace AITraffic.Driver
 			_lastRequestedJunctionBranch.Clear();
 			_lastRequestedJunctionTime.Clear();
 			ClearRightHandRealignState();
+			ClearTurnaroundState();
 			ReleaseAllSignalReservations();
 			ClearShuntingState();
 			if (TrafficManager.IsRunning && TrafficManager.Instance != null)
@@ -1846,6 +2065,18 @@ namespace AITraffic.Driver
 					}
 				}
 			}
+			if (!flag2 && _runAroundParkedCars.Count > 0)
+			{
+				for (int i = 0; i < _runAroundParkedCars.Count; i++)
+				{
+					TrainCar parkedCar = _runAroundParkedCars[i];
+					if (parkedCar != null && (parkedCar.derailed || (parkedCar.FrontBogie != null && parkedCar.FrontBogie.HasDerailed) || (parkedCar.RearBogie != null && parkedCar.RearBogie.HasDerailed)))
+					{
+						flag2 = true;
+						break;
+					}
+				}
+			}
 			if (flag2)
 			{
 				HasConsistDerailed = true;
@@ -1879,6 +2110,67 @@ namespace AITraffic.Driver
 			else
 			{
 				StationaryTimer = 0f;
+			}
+			// CRITICAL INVARIANT [WRK-13]: Package 5 Locomotive Run-Around & Slow Shunting Reverse Shove execution loop
+			// Keeps UpdatePlayerCoPilotHandover ([WRK-09]), Co-Pilot manual destination arrival detection,
+			// UpdateWheelTractionAndSlideProtection ([AIE-02]), UpdatePowertrainProtection ([AIE-24]), and DM3 shifting ([AIE-21]) active.
+			if (IsTurnaroundActive)
+			{
+				if (_workerBlockedAlertCooldown > 0f)
+				{
+					_workerBlockedAlertCooldown = Mathf.Max(0f, _workerBlockedAlertCooldown - deltaTime);
+				}
+				if (!(_trainCar == null))
+				{
+					UpdateSensors(deltaTime);
+					UpdatePlayerCoPilotHandover(deltaTime);
+					if (State == EngineState.PlayerCoPilotStandby)
+					{
+						if (IsWorkerDriven)
+						{
+							UpdateResourceConsumptionStallCapping(deltaTime);
+						}
+						CheckCoPilotTurnaroundDestinationArrival();
+						return;
+					}
+					UpdateWheelTractionAndSlideProtection(deltaTime);
+					UpdatePowertrainProtection(deltaTime);
+					if (_isEmergencyStop)
+					{
+						TargetSpeedKmh = 0f;
+						TargetSpeedMs = 0f;
+						State = ((CurrentSpeedKmh < 0.2f) ? EngineState.Idle : EngineState.Braking);
+						_commandedThrottle = 0f;
+						_rampThrottle = 0f;
+						_currentThrottle = 0f;
+						_commandedDynamicBrake = 0f;
+						_commandedTrainBrake = 1f;
+						_commandedIndependentBrake = ((CurrentSpeedKmh < 0.2f) ? 1f : 0f);
+					}
+					else if (_runAroundStage != RunAroundStage.None)
+					{
+						UpdateRunAroundProtocol(deltaTime);
+					}
+					else if (_reverseShoveStage != ReverseShoveStage.None)
+					{
+						UpdateReverseShoveProtocol(deltaTime);
+					}
+					// Post-protocol safety gate: dead engine or overheat ([AIE-24]) must never release holding brakes during turnaround
+					if (IsTurnaroundActive && (!IsEngineRunning() || _isOverheated))
+					{
+						_commandedThrottle = 0f;
+						_rampThrottle = 0f;
+						_commandedDynamicBrake = 0f;
+						_commandedTrainBrake = 1f;
+						_commandedIndependentBrake = ((CurrentSpeedKmh < 0.2f) ? 1f : 0f);
+					}
+					if (_dm3Controller != null && _dm3Controller.IsDM3 && State != EngineState.PlayerCoPilotStandby && State != EngineState.TerminusStop && !_parkedStateLatched)
+					{
+						_dm3Controller.Update(deltaTime);
+					}
+					ExecuteControlOutputs(deltaTime);
+				}
+				return;
 			}
 			if (_reverseProtocolStage != 0 || _offRouteReverseStage != 0)
 			{
@@ -1966,7 +2258,10 @@ namespace AITraffic.Driver
 				_hasDynamicBrake = _controlsOverrider.DynamicBrake != null;
 				EnsureEngineRunning();
 			}
-			ReleaseAllConsistHandbrakes();
+			if (!IsRunAroundActive)
+			{
+				ReleaseAllConsistHandbrakes();
+			}
 		}
 
 		private void UpdateSensors(float dt)
@@ -1985,6 +2280,12 @@ namespace AITraffic.Driver
 				{
 					_hasDynamicBrake = _controlsOverrider.DynamicBrake != null;
 				}
+			}
+			// CRITICAL INVARIANT [WRK-13]: During turnaround maneuvers, keep kinematics & _controlsOverrider fresh
+			// while skipping forward DistanceToDestination decrement, _ambientLockedReverser overwrites, and UpdateShuntingHandover.
+			if (IsTurnaroundActive)
+			{
+				return;
 			}
 			float num = CurrentSpeedMs * dt;
 			if (!float.IsInfinity(DistanceToSignal))
@@ -2415,7 +2716,7 @@ namespace AITraffic.Driver
 			return false;
 		}
 
-		private TrainCar GetConsistTailCar()
+		public TrainCar GetConsistTailCar()
 		{
 			if (_trainCar == null)
 			{
@@ -2441,10 +2742,55 @@ namespace AITraffic.Driver
 			}
 			TrainCar first = cars[0];
 			TrainCar last = cars[cars.Count - 1];
+			// CRITICAL INVARIANT [AIE-04, WRK-13]: When lead _trainCar sits at an interior index (e.g. [Loco2, Loco1, Wagons]
+			// after an MU run-around), prefer the non-traction wagon end or the end opposite the pulling direction — never the leading helper loco.
+			bool firstIsTraction = IsHeadEndTractionUnit(first, _trainCar);
+			bool lastIsTraction = IsHeadEndTractionUnit(last, _trainCar);
+			if (firstIsTraction && !lastIsTraction)
+			{
+				return last ?? _trainCar;
+			}
+			if (lastIsTraction && !firstIsTraction)
+			{
+				return first ?? _trainCar;
+			}
+			float dir = ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : ((_desiredReverser != 0f) ? _desiredReverser : ((TargetDirection >= 0f) ? 1f : -1f)));
+			Vector3 travelFwd = _trainCar.transform.forward * ((dir >= 0f) ? 1f : -1f);
 			Vector3 pos = _trainCar.transform.position;
-			float dFirst = ((first != null) ? Vector3.Distance(pos, first.transform.position) : 0f);
-			float dLast = ((last != null) ? Vector3.Distance(pos, last.transform.position) : 0f);
-			return (dFirst > dLast) ? (first ?? _trainCar) : (last ?? _trainCar);
+			float dotFirst = (first != null) ? Vector3.Dot(travelFwd, first.transform.position - pos) : float.MaxValue;
+			float dotLast = (last != null) ? Vector3.Dot(travelFwd, last.transform.position - pos) : float.MaxValue;
+			return (dotFirst <= dotLast) ? (first ?? _trainCar) : (last ?? _trainCar);
+		}
+
+		private float GetLeadingMUOverhangMeters()
+		{
+			if (_trainCar == null || _trainCar.trainset == null || _trainCar.trainset.cars == null || _trainCar.trainset.cars.Count <= 1)
+			{
+				return 0f;
+			}
+			List<TrainCar> cars = _trainCar.trainset.cars;
+			int leadIdx = cars.IndexOf(_trainCar);
+			if (leadIdx <= 0 || leadIdx >= cars.Count - 1)
+			{
+				return 0f;
+			}
+			TrainCar tailCar = GetConsistTailCar();
+			float overhang = 0f;
+			if (tailCar == cars[cars.Count - 1])
+			{
+				for (int i = 0; i < leadIdx; i++)
+				{
+					if (cars[i] != null) overhang += (cars[i].InterCouplerDistance > 0f) ? cars[i].InterCouplerDistance : 15f;
+				}
+			}
+			else if (tailCar == cars[0])
+			{
+				for (int i = leadIdx + 1; i < cars.Count; i++)
+				{
+					if (cars[i] != null) overhang += (cars[i].InterCouplerDistance > 0f) ? cars[i].InterCouplerDistance : 15f;
+				}
+			}
+			return overhang;
 		}
 
 		private Bogie GetConsistTailBogie(TrainCar tailCar)
@@ -3054,47 +3400,10 @@ namespace AITraffic.Driver
 			}
 			Vector3 position = _trainCar.transform.position;
 			Bogie bogie = null;
-			if (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+			TrainCar tailCarForPass = GetConsistTailCar();
+			if (tailCarForPass != null)
 			{
-				List<TrainCar> cars = _trainCar.trainset.cars;
-				TrainCar trainCar = null;
-				if (cars.Count > 1)
-				{
-					int num14 = cars.IndexOf(_trainCar);
-					if (num14 == 0)
-					{
-						trainCar = cars[cars.Count - 1];
-					}
-					else if (num14 == cars.Count - 1)
-					{
-						trainCar = cars[0];
-					}
-					else
-					{
-						TrainCar trainCar2 = cars[0];
-						TrainCar trainCar3 = cars[cars.Count - 1];
-						float num15 = ((trainCar2 != null) ? Vector3.Distance(position, trainCar2.transform.position) : 0f);
-						float num16 = ((trainCar3 != null) ? Vector3.Distance(position, trainCar3.transform.position) : 0f);
-						trainCar = ((num15 > num16) ? trainCar2 : trainCar3);
-					}
-				}
-				else
-				{
-					trainCar = cars[0];
-				}
-				if (trainCar != null)
-				{
-					if (trainCar.FrontBogie != null && trainCar.RearBogie != null)
-					{
-						float num17 = Vector3.Distance(position, trainCar.FrontBogie.transform.position);
-						float num18 = Vector3.Distance(position, trainCar.RearBogie.transform.position);
-						bogie = ((num17 > num18) ? trainCar.FrontBogie : trainCar.RearBogie);
-					}
-					else
-					{
-						bogie = trainCar.RearBogie ?? trainCar.FrontBogie;
-					}
-				}
+				bogie = GetConsistTailBogie(tailCarForPass);
 			}
 			if (bogie == null)
 			{
@@ -5936,14 +6245,12 @@ namespace AITraffic.Driver
 			{
 				return Vector3.zero;
 			}
-			if (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+			// CRITICAL INVARIANT [AIE-04, WRK-13]: Always resolve the true tail car opposite the lead locomotive
+			// (after a Run-Around, _trainCar may sit at index Count - 1 or an interior MU index rather than index 0).
+			TrainCar tailCar = GetConsistTailCar();
+			if (tailCar != null)
 			{
-				List<TrainCar> cars = _trainCar.trainset.cars;
-				TrainCar trainCar = cars[cars.Count - 1];
-				if (trainCar != null)
-				{
-					return trainCar.transform.position;
-				}
+				return tailCar.transform.position;
 			}
 			return _trainCar.transform.position;
 		}
@@ -6959,7 +7266,21 @@ namespace AITraffic.Driver
 			float b = ((IniConfigManager.Instance != null && IniConfigManager.Instance.Physics != null) ? IniConfigManager.Instance.Physics.WetDecelerationMultiplier : 0.6f);
 			float num3 = Mathf.Lerp(1f, b, trackWetness);
 			SpeedProfiler.ServiceDeceleration = Mathf.Max(0.2f, num2 * num3);
-			SpeedProfileResult currentSpeedProfile = SpeedProfiler.CalculateTargetSpeed(currentTrack, currentSpan, TargetDirection, UpcomingTracks, filteredSignalsCache, num, DistanceToDestination, IsStationDestination, IsTerminusDestination, corridorHoldDist, switchHoldDist);
+			float leadOverhang = GetLeadingMUOverhangMeters();
+			float effObs = (leadOverhang > 0.5f && !float.IsInfinity(num)) ? Mathf.Max(0f, num - leadOverhang) : num;
+			float effDest = (leadOverhang > 0.5f && !float.IsInfinity(DistanceToDestination)) ? Mathf.Max(0f, DistanceToDestination - leadOverhang) : DistanceToDestination;
+			float effCorridor = (leadOverhang > 0.5f && !float.IsInfinity(corridorHoldDist)) ? Mathf.Max(0f, corridorHoldDist - leadOverhang) : corridorHoldDist;
+			float effSwitch = (leadOverhang > 0.5f && !float.IsInfinity(switchHoldDist)) ? Mathf.Max(0f, switchHoldDist - leadOverhang) : switchHoldDist;
+			if (leadOverhang > 0.5f)
+			{
+				for (int sIdx = 0; sIdx < filteredSignalsCache.Count; sIdx++)
+				{
+					SignalRegistry.UpcomingSignal sItem = filteredSignalsCache[sIdx];
+					sItem.Distance = Mathf.Max(0f, sItem.Distance - leadOverhang);
+					filteredSignalsCache[sIdx] = sItem;
+				}
+			}
+			SpeedProfileResult currentSpeedProfile = SpeedProfiler.CalculateTargetSpeed(currentTrack, currentSpan, TargetDirection, UpcomingTracks, filteredSignalsCache, effObs, effDest, IsStationDestination, IsTerminusDestination, effCorridor, effSwitch);
 			float num4 = 120f;
 			List<TrainCar> list = ((_registeredConsistCars.Count > 0) ? _registeredConsistCars : ((_trainCar != null && _trainCar.trainset != null) ? _trainCar.trainset.cars : null));
 			if (list != null && list.Count > 0 && SpeedProfiler != null)
@@ -7540,7 +7861,7 @@ namespace AITraffic.Driver
 			{
 				_rollbackClearTimer = 0f;
 			}
-			if (!IsHillStarting && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && (State == EngineState.Accelerating || State == EngineState.Starting) && num7 < -0.25f)
+			if (!IsHillStarting && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive && (State == EngineState.Accelerating || State == EngineState.Starting) && num7 < -0.25f)
 			{
 				_flatRollbackDebounceTimer += dt;
 			}
@@ -7548,7 +7869,7 @@ namespace AITraffic.Driver
 			{
 				_flatRollbackDebounceTimer = 0f;
 			}
-			if (num7 > 0.15f || (CurrentSpeedKmh > 3f && (State == EngineState.Cruising || State == EngineState.Accelerating)) || IsIntentionalReverseActive || HillStage == HillLaunchStage.RollbackDescent)
+			if (num7 > 0.15f || (CurrentSpeedKmh > 3f && (State == EngineState.Cruising || State == EngineState.Accelerating)) || IsIntentionalReverseActive || IsTurnaroundActive || HillStage == HillLaunchStage.RollbackDescent)
 			{
 				_isRollbackDetected = false;
 			}
@@ -7571,12 +7892,12 @@ namespace AITraffic.Driver
 			{
 				_isRollbackDetected = false;
 			}
-			if (IsIntentionalReverseActive || HillStage == HillLaunchStage.RollbackDescent)
+			if (IsIntentionalReverseActive || IsTurnaroundActive || HillStage == HillLaunchStage.RollbackDescent)
 			{
 				_isRollbackDetected = false;
 			}
 			IsRollbackDetected = _isRollbackDetected;
-			if (HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive)
+			if (HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive)
 			{
 				bool hillImmediateRollback = IsHillStarting && num7 < -0.4f && (State == EngineState.Accelerating || State == EngineState.Starting);
 				bool flatSustainedRollback = !IsHillStarting && _flatRollbackDebounceTimer >= 0.25f && (State == EngineState.Accelerating || State == EngineState.Starting);
@@ -7797,10 +8118,13 @@ namespace AITraffic.Driver
 					}
 				}
 				StartupHelper.Startup(loco);
-				if (isLead && baseControlsOverrider != null && baseControlsOverrider.Reverser != null && CanActuateCoPilotLever(ref _copilotReverserState))
+				if (isLead && baseControlsOverrider != null && baseControlsOverrider.Reverser != null && CanActuateCoPilotLever(ref _copilotReverserState) && (!IsTurnaroundActive || CurrentSpeedMs < 0.15f))
 				{
-					float dir = ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : ((_desiredReverser != 0f) ? _desiredReverser : 1f));
+					float dir = IsTurnaroundActive
+						? ((_desiredReverser != 0f) ? _desiredReverser : ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : 1f))
+						: ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : ((_desiredReverser != 0f) ? _desiredReverser : 1f));
 					float revCtrl = MapDirectionToReverserControl(dir);
+					_currentReverser = dir;
 					baseControlsOverrider.Reverser.Set(revCtrl);
 					RecordCoPilotPostWrite(ref _copilotReverserState, baseControlsOverrider.Reverser.Value, revCtrl);
 				}
@@ -8239,7 +8563,8 @@ namespace AITraffic.Driver
 				{
 					resolvedDestTrack = CurrentPath.Tracks[CurrentPath.Tracks.Count - 1];
 				}
-				if (DistanceToDestination <= 6f)
+				float effDistToDest = Mathf.Max(0f, DistanceToDestination - GetLeadingMUOverhangMeters());
+				if (effDistToDest <= 6f)
 				{
 					flag2 = true;
 					if (flag && resolvedDestTrack != null && !IsConsistClearOnDestinationTrack(resolvedDestTrack, destForward, isTwoOpenSides))
@@ -8250,13 +8575,13 @@ namespace AITraffic.Driver
 				else if (flag)
 				{
 					bool flag3 = DistanceToObstacle < 12f;
-					bool flag4 = DistanceToDestination <= 12f;
+					bool flag4 = effDistToDest <= 12f;
 					bool flag5 = IsConsistClearOnDestinationTrack(resolvedDestTrack, destForward, isTwoOpenSides);
-					if (!flag5 && !flag3 && DistanceToDestination > 6f)
+					if (!flag5 && !flag3 && effDistToDest > 6f)
 					{
 						TargetSpeedKmh = Mathf.Max(TargetSpeedKmh, 5f);
 					}
-					if (DistanceToDestination <= 6f || (flag3 && CurrentSpeedKmh < 1.5f) || (flag4 && flag5))
+					if (effDistToDest <= 6f || (flag3 && CurrentSpeedKmh < 1.5f) || (flag4 && flag5))
 					{
 						flag2 = true;
 						if (!flag5)
@@ -9022,6 +9347,7 @@ namespace AITraffic.Driver
 					_controlsOverrider.Reverser.Set(0.5f);
 				}
 			}
+			ClearTurnaroundState();
 			EnterTerminusStop();
 		}
 
@@ -9169,7 +9495,7 @@ namespace AITraffic.Driver
 			{
 				return;
 			}
-			if (!IsIntentionalReverseActive && (DistanceToObstacle < 45f || (DistanceToRedSignal < 12f && !_isSelfBlockedShunting)))
+			if (!IsIntentionalReverseActive && !IsTurnaroundActive && (DistanceToObstacle < 45f || (DistanceToRedSignal < 12f && !_isSelfBlockedShunting)))
 			{
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
@@ -9177,7 +9503,7 @@ namespace AITraffic.Driver
 				_commandedTrainBrake = 1f;
 				_currentTrainBrake = 1f;
 			}
-			if (_isRollbackDetected && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive)
+			if (_isRollbackDetected && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive)
 			{
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
@@ -9193,6 +9519,11 @@ namespace AITraffic.Driver
 				_rampThrottle = 0f;
 				_currentThrottle = 0f;
 				_copilotStartThrottle = 0f;
+				if (IsTurnaroundActive)
+				{
+					_commandedTrainBrake = 1f;
+					_currentTrainBrake = 1f;
+				}
 				if (ThrottlePID != null)
 				{
 					ThrottlePID.Reset();
@@ -9202,7 +9533,13 @@ namespace AITraffic.Driver
 			{
 				_commandedDynamicBrake = 0f;
 			}
-			if (IsIntentionalReverseActive && Mathf.Abs(_currentReverser - _commandedReverser) > 0.1f)
+			// CRITICAL INVARIANT [WRK-13]: Resolve turnaround _commandedReverser BEFORE _copilotBlendTimer > 0f so Co-Pilot resume
+			// during Run-Around/Reverse Shove never writes a stale reverser during the 2.0s Hermite blend.
+			if (IsTurnaroundActive && _desiredReverser != 0f)
+			{
+				_commandedReverser = _desiredReverser;
+			}
+			if ((IsIntentionalReverseActive || IsTurnaroundActive) && Mathf.Abs(_currentReverser - _commandedReverser) > 0.1f)
 			{
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
@@ -9264,13 +9601,24 @@ namespace AITraffic.Driver
 						RecordCoPilotPostWrite(ref _copilotReverserState, _controlsOverrider.Reverser.Value, revCtrl);
 					}
 				}
-				if (_controlsOverrider.Handbrake != null && State != EngineState.TerminusStop && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding)
+				if (_controlsOverrider.Handbrake != null && !_isEmergencyStop && State != EngineState.TerminusStop && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
 				{
 					_controlsOverrider.Handbrake.Set(0f);
 				}
 				return;
 			}
 			float num2 = ((IsHillStarting && num > _currentThrottle) ? Mathf.Max(ThrottleSlewRate, 0.16f) : ThrottleSlewRate);
+			if (IsTurnaroundActive)
+			{
+				if (num <= 0.01f && _commandedTrainBrake >= 0.5f)
+				{
+					_currentThrottle = 0f;
+				}
+				else
+				{
+					num2 = Mathf.Max(num2, 0.35f);
+				}
+			}
 			if (num < _currentThrottle && (_thermalThrottleLimit < 0.999f || _overcurrentThrottleLimit < 0.999f || _slipThrottleReduction < 0.999f))
 			{
 				num2 = Mathf.Max(num2, 1.0f);
@@ -9285,7 +9633,7 @@ namespace AITraffic.Driver
 			float num3 = ((trackWetness > 0.1f) ? 1.2f : 3.5f);
 			float num4 = ((_commandedTrainBrake > _currentTrainBrake) ? num3 : 0.45f);
 			float num5 = Mathf.Min(DistanceToRedSignal, Mathf.Min(EffectiveObstacleDistance, DistanceToDestination));
-			if (_commandedTrainBrake >= 0.85f && (num5 < 40f || EffectiveObstacleDistance < 40f || (!IsIntentionalReverseActive && (DistanceToObstacle < 45f || (DistanceToRedSignal < 12f && !_isSelfBlockedShunting))) || (_isRollbackDetected && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive) || State == EngineState.Idle || State == EngineState.Starting || State == EngineState.StationHold || State == EngineState.TerminusStop))
+			if (_commandedTrainBrake >= 0.85f && (num5 < 40f || EffectiveObstacleDistance < 40f || (!IsIntentionalReverseActive && !IsTurnaroundActive && (DistanceToObstacle < 45f || (DistanceToRedSignal < 12f && !_isSelfBlockedShunting))) || (_isRollbackDetected && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive) || (IsTurnaroundActive && (TargetSpeedKmh <= 0.1f || CurrentSpeedKmh < 1.5f)) || State == EngineState.Idle || State == EngineState.Starting || State == EngineState.StationHold || State == EngineState.TerminusStop))
 			{
 				_currentTrainBrake = _commandedTrainBrake;
 			}
@@ -9328,7 +9676,14 @@ namespace AITraffic.Driver
 				_controlsOverrider.IndependentBrake.Set(_currentIndependentBrake);
 				RecordCoPilotPostWrite(ref _copilotIndBrakeState, _controlsOverrider.IndependentBrake.Value, _currentIndependentBrake);
 			}
-			if (IsIntentionalReverseActive)
+			if (IsTurnaroundActive)
+			{
+				if (_desiredReverser != 0f)
+				{
+					_commandedReverser = _desiredReverser;
+				}
+			}
+			else if (IsIntentionalReverseActive)
 			{
 				_commandedReverser = ((_ambientLockedReverser != 0f) ? (0f - _ambientLockedReverser) : (0f - TargetDirection));
 				if (_commandedReverser == 0f)
@@ -9397,7 +9752,7 @@ namespace AITraffic.Driver
 					_trainCar.brakeSystem.SetHandbrakePosition(1f, true);
 				}
 			}
-			else if (_controlsOverrider.Handbrake != null && State != EngineState.TerminusStop && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding)
+			else if (_controlsOverrider.Handbrake != null && State != EngineState.TerminusStop && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
 			{
 				_controlsOverrider.Handbrake.Set(0f);
 			}
@@ -9438,28 +9793,39 @@ namespace AITraffic.Driver
 			}
 			if (_controlsOverrider != null)
 			{
-				if (_controlsOverrider.Handbrake != null)
+				bool holdTurnaroundBrakes = _isEmergencyStop
+					|| _runAroundStage == RunAroundStage.SecureConsist
+					|| _runAroundStage == RunAroundStage.UncoupleLocomotive
+					|| _runAroundStage == RunAroundStage.ConsistRecommission
+					|| _reverseShoveStage == ReverseShoveStage.HaltingForShove;
+				if (!holdTurnaroundBrakes)
 				{
-					_controlsOverrider.Handbrake.Set(0f);
+					if (_controlsOverrider.Handbrake != null)
+					{
+						_controlsOverrider.Handbrake.Set(0f);
+					}
+					if (_controlsOverrider.IndependentBrake != null)
+					{
+						_controlsOverrider.IndependentBrake.Set(0f);
+					}
+					if (_controlsOverrider.Brake != null && !IsTurnaroundActive)
+					{
+						_controlsOverrider.Brake.Set(0f);
+					}
 				}
-				if (_controlsOverrider.IndependentBrake != null)
+				float dir = IsTurnaroundActive
+					? ((_desiredReverser != 0f) ? _desiredReverser : ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : 1f))
+					: ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : ((_desiredReverser != 0f) ? _desiredReverser : 1f));
+				if (_controlsOverrider.Reverser != null && (!IsTurnaroundActive || CurrentSpeedMs < 0.15f))
 				{
-					_controlsOverrider.IndependentBrake.Set(0f);
-				}
-				if (_controlsOverrider.Brake != null)
-				{
-					_controlsOverrider.Brake.Set(0f);
-				}
-				float dir = ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : ((_desiredReverser != 0f) ? _desiredReverser : 1f));
-				if (_controlsOverrider.Reverser != null)
-				{
+					_currentReverser = dir;
 					_controlsOverrider.Reverser.Set(MapDirectionToReverserControl(dir));
 				}
 				if (_controlsOverrider.BrakeCutout != null)
 				{
 					_controlsOverrider.BrakeCutout.Set(1f);
 				}
-				if (_controlsOverrider.HeadlightsFront != null)
+				if (_controlsOverrider.HeadlightsFront != null && !IsTurnaroundActive)
 				{
 					_controlsOverrider.HeadlightsFront.Set(1f);
 				}
@@ -9738,19 +10104,41 @@ namespace AITraffic.Driver
 			_hillGroundProgressWindowTimer = 0f;
 			_stalledNotificationCooldown = 0f;
 			_parkedStateLatched = false;
-			_ambientLockedReverser = ((_desiredReverser != 0f) ? _desiredReverser : TargetDirection);
+			if (!IsTurnaroundActive)
+			{
+				_ambientLockedReverser = ((_desiredReverser != 0f) ? _desiredReverser : TargetDirection);
+			}
 			if (_dm3Controller != null && _dm3Controller.IsDM3)
 			{
 				_dm3Controller.SetParked(false);
 			}
-			ReleaseAllConsistHandbrakes();
-			if (_controlsOverrider != null && _controlsOverrider.Handbrake != null)
+			// CRITICAL INVARIANT [WRK-13]: Clear any pending turnaround blocked alert so switch protection and Comms Radio recover on Resume,
+			// preserve parked-wagon handbrakes during Run-Around, and jump straight to ConsistRecommission if already coupled to the target rear coupler.
+			if (IsTurnaroundActive)
 			{
-				_controlsOverrider.Handbrake.Set(0f);
+				ResetWorkerBlockedAlertState(0f);
 			}
-			if (_trainCar != null && _trainCar.brakeSystem != null)
+			if (_runAroundStage != RunAroundStage.None)
 			{
-				_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
+				ReleaseLocoSetHandbrakes();
+				if (_runAroundUncoupled && IsLocoSetCoupledToTargetWagon())
+				{
+					_runAroundStage = RunAroundStage.ConsistRecommission;
+					_runAroundStageTimer = 0f;
+					_runAroundRecommissionTimer = 0f;
+				}
+			}
+			else
+			{
+				ReleaseAllConsistHandbrakes();
+				if (_controlsOverrider != null && _controlsOverrider.Handbrake != null)
+				{
+					_controlsOverrider.Handbrake.Set(0f);
+				}
+				if (_trainCar != null && _trainCar.brakeSystem != null)
+				{
+					_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
+				}
 			}
 			if (State == EngineState.TerminusStop || State == EngineState.Idle || State == EngineState.Braking)
 			{
@@ -9784,14 +10172,33 @@ namespace AITraffic.Driver
 			{
 				BrakePID.Reset();
 			}
-			ReleaseAllConsistHandbrakes();
-			if (_controlsOverrider != null && _controlsOverrider.Handbrake != null)
+			// CRITICAL INVARIANT [WRK-13]: On Co-Pilot resume during Run-Around, clear blocked alerts, never release handbrakes on
+			// parked wagons, and jump straight to ConsistRecommission if the player already coupled onto the target rear coupler.
+			if (IsTurnaroundActive)
 			{
-				_controlsOverrider.Handbrake.Set(0f);
+				ResetWorkerBlockedAlertState(0f);
 			}
-			if (_trainCar != null && _trainCar.brakeSystem != null)
+			if (_runAroundStage != RunAroundStage.None)
 			{
-				_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
+				ReleaseLocoSetHandbrakes();
+				if (_runAroundUncoupled && IsLocoSetCoupledToTargetWagon())
+				{
+					_runAroundStage = RunAroundStage.ConsistRecommission;
+					_runAroundStageTimer = 0f;
+					_runAroundRecommissionTimer = 0f;
+				}
+			}
+			else
+			{
+				ReleaseAllConsistHandbrakes();
+				if (_controlsOverrider != null && _controlsOverrider.Handbrake != null)
+				{
+					_controlsOverrider.Handbrake.Set(0f);
+				}
+				if (_trainCar != null && _trainCar.brakeSystem != null)
+				{
+					_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
+				}
 			}
 			State = ((CurrentSpeedKmh > 1.0f) ? EngineState.Cruising : EngineState.Starting);
 			EnsureEngineRunning();
@@ -10197,6 +10604,10 @@ namespace AITraffic.Driver
 				BrakePID.Reset();
 			}
 			State = EngineState.PlayerCoPilotStandby;
+			if (IsTurnaroundActive)
+			{
+				ReleaseYieldableTurnaroundLocks();
+			}
 			// CRITICAL INVARIANT [AIE-23]: standby entry is a state transition, not a rendering event — log it once,
 			// with the loco id, so the takeover is visible in Player.log (it was toast-only and therefore invisible).
 			if (Main.ModEntry != null)
@@ -10245,7 +10656,11 @@ namespace AITraffic.Driver
 				|| _isEmergencyStop
 				|| _stoppedAtRedTimer > 0.5f
 				|| _hillStagnationTimer > 5.0f
-				|| HillStage == HillLaunchStage.PermanentlyStalled;
+				|| HillStage == HillLaunchStage.PermanentlyStalled
+				|| _runAroundStage == RunAroundStage.SecureConsist
+				|| _runAroundStage == RunAroundStage.UncoupleLocomotive
+				|| _runAroundStage == RunAroundStage.ConsistRecommission
+				|| _reverseShoveStage == ReverseShoveStage.HaltingForShove;
 
 			bool isSlipOrHillCap = _isWheelSlipping
 				|| _isWheelSliding
@@ -10284,6 +10699,10 @@ namespace AITraffic.Driver
 		public void ResetWorkerBlockedAlertState(float cooldownSeconds)
 		{
 			_workerObstructionHoldTimer = 0f;
+			_runAroundBlockedTimer = 0f;
+			_reverseShoveBlockedTimer = 0f;
+			_runAroundStallTimer = 0f;
+			_reverseShoveStallTimer = 0f;
 			_workerBlockedAlertCooldown = Mathf.Max(0f, cooldownSeconds);
 			_workerBlockedEvalInProgress = false;
 			_workerBlockedEvalStep = 0;
@@ -10306,7 +10725,7 @@ namespace AITraffic.Driver
 
 		public bool ExecutePrecalculatedWorkerBypass()
 		{
-			if (!HasPrecalculatedWorkerBypass)
+			if (IsTurnaroundActive || !HasPrecalculatedWorkerBypass)
 			{
 				return false;
 			}
@@ -10343,6 +10762,10 @@ namespace AITraffic.Driver
 
 		public bool ExecuteWorkerTrailingSidingBackup()
 		{
+			if (IsTurnaroundActive)
+			{
+				return false;
+			}
 			if (!HasPrecalculatedWorkerTrailingSiding)
 			{
 				if (!FindNearestTrailingSiding(out _precalculatedWorkerSidingSwitch, out _precalculatedWorkerSidingBranch, out _precalculatedWorkerSidingTrack))
@@ -10375,7 +10798,7 @@ namespace AITraffic.Driver
 			}
 			else
 			{
-				if (_reverseProtocolStage != SingleTrackReverseStage.None || _offRouteReverseStage != OffRouteReverseStage.None || _isEmergencyStop || _isHoldingAtLoop || CurrentPath == null || CurrentPath.Tracks == null || CurrentPath.Tracks.Count == 0)
+				if (IsTurnaroundActive || _reverseProtocolStage != SingleTrackReverseStage.None || _offRouteReverseStage != OffRouteReverseStage.None || _isEmergencyStop || _isHoldingAtLoop || CurrentPath == null || CurrentPath.Tracks == null || CurrentPath.Tracks.Count == 0)
 				{
 					return;
 				}
@@ -10562,7 +10985,7 @@ namespace AITraffic.Driver
 			float num3 = Mathf.Max(0f, DistanceToDestination - num2);
 			RailTrack railTrack2 = tracks[num];
 			List<RailTrack> list = ((station != null) ? station.AllStationTracks : null);
-			TrainCar trainCar = ((_registeredConsistCars.Count > 0) ? _registeredConsistCars[_registeredConsistCars.Count - 1] : _trainCar);
+			TrainCar trainCar = GetConsistTailCar() ?? _trainCar;
 			if (railTrack2 != null && _trainCar != null && trainCar != null && _trainCar.FrontBogie != null && _trainCar.RearBogie != null && trainCar.FrontBogie != null && trainCar.RearBogie != null && _trainCar.FrontBogie.track == railTrack2 && _trainCar.RearBogie.track == railTrack2 && trainCar.FrontBogie.track == railTrack2 && trainCar.RearBogie.track == railTrack2 && railTrack2.curve != null && railTrack2.curve.length >= ConsistLengthMeters + 25f && IsPassingLoopOrSidingTrack(railTrack2) && (list == null || !list.Contains(railTrack2)))
 			{
 				float num4 = num3 - 35f;
@@ -10727,8 +11150,9 @@ namespace AITraffic.Driver
 		{
 			if (_holdAtNextLoopRequested && !_isHoldingAtLoop && curTrack != null)
 			{
-				TrainCar rearCar = ((_registeredConsistCars.Count > 0) ? _registeredConsistCars[_registeredConsistCars.Count - 1] : _trainCar);
-				RailTrack rearTrack = ((rearCar != null && rearCar.RearBogie != null && rearCar.RearBogie.track != null) ? rearCar.RearBogie.track : curTrack);
+				TrainCar rearCar = GetConsistTailCar() ?? _trainCar;
+				Bogie rearBogie = GetConsistTailBogie(rearCar);
+				RailTrack rearTrack = ((rearBogie != null && rearBogie.track != null) ? rearBogie.track : curTrack);
 				if (IsPassingLoopOrSidingTrack(curTrack) && IsPassingLoopOrSidingTrack(rearTrack))
 				{
 					_isHoldingAtLoop = true;
@@ -10966,6 +11390,2052 @@ namespace AITraffic.Driver
 				}
 			}
 			return true;
+		}
+
+		// =========================================================================
+		// Package 5 [WRK-13]: Autonomous Locomotive Run-Around & Slow Shunting Reverse Shove
+		// =========================================================================
+
+		/// <summary>
+		/// Identifies head-end traction units that move together as a contiguous MU lashup during Run-Around.
+		/// Includes DE6 Slug (CarTypes.IsSlug) when MU-capable while keeping non-MU towed locomotives (DM3/BE2/S282/Tender) with the wagon cut.
+		/// </summary>
+		public static bool IsHeadEndTractionUnit(TrainCar car, TrainCar referenceLead = null)
+		{
+			if (car == null) return false;
+			if (referenceLead != null && car == referenceLead) return true;
+			if (referenceLead != null && !referenceLead.IsMultipleUnit) return false;
+			if (car.IsLoco && car.IsMultipleUnit) return true;
+			if (car.carLivery != null && CarTypes.IsSlug(car.carLivery)) return true;
+			return false;
+		}
+
+		private static void TryDisconnectMUCableAtCoupler(Coupler c)
+		{
+			if (c == null || c.train == null || c.train.muModule == null) return;
+			try
+			{
+				var cable = c.isFrontCoupler ? c.train.muModule.FrontCable : c.train.muModule.RearCable;
+				if (cable != null && cable.IsConnected)
+				{
+					MethodInfo discMi = cable.GetType().GetMethod("Disconnect", BindingFlags.Instance | BindingFlags.Public);
+					if (discMi != null)
+					{
+						ParameterInfo[] parms = discMi.GetParameters();
+						if (parms.Length == 0)
+						{
+							discMi.Invoke(cable, null);
+						}
+						else
+						{
+							object[] args = new object[parms.Length];
+							for (int i = 0; i < parms.Length; i++)
+							{
+								args[i] = parms[i].HasDefaultValue ? parms[i].DefaultValue : (parms[i].ParameterType == typeof(bool) ? (object)false : null);
+							}
+							discMi.Invoke(cable, args);
+						}
+					}
+				}
+			}
+			catch { }
+		}
+
+		private static void DisconnectCouplerAndHose(Coupler cA, Coupler cB)
+		{
+			TryDisconnectMUCableAtCoupler(cA);
+			TryDisconnectMUCableAtCoupler(cB);
+			if (cA != null) cA.IsCockOpen = false;
+			if (cB != null) cB.IsCockOpen = false;
+			try
+			{
+				if (cA != null && cA.GetAirHoseConnectedTo() != null)
+				{
+					cA.DisconnectAirHose(false);
+				}
+			}
+			catch { }
+			try
+			{
+				if (cA != null && cA.IsCoupled())
+				{
+					cA.Uncouple(false, false, false, false);
+				}
+				if (cA != null && cA.IsCoupled() && cB != null)
+				{
+					cB.Uncouple(false, false, false, false);
+				}
+			}
+			catch { }
+			if (cA != null) cA.IsCockOpen = false;
+			if (cB != null) cB.IsCockOpen = false;
+		}
+
+		/// <summary>
+		/// Extracts the contiguous head-end MU traction set starting from leadLoco and the remaining wagons.
+		/// Returns false if wagons are coupled on BOTH ends of the traction set (mid-train loco) or if zero wagons exist.
+		/// </summary>
+		public static bool TryExtractHeadEndLocoSet(TrainCar leadLoco, List<TrainCar> outLocoSet, List<TrainCar> outWagons, out Coupler locoUncoupleCoupler, out Coupler firstWagonCoupler, out TrainCar tailWagon, out Coupler tailFreeCoupler)
+		{
+			outLocoSet.Clear();
+			outWagons.Clear();
+			locoUncoupleCoupler = null;
+			firstWagonCoupler = null;
+			tailWagon = null;
+			tailFreeCoupler = null;
+			if (leadLoco == null || !leadLoco.IsLoco) return false;
+
+			var locoVisited = new HashSet<TrainCar>();
+			var queue = new Queue<TrainCar>();
+			locoVisited.Add(leadLoco);
+			queue.Enqueue(leadLoco);
+			outLocoSet.Add(leadLoco);
+
+			var wagonBoundaryLinks = new List<KeyValuePair<Coupler, Coupler>>();
+
+			while (queue.Count > 0)
+			{
+				var cur = queue.Dequeue();
+				for (int end = 0; end < 2; end++)
+				{
+					Coupler c = (end == 0) ? cur.frontCoupler : cur.rearCoupler;
+					if (c == null || !c.IsCoupled()) continue;
+					Coupler other = c.GetCoupled();
+					if (other == null || other.train == null) continue;
+					TrainCar next = other.train;
+					if (IsHeadEndTractionUnit(next, leadLoco))
+					{
+						if (locoVisited.Add(next))
+						{
+							outLocoSet.Add(next);
+							queue.Enqueue(next);
+						}
+					}
+					else
+					{
+						wagonBoundaryLinks.Add(new KeyValuePair<Coupler, Coupler>(c, other));
+					}
+				}
+			}
+
+			// Must have exactly 1 boundary link between the contiguous head-end traction set and the wagons (mid-train loco = 2 links -> fallback to Reverse Shove)
+			if (wagonBoundaryLinks.Count != 1)
+			{
+				return false;
+			}
+
+			locoUncoupleCoupler = wagonBoundaryLinks[0].Key;
+			firstWagonCoupler = wagonBoundaryLinks[0].Value;
+			TrainCar firstWagon = firstWagonCoupler.train;
+			if (firstWagon == null) return false;
+
+			var wagonVisited = new HashSet<TrainCar>();
+			TrainCar curCar = firstWagon;
+			Coupler incomingCoupler = firstWagonCoupler;
+			while (curCar != null && wagonVisited.Add(curCar))
+			{
+				outWagons.Add(curCar);
+				Coupler exitCoupler = (incomingCoupler == curCar.frontCoupler) ? curCar.rearCoupler : curCar.frontCoupler;
+				if (exitCoupler == null || !exitCoupler.IsCoupled())
+				{
+					tailWagon = curCar;
+					tailFreeCoupler = exitCoupler;
+					break;
+				}
+				Coupler nextCoupler = exitCoupler.GetCoupled();
+				if (nextCoupler == null || nextCoupler.train == null || locoVisited.Contains(nextCoupler.train))
+				{
+					return false;
+				}
+				curCar = nextCoupler.train;
+				incomingCoupler = nextCoupler;
+			}
+
+			return outWagons.Count > 0 && tailWagon != null && tailFreeCoupler != null;
+		}
+
+		private bool IsJunctionOnActiveTurnaroundPath(Junction junction)
+		{
+			if (junction == null) return false;
+			RailPath activeSub = null;
+			int startIdx = 0;
+
+			if (_runAroundStage != RunAroundStage.None && _runAroundPlan != null)
+			{
+				switch (_runAroundStage)
+				{
+					case RunAroundStage.SecureConsist:
+					case RunAroundStage.UncoupleLocomotive:
+					case RunAroundStage.ConsistRecommission:
+					case RunAroundStage.ReadyForDeparture:
+						return false;
+					case RunAroundStage.AdvancePastThroat:
+						if (junction == _runAroundPlan.FrontJunction) return true;
+						activeSub = _runAroundPlan.AdvancePath;
+						startIdx = _runAroundSubPathIndex;
+						break;
+					case RunAroundStage.TraverseLoop:
+						if (junction == _runAroundPlan.RearJunction) return true;
+						activeSub = _runAroundPlan.LoopPath;
+						startIdx = _runAroundSubPathIndex;
+						break;
+					case RunAroundStage.SwitchBack:
+					case RunAroundStage.CouplingApproach:
+						activeSub = _runAroundPlan.SwitchBackPath;
+						startIdx = _runAroundSubPathIndex;
+						break;
+				}
+			}
+			else if (_reverseShoveStage != ReverseShoveStage.None && _reverseShovePlan != null)
+			{
+				if (_reverseShoveStage == ReverseShoveStage.HaltingForShove)
+					return false;
+				if (junction == _reverseShovePlan.TurnaroundSwitch)
+					return true;
+				activeSub = _reverseShovePlan.ShovePath;
+				startIdx = _reverseShovePathIndex;
+			}
+
+			if (activeSub != null && activeSub.Tracks != null && activeSub.Tracks.Count >= 2)
+			{
+				int leadIdx = startIdx;
+				TrainCar leadingCar, trailingCar;
+				Bogie leadingBogie, trailingBogie;
+				ResolveTurnaroundLeadingAndTrailingCars((_desiredReverser != 0f) ? _desiredReverser : 1f, out leadingCar, out leadingBogie, out trailingCar, out trailingBogie);
+				RailTrack leadTrack = (leadingBogie != null && leadingBogie.track != null) ? leadingBogie.track : null;
+				if (leadTrack != null)
+				{
+					int foundLead = activeSub.Tracks.IndexOf(leadTrack, Mathf.Max(0, startIdx));
+					if (foundLead < 0) foundLead = activeSub.Tracks.IndexOf(leadTrack);
+					if (foundLead >= 0) leadIdx = foundLead;
+				}
+				int minIdx = Mathf.Max(0, Mathf.Min(startIdx, leadIdx));
+				int maxAhead = Mathf.Min(activeSub.Tracks.Count - 1, Mathf.Max(startIdx, leadIdx) + 4);
+				for (int i = minIdx; i < maxAhead; i++)
+				{
+					Junction junc;
+					byte br;
+					if (SignalRegistry.TryGetJunctionBetweenTracks(activeSub.Tracks[i], activeSub.Tracks[i + 1], out junc, out br) && junc == junction)
+						return true;
+				}
+			}
+			return false;
+		}
+
+		private void ReleaseYieldableTurnaroundLocks()
+		{
+			if (JunctionController.Instance == null) return;
+			var locked = JunctionController.Instance.GetLockedJunctionsFor(this);
+			for (int i = 0; i < locked.Count; i++)
+			{
+				Junction junc = locked[i];
+				if (junc != null && !ShouldProtectJunctionLock(junc))
+				{
+					JunctionController.Instance.CancelTrainPassing(this, junc);
+					JunctionController.Instance.ReleaseJunction(junc, this);
+				}
+			}
+		}
+
+		public bool InitiateRunAround(RunAroundPlan plan, float initialPullingReverser)
+		{
+			ClearTurnaroundState();
+			if (plan == null || _trainCar == null) return false;
+
+			Coupler locoC, wagonC, tailFree;
+			TrainCar tailW;
+			if (!TryExtractHeadEndLocoSet(_trainCar, _runAroundLocoSet, _runAroundParkedCars, out locoC, out wagonC, out tailW, out tailFree))
+			{
+				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+				{
+					Main.ModEntry.Logger.Warning(string.Format("[AIEngineer] InitiateRunAround aborted on '{0}': unable to isolate head-end traction set.", LocoId));
+				}
+				return false;
+			}
+
+			ResetStaleTurnaroundSensorHolds();
+			_parkedStateLatched = false;
+			IsPermanentlyStalled = false;
+			HillStage = HillLaunchStage.None;
+			IsHillStarting = false;
+			_isRollbackDetected = false;
+
+			_runAroundPlan = plan;
+			_runAroundInitialPullingReverser = (initialPullingReverser >= 0f) ? 1f : -1f;
+			_runAroundTargetWagon = tailW;
+			_runAroundTargetCoupler = tailFree;
+			_runAroundStage = RunAroundStage.SecureConsist;
+			_runAroundStageTimer = 0f;
+			_runAroundBlockedTimer = 0f;
+			_runAroundStallTimer = 0f;
+			_runAroundLastProgressPos = _trainCar.transform.position;
+			_runAroundUncoupled = false;
+			_runAroundPassedFrontThroat = false;
+			_runAroundPassedRearThroat = false;
+			_runAroundSubPathIndex = 0;
+			_desiredReverser = _runAroundInitialPullingReverser;
+			_commandedReverser = _runAroundInitialPullingReverser;
+			_ambientLockedReverser = 0f;
+			CurrentPath = plan.DeparturePath ?? CurrentPath;
+			if (plan.DeparturePath != null)
+			{
+				DistanceToDestination = plan.DeparturePath.TotalDistance;
+			}
+			if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+			{
+				Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Starting Locomotive Run-Around on '{0}' ({1} traction unit(s) around {2} wagon(s), loop={3:F0}m).",
+					LocoId, _runAroundLocoSet.Count, _runAroundParkedCars.Count, plan.LoopPath != null ? plan.LoopPath.TotalDistance : 0f));
+			}
+			return true;
+		}
+
+		public void InitiateReverseShove(ReverseShovePlan plan, float initialPullingReverser)
+		{
+			ClearTurnaroundState();
+			if (plan == null || plan.ShovePath == null || _trainCar == null) return;
+
+			ResetStaleTurnaroundSensorHolds();
+			_parkedStateLatched = false;
+			IsPermanentlyStalled = false;
+			HillStage = HillLaunchStage.None;
+			IsHillStarting = false;
+			_isRollbackDetected = false;
+
+			_reverseShovePlan = plan;
+			_reverseShoveInitialPullingReverser = (initialPullingReverser >= 0f) ? 1f : -1f;
+			_reverseShoveStage = ReverseShoveStage.HaltingForShove;
+			_reverseShoveTimer = 0f;
+			_reverseShoveBlockedTimer = 0f;
+			_reverseShoveStallTimer = 0f;
+			_reverseShoveLastProgressPos = _trainCar.transform.position;
+			_reverseShoveReachedStem = false;
+			_reverseShovePathIndex = 0;
+			_desiredReverser = -_reverseShoveInitialPullingReverser;
+			_commandedReverser = _desiredReverser;
+			_ambientLockedReverser = _reverseShoveInitialPullingReverser;
+			_isShuntingMode = true;
+			_isSelfBlockedShunting = false;
+			CurrentPath = plan.ForwardDeparturePath ?? CurrentPath;
+			if (plan.ForwardDeparturePath != null)
+			{
+				DistanceToDestination = plan.ForwardDeparturePath.TotalDistance;
+			}
+			if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+			{
+				Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Starting Slow Shunting Reverse Shove on '{0}' (dist={1:F0}m, endsInRunAround={2}).",
+					LocoId, plan.ShoveDistance, plan.EndsInRunAround));
+			}
+		}
+
+		public bool AbortTurnaroundForCancel()
+		{
+			bool hadUncoupledParkedCut = (_runAroundStage != RunAroundStage.None && _runAroundUncoupled && _runAroundParkedCars.Count > 0);
+			if (hadUncoupledParkedCut)
+			{
+				for (int i = 0; i < _runAroundParkedCars.Count; i++)
+				{
+					var c = _runAroundParkedCars[i];
+					if (c != null && c.brakeSystem != null)
+					{
+						c.brakeSystem.SetHandbrakePosition(1f, true);
+					}
+				}
+			}
+			else if (_runAroundStage == RunAroundStage.SecureConsist || _runAroundStage == RunAroundStage.UncoupleLocomotive)
+			{
+				// Still coupled: release wagon handbrakes so CancelTask's lead-loco handbrake doesn't leave all wagons silently handbraked
+				for (int i = 0; i < _runAroundParkedCars.Count; i++)
+				{
+					var c = _runAroundParkedCars[i];
+					if (c != null && c.brakeSystem != null)
+					{
+						c.brakeSystem.SetHandbrakePosition(0f, true);
+					}
+				}
+			}
+			ClearTurnaroundState();
+			if (JunctionController.Instance != null)
+			{
+				JunctionController.Instance.ReleaseAllLocksFor(this);
+			}
+			return hadUncoupledParkedCut;
+		}
+
+		private void ClearTurnaroundState()
+		{
+			_runAroundStage = RunAroundStage.None;
+			_runAroundPlan = null;
+			_runAroundStageTimer = 0f;
+			_runAroundBlockedTimer = 0f;
+			_runAroundStallTimer = 0f;
+			_runAroundLocoSet.Clear();
+			_runAroundParkedCars.Clear();
+			_runAroundTargetWagon = null;
+			_runAroundTargetCoupler = null;
+			_runAroundUncoupled = false;
+			_runAroundPassedFrontThroat = false;
+			_runAroundPassedRearThroat = false;
+			_runAroundRecommissionTimer = 0f;
+			_runAroundSubPathIndex = 0;
+
+			_reverseShoveStage = ReverseShoveStage.None;
+			_reverseShovePlan = null;
+			_reverseShoveTimer = 0f;
+			_reverseShoveBlockedTimer = 0f;
+			_reverseShoveStallTimer = 0f;
+			_reverseShoveReachedStem = false;
+			_reverseShovePathIndex = 0;
+			_turnaroundSwitchCooldowns.Clear();
+		}
+
+		private void ResetStaleTurnaroundSensorHolds()
+		{
+			DistanceToObstacle = float.PositiveInfinity;
+			DistanceToSignal = float.PositiveInfinity;
+			DistanceToGoverningSignal = float.PositiveInfinity;
+			ApproachingSignal = null;
+			GoverningSignal = null;
+			_obstacleTrack = null;
+			if (_upcomingSignals != null) _upcomingSignals.Clear();
+			if (_upcomingSignalBlocks != null) _upcomingSignalBlocks.Clear();
+			if (_upcomingTracks != null) _upcomingTracks.Clear();
+			_switchHoldDistance = float.PositiveInfinity;
+			_corridorHoldDistance = float.PositiveInfinity;
+			_isHoldingForCorridor = false;
+			_isHoldingInMultiTrack = false;
+			_corridorHoldReason = null;
+			_hasPendingDivergingSwitchHold = false;
+			_pendingDivergingSwitchDistance = float.PositiveInfinity;
+			_stoppedAtRedTimer = 0f;
+			_obstacleWaitTimer = 0f;
+			_stoppedSwitchAlignCooldown = 0f;
+			_playerYieldWaitTimer = 0f;
+			StationaryTimer = 0f;
+			ClearShuntingState();
+			_heavySensorUpdateCooldown = 0f;
+			_pathUpdateCooldown = 0f;
+			_speedProfileUpdateCooldown = 0f;
+		}
+
+		// CRITICAL INVARIANT [WRK-09, WRK-13]: Never suppress manual destination arrival detection during PlayerCoPilotStandby
+		private void CheckCoPilotTurnaroundDestinationArrival()
+		{
+			if (!IsTerminusDestination || HasArrivedAtDestination || (_runAroundUncoupled && !IsLocoSetCoupledToTargetWagon())) return;
+			if (CurrentSpeedKmh >= 0.5f || StationaryTimer < 2.0f) return;
+			if (CurrentPath == null || CurrentPath.Tracks == null || CurrentPath.Tracks.Count == 0) return;
+
+			RailTrack destTrack = CurrentPath.Tracks[CurrentPath.Tracks.Count - 1];
+			RailTrack leadTrack = CurrentTrack;
+			if (destTrack == null || leadTrack == null) return;
+			bool leadOnDest = (leadTrack == destTrack || (!string.IsNullOrEmpty(DestinationTrackName) && leadTrack.name == DestinationTrackName));
+			if (!leadOnDest) return;
+
+			TrainCar tailCar = GetConsistTailCar();
+			Bogie tailBogie = GetConsistTailBogie(tailCar);
+			RailTrack tailTrack = (tailBogie != null) ? tailBogie.track : leadTrack;
+			if (tailTrack != destTrack) return;
+
+			ClearTurnaroundState();
+			HasArrivedAtDestination = true;
+			EnterTerminusStop();
+		}
+
+		private RailPath ResolveTurnaroundDeparturePath(RailPath departPath, out int startPathIdx)
+		{
+			startPathIdx = 0;
+			RailTrack curTrk = CurrentTrack;
+			if (departPath == null || departPath.Tracks == null || departPath.Tracks.Count == 0 || curTrk == null)
+			{
+				return departPath;
+			}
+			int idx = departPath.Tracks.IndexOf(curTrk);
+			if (idx >= 0)
+			{
+				startPathIdx = idx;
+				return departPath;
+			}
+			if (RailGraph.Instance != null && departPath.Tracks.Count >= 2)
+			{
+				RailEdge curEdge = RailGraph.Instance.GetEdge(curTrk);
+				RailEdge firstEdge = RailGraph.Instance.GetEdge(departPath.Tracks[0]);
+				RailEdge secondEdge = RailGraph.Instance.GetEdge(departPath.Tracks[1]);
+				if (curEdge != null && firstEdge != null && secondEdge != null)
+				{
+					RailNode curToFirst = RailGraph.Instance.GetConnectingNode(curEdge, firstEdge);
+					RailNode firstToSecond = RailGraph.Instance.GetConnectingNode(firstEdge, secondEdge);
+					// Only prepend curTrk when it connects to the REAR end of departPath[0] (never creating a hairpin U-turn through firstToSecond!)
+					if (curToFirst != null && curToFirst != firstToSecond)
+					{
+						var prepended = new List<RailTrack>(departPath.Tracks.Count + 1);
+						prepended.Add(curTrk);
+						prepended.AddRange(departPath.Tracks);
+						var rebuilt = new Pathfinder(RailGraph.Instance).BuildPathFromTracks(prepended);
+						if (rebuilt != null && rebuilt.IsValid && rebuilt.Edges != null && rebuilt.Nodes != null && rebuilt.Nodes.Count == rebuilt.Edges.Count + 1)
+						{
+							startPathIdx = 0;
+							return rebuilt;
+						}
+					}
+				}
+			}
+			return departPath;
+		}
+
+		/// <summary>
+		/// Resolves the physical leading car/bogie and physical trailing car/bogie for the current movement direction
+		/// (supports single locos, multi-loco MU lashups, standard reverse shoves, and mid-train loco shoves).
+		/// </summary>
+		private void ResolveTurnaroundLeadingAndTrailingCars(
+			float travelReverser,
+			out TrainCar leadingCar,
+			out Bogie leadingBogie,
+			out TrainCar trailingCar,
+			out Bogie trailingBogie)
+		{
+			leadingCar = _trainCar;
+			trailingCar = _trainCar;
+			leadingBogie = null;
+			trailingBogie = null;
+			if (_trainCar == null) return;
+
+			Vector3 travelDir = _trainCar.transform.forward * ((travelReverser >= 0f) ? 1f : -1f);
+			List<TrainCar> cars = (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+				? _trainCar.trainset.cars
+				: null;
+
+			if (cars == null || cars.Count <= 1)
+			{
+				leadingBogie = GetDirectionalBogie(_trainCar, null, travelDir, true);
+				trailingBogie = GetDirectionalBogie(_trainCar, null, travelDir, false);
+				return;
+			}
+
+			int leadIdx = cars.IndexOf(_trainCar);
+			bool increasingIndexIsForward = true;
+			if (leadIdx >= 0)
+			{
+				if (leadIdx + 1 < cars.Count && cars[leadIdx + 1] != null)
+				{
+					increasingIndexIsForward = Vector3.Dot(cars[leadIdx + 1].transform.position - _trainCar.transform.position, travelDir) >= 0f;
+				}
+				else if (leadIdx - 1 >= 0 && cars[leadIdx - 1] != null)
+				{
+					increasingIndexIsForward = Vector3.Dot(cars[leadIdx - 1].transform.position - _trainCar.transform.position, travelDir) < 0f;
+				}
+			}
+
+			TrainCar leadNeighbor;
+			TrainCar trailNeighbor;
+			if (increasingIndexIsForward)
+			{
+				leadingCar = cars[cars.Count - 1] ?? _trainCar;
+				leadNeighbor = (cars.Count >= 2) ? cars[cars.Count - 2] : null;
+				trailingCar = cars[0] ?? _trainCar;
+				trailNeighbor = (cars.Count >= 2) ? cars[1] : null;
+			}
+			else
+			{
+				leadingCar = cars[0] ?? _trainCar;
+				leadNeighbor = (cars.Count >= 2) ? cars[1] : null;
+				trailingCar = cars[cars.Count - 1] ?? _trainCar;
+				trailNeighbor = (cars.Count >= 2) ? cars[cars.Count - 2] : null;
+			}
+
+			leadingBogie = GetDirectionalBogie(leadingCar, leadNeighbor, travelDir, true);
+			trailingBogie = GetDirectionalBogie(trailingCar, trailNeighbor, travelDir, false);
+		}
+
+		private static Bogie GetDirectionalBogie(TrainCar car, TrainCar interiorNeighbor, Vector3 fallbackTravelDir, bool wantLeading)
+		{
+			if (car == null) return null;
+			if (car.FrontBogie != null && car.RearBogie != null)
+			{
+				if (interiorNeighbor != null && interiorNeighbor != car)
+				{
+					float dFront = Vector3.Distance(car.FrontBogie.transform.position, interiorNeighbor.transform.position);
+					float dRear = Vector3.Distance(car.RearBogie.transform.position, interiorNeighbor.transform.position);
+					return (dFront >= dRear) ? car.FrontBogie : car.RearBogie;
+				}
+				float dotFront = Vector3.Dot(fallbackTravelDir, car.FrontBogie.transform.position - car.transform.position);
+				float dotRear = Vector3.Dot(fallbackTravelDir, car.RearBogie.transform.position - car.transform.position);
+				return wantLeading
+					? ((dotFront >= dotRear) ? car.FrontBogie : car.RearBogie)
+					: ((dotFront <= dotRear) ? car.FrontBogie : car.RearBogie);
+			}
+			return wantLeading ? (car.FrontBogie ?? car.RearBogie) : (car.RearBogie ?? car.FrontBogie);
+		}
+
+		private static RailTrack FindTrackBeforeJunctionInPath(RailPath path, Junction junc, RailTrack fallback)
+		{
+			if (path != null && path.Tracks != null && junc != null)
+			{
+				for (int i = 0; i < path.Tracks.Count - 1; i++)
+				{
+					Junction j;
+					byte br;
+					if (SignalRegistry.TryGetJunctionBetweenTracks(path.Tracks[i], path.Tracks[i + 1], out j, out br) && j == junc)
+					{
+						return path.Tracks[i];
+					}
+				}
+			}
+			return fallback;
+		}
+
+		private bool IsAnyLocoSetCarPastJunctionInPath(RailPath path, Junction junc, RailTrack fallbackTrack)
+		{
+			if (path != null && path.Tracks != null && junc != null)
+			{
+				for (int i = 0; i < path.Tracks.Count - 1; i++)
+				{
+					Junction j;
+					byte br;
+					if (SignalRegistry.TryGetJunctionBetweenTracks(path.Tracks[i], path.Tracks[i + 1], out j, out br) && j == junc)
+					{
+						for (int k = i + 1; k < path.Tracks.Count; k++)
+						{
+							if (IsAnyLocoSetCarOnTrack(path.Tracks[k])) return true;
+						}
+						return false;
+					}
+				}
+			}
+			return IsAnyLocoSetCarOnTrack(fallbackTrack);
+		}
+
+		private void ReleaseLocoSetHandbrakes()
+		{
+			for (int i = 0; i < _runAroundLocoSet.Count; i++)
+			{
+				var c = _runAroundLocoSet[i];
+				if (c == null) continue;
+				if (c.brakeSystem != null) c.brakeSystem.SetHandbrakePosition(0f, true);
+				var ctrl = (c.SimController != null) ? c.SimController.controlsOverrider : c.GetComponent<BaseControlsOverrider>();
+				if (ctrl != null && ctrl.Handbrake != null) ctrl.Handbrake.Set(0f);
+			}
+		}
+
+		private bool IsLocoSetCoupledToTargetWagon()
+		{
+			if (_trainCar == null || _runAroundTargetCoupler == null || !_runAroundTargetCoupler.IsCoupled()) return false;
+			Coupler coupled = _runAroundTargetCoupler.GetCoupled();
+			if (coupled == null || coupled.train == null) return false;
+			return _runAroundLocoSet.Contains(coupled.train);
+		}
+
+		private bool IsAnyLocoSetCarOnTrack(RailTrack targetTrack)
+		{
+			if (targetTrack == null) return false;
+			for (int i = 0; i < _runAroundLocoSet.Count; i++)
+			{
+				var c = _runAroundLocoSet[i];
+				if (c == null) continue;
+				if (c.FrontBogie != null && c.FrontBogie.track == targetTrack) return true;
+				if (c.RearBogie != null && c.RearBogie.track == targetTrack) return true;
+			}
+			return false;
+		}
+
+		private bool IsAnyLocoSetCarNearPosition(Vector3 targetPos, float maxDist)
+		{
+			for (int i = 0; i < _runAroundLocoSet.Count; i++)
+			{
+				var c = _runAroundLocoSet[i];
+				if (c == null) continue;
+				if (Vector3.Distance(c.transform.position, targetPos) <= maxDist) return true;
+				if (c.frontCoupler != null && Vector3.Distance(c.frontCoupler.transform.position, targetPos) <= maxDist) return true;
+				if (c.rearCoupler != null && Vector3.Distance(c.rearCoupler.transform.position, targetPos) <= maxDist) return true;
+			}
+			return false;
+		}
+
+		private bool IsCarInParkedRunAroundCut(TrainCar car)
+		{
+			if (car == null || _runAroundParkedCars.Count == 0) return false;
+			if (_runAroundParkedCars.Contains(car)) return true;
+			Trainset parkedTs = RunAroundParkedTrainset;
+			return parkedTs != null && car.trainset == parkedTs;
+		}
+
+		private float ComputeTangentReverserForEdge(RailEdge e, RailNode fromN, RailNode toN)
+		{
+			if (_trainCar == null || e == null || fromN == null || toN == null)
+				return (_desiredReverser != 0f) ? _desiredReverser : 1f;
+
+			if (e.Track != null && e.Track.curve != null && e.Track.curve.length > 0.1f)
+			{
+				double span = e.Track.curve.length * 0.5;
+				if (_trainCar.FrontBogie != null && _trainCar.FrontBogie.track == e.Track && _trainCar.FrontBogie.traveller != null)
+				{
+					span = _trainCar.FrontBogie.traveller.Span;
+				}
+				else if (_trainCar.RearBogie != null && _trainCar.RearBogie.track == e.Track && _trainCar.RearBogie.traveller != null)
+				{
+					span = _trainCar.RearBogie.traveller.Span;
+				}
+				float t = Mathf.Clamp01((float)(span / (double)e.Track.curve.length));
+				float dirSign = (fromN == e.FromNode) ? 1f : -1f;
+				Vector3 tangent = e.Track.curve.GetTangentAt(t) * dirSign;
+				if (tangent.sqrMagnitude > 0.001f)
+				{
+					return Vector3.Dot(_trainCar.transform.forward, tangent) >= 0f ? 1f : -1f;
+				}
+			}
+
+			Vector3 edgeDir = (toN.Position - fromN.Position).normalized;
+			if (edgeDir.sqrMagnitude > 0.001f)
+			{
+				return Vector3.Dot(_trainCar.transform.forward, edgeDir) >= 0f ? 1f : -1f;
+			}
+			return (_desiredReverser != 0f) ? _desiredReverser : 1f;
+		}
+
+		private float ComputeReverserAlongSubPath(RailPath subPath, ref int subIdx)
+		{
+			if (_trainCar == null || subPath == null || subPath.Tracks == null || subPath.Tracks.Count == 0)
+				return (_desiredReverser != 0f) ? _desiredReverser : 1f;
+
+			RailTrack curTrack = CurrentTrack;
+			if (curTrack != null)
+			{
+				int found = subPath.Tracks.IndexOf(curTrack, Mathf.Max(0, subIdx - 1));
+				if (found < 0) found = subPath.Tracks.IndexOf(curTrack);
+				if (found >= 0) subIdx = found;
+			}
+			subIdx = Mathf.Clamp(subIdx, 0, subPath.Tracks.Count - 1);
+
+			if (subPath.Edges != null && subIdx < subPath.Edges.Count && subPath.Nodes != null && subIdx + 1 < subPath.Nodes.Count)
+			{
+				return ComputeTangentReverserForEdge(subPath.Edges[subIdx], subPath.Nodes[subIdx], subPath.Nodes[subIdx + 1]);
+			}
+			return (_desiredReverser != 0f) ? _desiredReverser : 1f;
+		}
+
+		private float ComputeCouplingApproachReverser(Vector3 targetPos, float couplerDist)
+		{
+			if (_trainCar == null) return (_desiredReverser != 0f) ? _desiredReverser : 1f;
+
+			// On curved sidings beyond 12m, align using local spline tangent toward target wagon span (prevents 180-deg chord flip)
+			if (couplerDist > 12f && _runAroundPlan != null && _runAroundPlan.ConsistRearTrack != null)
+			{
+				RailTrack rearTrk = _runAroundPlan.ConsistRearTrack;
+				Bogie locoBogie = (_trainCar.FrontBogie != null && _trainCar.FrontBogie.track == rearTrk)
+					? _trainCar.FrontBogie
+					: ((_trainCar.RearBogie != null && _trainCar.RearBogie.track == rearTrk) ? _trainCar.RearBogie : null);
+				if (locoBogie != null && locoBogie.traveller != null && rearTrk.curve != null && rearTrk.curve.length > 0.1f && _runAroundTargetWagon != null)
+				{
+					Bogie targetBogie = (_runAroundTargetCoupler == _runAroundTargetWagon.frontCoupler)
+						? (_runAroundTargetWagon.FrontBogie ?? _runAroundTargetWagon.RearBogie)
+						: (_runAroundTargetWagon.RearBogie ?? _runAroundTargetWagon.FrontBogie);
+					if (targetBogie != null && targetBogie.track == rearTrk && targetBogie.traveller != null)
+					{
+						float t = Mathf.Clamp01((float)(locoBogie.traveller.Span / (double)rearTrk.curve.length));
+						float dirSign = (targetBogie.traveller.Span >= locoBogie.traveller.Span) ? 1f : -1f;
+						Vector3 tangent = rearTrk.curve.GetTangentAt(t) * dirSign;
+						if (tangent.sqrMagnitude > 0.001f)
+						{
+							return Vector3.Dot(_trainCar.transform.forward, tangent) >= 0f ? 1f : -1f;
+						}
+					}
+				}
+				else if (_runAroundPlan.SwitchBackPath != null)
+				{
+					return ComputeReverserAlongSubPath(_runAroundPlan.SwitchBackPath, ref _runAroundSubPathIndex);
+				}
+			}
+
+			return (Vector3.Dot(_trainCar.transform.forward, (targetPos - _trainCar.transform.position).normalized) >= 0f) ? 1f : -1f;
+		}
+
+		private float GetDistanceToSubPathEndAhead(RailPath subPath, int subIdx, float travelReverser, out bool endsInDeadEnd)
+		{
+			endsInDeadEnd = false;
+			if (_trainCar == null || subPath == null || subPath.Tracks == null || subPath.Nodes == null || subPath.Tracks.Count == 0)
+				return float.PositiveInfinity;
+
+			TrainCar leadingCar, trailingCar;
+			Bogie leadingBogie, trailingBogie;
+			ResolveTurnaroundLeadingAndTrailingCars(travelReverser, out leadingCar, out leadingBogie, out trailingCar, out trailingBogie);
+			RailTrack leadTrack = (leadingBogie != null && leadingBogie.track != null) ? leadingBogie.track : CurrentTrack;
+
+			int leadSubIdx = subIdx;
+			if (leadTrack != null)
+			{
+				int found = subPath.Tracks.IndexOf(leadTrack, Mathf.Max(0, subIdx));
+				if (found < 0) found = subPath.Tracks.IndexOf(leadTrack);
+				if (found >= 0) leadSubIdx = found;
+				else return 0f; // Leading car has already passed end of sub-path
+			}
+			leadSubIdx = Mathf.Clamp(leadSubIdx, 0, subPath.Tracks.Count - 1);
+
+			RailNode endNode = subPath.Nodes[subPath.Nodes.Count - 1];
+			endsInDeadEnd = (endNode != null && endNode.IsDeadEnd);
+
+			float dist = 0f;
+			RailTrack curTrk = subPath.Tracks[leadSubIdx];
+			if (curTrk != null && curTrk.curve != null && leadSubIdx + 1 < subPath.Nodes.Count)
+			{
+				RailEdge e = subPath.Edges[leadSubIdx];
+				RailNode toN = subPath.Nodes[leadSubIdx + 1];
+				bool towardTo = (e != null && toN == e.ToNode);
+				double span = (leadingBogie != null && leadingBogie.track == curTrk && leadingBogie.traveller != null)
+					? leadingBogie.traveller.Span
+					: (curTrk.curve.length * 0.5);
+				dist = towardTo ? Mathf.Max(0f, curTrk.curve.length - (float)span) : Mathf.Max(0f, (float)span);
+			}
+
+			for (int i = leadSubIdx + 1; i < subPath.Tracks.Count; i++)
+			{
+				if (subPath.Edges != null && i < subPath.Edges.Count && subPath.Edges[i] != null)
+					dist += subPath.Edges[i].Length;
+			}
+			return dist;
+		}
+
+		private float GetDistanceToDeadEndAhead(RailPath subPath, int subIdx, float travelReverser)
+		{
+			bool endsInDeadEnd;
+			float dist = GetDistanceToSubPathEndAhead(subPath, subIdx, travelReverser, out endsInDeadEnd);
+			return endsInDeadEnd ? dist : float.PositiveInfinity;
+		}
+
+		private void AlignUpcomingTurnaroundSwitches(RailPath subPath, int subIdx, float travelReverser, float dt, out bool switchDenied, out float nearestUnalignedDist)
+		{
+			switchDenied = false;
+			nearestUnalignedDist = float.PositiveInfinity;
+			if (subPath == null || subPath.Tracks == null || subPath.Tracks.Count < 2 || _trainCar == null || JunctionController.Instance == null)
+				return;
+
+			TrainCar leadingCar, trailingCar;
+			Bogie leadingBogie, trailingBogie;
+			ResolveTurnaroundLeadingAndTrailingCars(travelReverser, out leadingCar, out leadingBogie, out trailingCar, out trailingBogie);
+			Vector3 leadingRefPos = (leadingBogie != null) ? leadingBogie.transform.position : leadingCar.transform.position;
+
+			int leadSubIdx = subIdx;
+			RailTrack leadTrack = (leadingBogie != null && leadingBogie.track != null) ? leadingBogie.track : null;
+			if (leadTrack != null)
+			{
+				int foundLead = subPath.Tracks.IndexOf(leadTrack, Mathf.Max(0, subIdx));
+				if (foundLead < 0) foundLead = subPath.Tracks.IndexOf(leadTrack);
+				if (foundLead >= 0)
+				{
+					leadSubIdx = foundLead;
+				}
+				else
+				{
+					// Leading car left subPath: treat as denied/stop rather than scanning behind the consist
+					switchDenied = true;
+					nearestUnalignedDist = 0f;
+					return;
+				}
+			}
+
+			float now = Time.time;
+			int maxIdx = Mathf.Min(subPath.Tracks.Count - 1, leadSubIdx + 4);
+			for (int i = Mathf.Max(0, leadSubIdx); i < maxIdx; i++)
+			{
+				Junction junc;
+				byte reqBr;
+				if (!SignalRegistry.TryGetJunctionBetweenTracks(subPath.Tracks[i], subPath.Tracks[i + 1], out junc, out reqBr) || junc == null)
+					continue;
+
+				float dist = Vector3.Distance(leadingRefPos, junc.position);
+				if (dist > 250f) continue;
+
+				// Never re-lock switches while a blocked alert is pending (preserve player switch agency)
+				if (_hasPendingWorkerBlockedAlert)
+				{
+					if (junc.selectedBranch != reqBr)
+					{
+						switchDenied = true;
+						nearestUnalignedDist = Mathf.Min(nearestUnalignedDist, Mathf.Max(0f, dist - 35f));
+					}
+					continue;
+				}
+
+				if (junc.selectedBranch == reqBr)
+				{
+					bool locked = JunctionController.Instance.TryLockJunction(junc, this, 45f);
+					if (!locked)
+					{
+						switchDenied = true;
+						nearestUnalignedDist = Mathf.Min(nearestUnalignedDist, Mathf.Max(0f, dist - 35f));
+					}
+					else if (dist < 45f && trailingBogie != null)
+					{
+						// CRITICAL INVARIANT [AIE-04, JNC-01, WRK-13]: Monitor physical trailing bogie with 20m turnaround margin
+						// (strictly > 7m blade zone, prevents 45-60m monitor lock trap on 22m turnaround stops).
+						JunctionController.Instance.RegisterTrainPassing(this, junc, trailingBogie, subPath.Tracks[i + 1], 45f, 20f);
+					}
+					continue;
+				}
+
+				float cooldownUntil;
+				if (_turnaroundSwitchCooldowns.TryGetValue(junc, out cooldownUntil) && now < cooldownUntil)
+				{
+					switchDenied = true;
+					nearestUnalignedDist = Mathf.Min(nearestUnalignedDist, Mathf.Max(0f, dist - 35f));
+					continue;
+				}
+
+				if (JunctionController.Instance.RequestJunctionAlignment(junc, reqBr, this, true)
+					&& JunctionController.Instance.TryLockJunction(junc, this, 45f))
+				{
+					if (dist < 45f && trailingBogie != null)
+					{
+						JunctionController.Instance.RegisterTrainPassing(this, junc, trailingBogie, subPath.Tracks[i + 1], 45f, 20f);
+					}
+				}
+				else
+				{
+					_turnaroundSwitchCooldowns[junc] = now + 1.0f;
+					switchDenied = true;
+					nearestUnalignedDist = Mathf.Min(nearestUnalignedDist, Mathf.Max(0f, dist - 35f));
+				}
+			}
+		}
+
+		private bool ScanTurnaroundObstacle(RailPath subPath, int subIdx, float travelReverser, bool ignoreParkedRunAroundCut, out float obstacleDist)
+		{
+			obstacleDist = float.PositiveInfinity;
+			if (_trainCar == null || subPath == null || subPath.Tracks == null || subPath.Tracks.Count == 0)
+				return false;
+
+			TrainCar leadingCar, trailingCar;
+			Bogie leadingBogie, trailingBogie;
+			ResolveTurnaroundLeadingAndTrailingCars(travelReverser, out leadingCar, out leadingBogie, out trailingCar, out trailingBogie);
+			if (leadingCar == null || leadingBogie == null || leadingBogie.track == null)
+				return false;
+
+			int probeIdx = subPath.Tracks.IndexOf(leadingBogie.track, Mathf.Max(0, subIdx));
+			if (probeIdx < 0) probeIdx = subPath.Tracks.IndexOf(leadingBogie.track);
+
+			var upcoming = new List<RailTrack>();
+			Vector3 probeDir = _trainCar.transform.forward * ((travelReverser >= 0f) ? 1f : -1f);
+			if (probeIdx >= 0)
+			{
+				for (int i = probeIdx; i < subPath.Tracks.Count && upcoming.Count < 8; i++)
+				{
+					upcoming.Add(subPath.Tracks[i]);
+				}
+				if (subPath.Edges != null && probeIdx < subPath.Edges.Count && subPath.Nodes != null && probeIdx + 1 < subPath.Nodes.Count)
+				{
+					RailEdge pe = subPath.Edges[probeIdx];
+					if (pe != null && pe.Track != null && pe.Track.curve != null && pe.Track.curve.length > 0.1f && leadingBogie.traveller != null)
+					{
+						float t = Mathf.Clamp01((float)(leadingBogie.traveller.Span / (double)pe.Track.curve.length));
+						float dirSign = (subPath.Nodes[probeIdx] == pe.FromNode) ? 1f : -1f;
+						Vector3 tan = pe.Track.curve.GetTangentAt(t) * dirSign;
+						if (tan.sqrMagnitude > 0.001f) probeDir = tan.normalized;
+					}
+					else
+					{
+						Vector3 d = (subPath.Nodes[probeIdx + 1].Position - subPath.Nodes[probeIdx].Position).normalized;
+						if (d.sqrMagnitude > 0.001f) probeDir = d;
+					}
+				}
+			}
+			else
+			{
+				// Leading car left subPath: still scan its current live track so shoved cars are never blind
+				upcoming.Add(leadingBogie.track);
+			}
+
+			double span = (leadingBogie.traveller != null) ? leadingBogie.traveller.Span : 0.0;
+			float scanDir = 1f;
+			if (leadingBogie.track.curve != null && leadingBogie.track.curve.length > 0.1f)
+			{
+				float tBogie = Mathf.Clamp01((float)(span / (double)leadingBogie.track.curve.length));
+				Vector3 trackTan = leadingBogie.track.curve.GetTangentAt(tBogie);
+				if (trackTan.sqrMagnitude > 0.001f)
+				{
+					scanDir = (Vector3.Dot(probeDir, trackTan) >= 0f) ? 1f : -1f;
+				}
+			}
+			Trainset myTrainset = (leadingCar.trainset != null) ? leadingCar.trainset : ((_trainCar != null) ? _trainCar.trainset : null);
+			float dist;
+			RailTrack obsTrack;
+			TrainCar obsCar;
+			Vector3 obsDir;
+			if (SignalRegistry.TryFindUpcomingObstacle(
+				leadingBogie.track,
+				span,
+				scanDir,
+				upcoming,
+				myTrainset,
+				out dist,
+				leadingCar,
+				out obsTrack,
+				out obsCar,
+				out obsDir))
+			{
+				if (dist > 150f)
+				{
+					return false;
+				}
+				if (ignoreParkedRunAroundCut && obsCar != null && IsCarInParkedRunAroundCut(obsCar))
+				{
+					return false;
+				}
+				obstacleDist = dist;
+				return true;
+			}
+			return false;
+		}
+
+		private float ComputeTurnaroundRampSpeed(float stopMarginMeters, float maxSpeedKmh)
+		{
+			if (float.IsInfinity(stopMarginMeters)) return maxSpeedKmh;
+			if (stopMarginMeters <= 1.0f) return 0f;
+			float curveSpd = Mathf.Sqrt(2f * 0.30f * stopMarginMeters) * 3.6f;
+			return Mathf.Clamp(curveSpd, 2.5f, maxSpeedKmh);
+		}
+
+		private bool UpdateTurnaroundStallCheck(float dt, bool attemptingMotion, ref float stallTimer, ref Vector3 lastProgressPos)
+		{
+			if (_trainCar == null || !attemptingMotion)
+			{
+				stallTimer = 0f;
+				if (_trainCar != null) lastProgressPos = _trainCar.transform.position;
+				return false;
+			}
+			if (CurrentSpeedKmh >= 0.8f || Vector3.Distance(_trainCar.transform.position, lastProgressPos) >= 1.0f)
+			{
+				stallTimer = 0f;
+				lastProgressPos = _trainCar.transform.position;
+				return false;
+			}
+			stallTimer += dt;
+			return stallTimer >= 6.0f;
+		}
+
+		private void ApplyTurnaroundDriveControl(float desiredReverser, float targetSpeedKmh, float dt, bool allowGradeBoost)
+		{
+			_desiredReverser = (desiredReverser >= 0f) ? 1f : -1f;
+			_commandedReverser = _desiredReverser;
+			TargetSpeedKmh = Mathf.Max(0f, targetSpeedKmh);
+			TargetSpeedMs = SpeedProfileGenerator.KmHToMs(TargetSpeedKmh);
+			_commandedDynamicBrake = 0f;
+
+			// Dead engine or overheat ([AIE-24]): hold brakes immediately
+			if (!IsEngineRunning() || _isOverheated)
+			{
+				_commandedThrottle = 0f;
+				_rampThrottle = 0f;
+				_commandedTrainBrake = 1f;
+				_commandedIndependentBrake = (CurrentSpeedKmh < 0.2f) ? 1f : 0f;
+				State = (CurrentSpeedKmh < 0.2f) ? EngineState.Idle : EngineState.Braking;
+				return;
+			}
+
+			// Wait for cab reverser to match commanded direction while stopped
+			if (Mathf.Abs(_currentReverser - _commandedReverser) > 0.1f)
+			{
+				_commandedThrottle = 0f;
+				_rampThrottle = 0f;
+				_commandedTrainBrake = 1f;
+				_commandedIndependentBrake = (CurrentSpeedKmh < 0.2f) ? 1f : 0f;
+				State = EngineState.Idle;
+				return;
+			}
+
+			if (targetSpeedKmh <= 0.1f)
+			{
+				_commandedThrottle = 0f;
+				_rampThrottle = 0f;
+				_commandedTrainBrake = 1f;
+				_commandedIndependentBrake = (CurrentSpeedKmh < 0.2f) ? 1f : 0f; // [AIE-03]
+				State = (CurrentSpeedKmh < 0.2f) ? EngineState.Idle : EngineState.Braking;
+				return;
+			}
+
+			// CRITICAL INVARIANT [WRK-13]: Always use SIGNED directional speed along desiredReverser so rollback increases speedErr
+			float signedSpeedMs = (_trainCar != null ? _trainCar.GetForwardSpeed() : 0f) * _desiredReverser;
+			float signedSpeedKmh = signedSpeedMs * 3.6f;
+
+			// Check overspeed BEFORE DM3 shift early return so shifting never suppresses downhill service braking ([AIE-21])
+			float speedErr = targetSpeedKmh - signedSpeedKmh;
+			if (speedErr < -1.0f)
+			{
+				State = EngineState.Braking;
+				_commandedThrottle = 0f;
+				_rampThrottle = 0f;
+				float rawBrk = Mathf.Clamp01((-speedErr) * 0.15f + 0.25f);
+				_commandedTrainBrake = rawBrk * Mathf.Clamp(_wspBrakeAuthority, 0.55f, 1.0f); // [AIE-02]
+				_commandedIndependentBrake = 0f; // [AIE-03]
+				return;
+			}
+
+			// DM3 mechanical transmission shift protection ([AIE-21]: cut throttle only, hold brake)
+			if (_dm3Controller != null && _dm3Controller.IsDM3 && _dm3Controller.IsShifting)
+			{
+				_commandedThrottle = 0f;
+				_rampThrottle = 0f;
+				_commandedIndependentBrake = 0f;
+				return;
+			}
+
+			// Genuine runaway rollback arrest in wrong direction ([AIE-03]: train brake 1.0, independent brake 0.0)
+			if (signedSpeedMs < -0.35f)
+			{
+				State = EngineState.Braking;
+				_commandedThrottle = 0f;
+				_rampThrottle = 0f;
+				_commandedTrainBrake = 1f;
+				_commandedIndependentBrake = 0f;
+				_sandHoldTimer = Mathf.Max(_sandHoldTimer, 2.5f);
+				return;
+			}
+
+			State = (signedSpeedKmh < 1.0f) ? EngineState.Starting : EngineState.Accelerating;
+			_commandedIndependentBrake = 0f; // [AIE-03]
+
+			float gradeSin = (_trainCar != null) ? Vector3.Dot(_trainCar.transform.forward * _desiredReverser, Vector3.up) : 0f;
+			if (gradeSin > 0.008f || GetTrackWetness() > 0.1f)
+			{
+				_sandHoldTimer = Mathf.Max(_sandHoldTimer, 1.5f);
+			}
+
+			if (speedErr <= 0.4f)
+			{
+				_commandedTrainBrake = Mathf.MoveTowards(_commandedTrainBrake, 0f, 0.8f * dt);
+				_commandedThrottle = Mathf.MoveTowards(_commandedThrottle, 0.08f, 0.6f * dt);
+				_rampThrottle = _commandedThrottle;
+				return;
+			}
+
+			float maxThrot = allowGradeBoost ? 0.80f : 0.48f;
+			if (targetSpeedKmh <= 5.5f) maxThrot = Mathf.Min(maxThrot, (gradeSin > 0.005f) ? 0.42f : 0.25f);
+
+			float desiredThrot = Mathf.Clamp(speedErr * 0.08f + 0.16f + Mathf.Max(0f, gradeSin * 18f), 0.14f, maxThrot) * GetTractionAuthorityMultiplier();
+			_commandedThrottle = Mathf.MoveTowards(_commandedThrottle, desiredThrot, 0.35f * dt);
+			_rampThrottle = _commandedThrottle;
+
+			// Grade-aware balanced air bleed & micro-drift anti-rollback arrest ([AIE-03])
+			if (signedSpeedMs < -0.04f)
+			{
+				float antiDrift = Mathf.Clamp01((-signedSpeedMs - 0.04f) * 4.5f);
+				_commandedTrainBrake = Mathf.Max(_commandedTrainBrake, antiDrift);
+				_sandHoldTimer = Mathf.Max(_sandHoldTimer, 2.0f);
+			}
+			else if (gradeSin > 0.002f && signedSpeedKmh < 1.0f)
+			{
+				float eqThrottle = Mathf.Clamp(0.18f + gradeSin * 20f * (allowGradeBoost ? 1.4f : 1.0f), 0.18f, maxThrot);
+				if (_currentThrottle >= eqThrottle * 0.80f)
+				{
+					_commandedTrainBrake = Mathf.MoveTowards(_commandedTrainBrake, 0f, 0.40f * dt);
+				}
+				else
+				{
+					_commandedTrainBrake = 1f;
+				}
+			}
+			else
+			{
+				_commandedTrainBrake = Mathf.MoveTowards(_commandedTrainBrake, 0f, 0.8f * dt);
+			}
+		}
+
+		private void RaiseTurnaroundBlockedAlertIfNeeded(float dt, bool isBlocked, string reason)
+		{
+			if (!IsWorkerDriven) return;
+			if (!isBlocked)
+			{
+				_runAroundBlockedTimer = 0f;
+				_reverseShoveBlockedTimer = 0f;
+				return;
+			}
+			if (_runAroundStage != RunAroundStage.None)
+			{
+				_runAroundBlockedTimer += dt;
+				if (_runAroundBlockedTimer >= 30f && _workerBlockedAlertCooldown <= 0f && !_hasPendingWorkerBlockedAlert)
+				{
+					_precalculatedWorkerBypassPath = null;
+					_hasPrecalculatedWorkerTrailingSiding = false;
+					_precalculatedWorkerSidingSwitch = null;
+					_precalculatedWorkerSidingTrack = null;
+					_hasPendingWorkerBlockedAlert = true;
+					_workerBlockedReason = reason;
+					ReleaseYieldableTurnaroundLocks();
+				}
+			}
+			else if (_reverseShoveStage != ReverseShoveStage.None)
+			{
+				_reverseShoveBlockedTimer += dt;
+				if (_reverseShoveBlockedTimer >= 30f && _workerBlockedAlertCooldown <= 0f && !_hasPendingWorkerBlockedAlert)
+				{
+					_precalculatedWorkerBypassPath = null;
+					_hasPrecalculatedWorkerTrailingSiding = false;
+					_precalculatedWorkerSidingSwitch = null;
+					_precalculatedWorkerSidingTrack = null;
+					_hasPendingWorkerBlockedAlert = true;
+					_workerBlockedReason = reason;
+					ReleaseYieldableTurnaroundLocks();
+				}
+			}
+		}
+
+		private bool HasLocoSetClearedJunction(Junction junc, float minMeters, RailTrack mustBeOffTrack)
+		{
+			if (junc == null) return true;
+			TrainCar occCar;
+			if (JunctionController.IsJunctionPhysicallyOccupied(junc, out occCar, _trainCar.trainset, RunAroundParkedTrainset))
+			{
+				return false;
+			}
+			for (int i = 0; i < _runAroundLocoSet.Count; i++)
+			{
+				var c = _runAroundLocoSet[i];
+				if (c == null) continue;
+				if (mustBeOffTrack != null)
+				{
+					if (c.FrontBogie != null && c.FrontBogie.track == mustBeOffTrack) return false;
+					if (c.RearBogie != null && c.RearBogie.track == mustBeOffTrack) return false;
+				}
+				if (Vector3.Distance(c.transform.position, junc.position) < minMeters)
+					return false;
+				if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, junc.position) < minMeters - 4f)
+					return false;
+				if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, junc.position) < minMeters - 4f)
+					return false;
+			}
+			return true;
+		}
+
+		private void UpdateRunAroundProtocol(float dt)
+		{
+			if (_runAroundPlan == null || _trainCar == null)
+			{
+				ClearTurnaroundState();
+				return;
+			}
+
+			_runAroundStageTimer += dt;
+
+			switch (_runAroundStage)
+			{
+				case RunAroundStage.SecureConsist:
+				{
+					ApplyTurnaroundDriveControl(_runAroundInitialPullingReverser, 0f, dt, false);
+					// Only apply parked-wagon handbrakes once completely stationary (< 0.2 km/h)
+					if (CurrentSpeedKmh < 0.2f)
+					{
+						for (int i = 0; i < _runAroundParkedCars.Count; i++)
+						{
+							var w = _runAroundParkedCars[i];
+							if (w != null && w.brakeSystem != null)
+							{
+								w.brakeSystem.SetHandbrakePosition(1f, true);
+							}
+						}
+						if (_runAroundStageTimer >= 1.0f)
+						{
+							_runAroundStage = RunAroundStage.UncoupleLocomotive;
+							_runAroundStageTimer = 0f;
+							_runAroundBlockedTimer = 0f;
+							break;
+						}
+					}
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, _runAroundStageTimer >= 15f && CurrentSpeedKmh >= 0.2f, "Run-around failed to halt consist");
+					break;
+				}
+
+				case RunAroundStage.UncoupleLocomotive:
+				{
+					ApplyTurnaroundDriveControl(_runAroundInitialPullingReverser, 0f, dt, false);
+					if (CurrentSpeedKmh >= 0.2f) break;
+
+					for (int i = 0; i < _runAroundParkedCars.Count; i++)
+					{
+						var w = _runAroundParkedCars[i];
+						if (w != null && w.brakeSystem != null) w.brakeSystem.SetHandbrakePosition(1f, true);
+					}
+
+					Coupler locoC = null;
+					Coupler wagonC = null;
+					for (int i = 0; i < _runAroundLocoSet.Count && locoC == null; i++)
+					{
+						var l = _runAroundLocoSet[i];
+						if (l == null) continue;
+						for (int e = 0; e < 2; e++)
+						{
+							Coupler c = (e == 0) ? l.frontCoupler : l.rearCoupler;
+							if (c != null && c.IsCoupled())
+							{
+								Coupler other = c.GetCoupled();
+								if (other != null && other.train != null && _runAroundParkedCars.Contains(other.train))
+								{
+									locoC = c;
+									wagonC = other;
+									break;
+								}
+							}
+						}
+					}
+
+					if (locoC != null && wagonC != null)
+					{
+						DisconnectCouplerAndHose(locoC, wagonC);
+					}
+
+					// Verify physical separation before advancing (never drag handbraked wagons into AdvancePastThroat!)
+					TrainCar firstParked = (_runAroundParkedCars.Count > 0) ? _runAroundParkedCars[0] : null;
+					bool separated = (locoC == null || !locoC.IsCoupled())
+						&& (firstParked == null || _trainCar.trainset == null || firstParked.trainset != _trainCar.trainset);
+					if (!separated)
+					{
+						RaiseTurnaroundBlockedAlertIfNeeded(dt, true, "Run-around uncoupling failed");
+						break;
+					}
+
+					_runAroundUncoupled = true;
+					_runAroundPassedFrontThroat = false;
+					_runAroundPassedRearThroat = false;
+					RegisterConsistCars(_runAroundLocoSet);
+					var lighting = _trainCar.GetComponent<AILocomotiveLighting>();
+					if (lighting != null) lighting.UpdateLightingInstant();
+
+					ReleaseLocoSetHandbrakes();
+
+					_runAroundSubPathIndex = 0;
+					_runAroundStage = RunAroundStage.AdvancePastThroat;
+					_runAroundStageTimer = 0f;
+					_runAroundBlockedTimer = 0f;
+					_runAroundStallTimer = 0f;
+					_runAroundLastProgressPos = _trainCar.transform.position;
+					if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+					{
+						Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Run-Around '{0}': Uncoupled from {1} secured wagon(s); advancing past throat switch.", LocoId, _runAroundParkedCars.Count));
+					}
+					break;
+				}
+
+				case RunAroundStage.AdvancePastThroat:
+				{
+					float rev = ComputeReverserAlongSubPath(_runAroundPlan.AdvancePath, ref _runAroundSubPathIndex);
+					bool switchDenied;
+					float unalignedDist;
+					AlignUpcomingTurnaroundSwitches(_runAroundPlan.AdvancePath, _runAroundSubPathIndex, rev, dt, out switchDenied, out unalignedDist);
+
+					float obsDist;
+					bool hasObs = ScanTurnaroundObstacle(_runAroundPlan.AdvancePath, _runAroundSubPathIndex, rev, false, out obsDist);
+					bool endsInDeadEnd;
+					float pocketEndDist = GetDistanceToSubPathEndAhead(_runAroundPlan.AdvancePath, _runAroundSubPathIndex, rev, out endsInDeadEnd);
+					float deadEndDist = endsInDeadEnd ? pocketEndDist : float.PositiveInfinity;
+					bool blocked = (switchDenied && unalignedDist <= 20f) || (hasObs && obsDist <= 25f);
+
+					if (IsAnyLocoSetCarPastJunctionInPath(_runAroundPlan.AdvancePath, _runAroundPlan.FrontJunction, _runAroundPlan.FrontPocketTrack))
+					{
+						_runAroundPassedFrontThroat = true;
+					}
+					RailTrack trackBeforeFrontJunc = FindTrackBeforeJunctionInPath(_runAroundPlan.AdvancePath, _runAroundPlan.FrontJunction, _runAroundPlan.ConsistFrontTrack);
+					bool clearedThroat = _runAroundPassedFrontThroat && HasLocoSetClearedJunction(_runAroundPlan.FrontJunction, 22f, trackBeforeFrontJunc);
+
+					bool alertBlocked = false;
+					string alertReason = null;
+
+					if (clearedThroat || deadEndDist <= 12f || pocketEndDist <= 8f)
+					{
+						ApplyTurnaroundDriveControl(rev, 0f, dt, false);
+						UpdateTurnaroundStallCheck(dt, false, ref _runAroundStallTimer, ref _runAroundLastProgressPos);
+						if (CurrentSpeedKmh < 0.2f)
+						{
+							if (!clearedThroat)
+							{
+								alertBlocked = true;
+								alertReason = "Run-around front pocket too short to clear throat";
+							}
+							else if (_runAroundPlan.FrontJunction != null && JunctionController.Instance != null
+								&& (!JunctionController.Instance.RequestJunctionAlignment(_runAroundPlan.FrontJunction, _runAroundPlan.FrontLoopBranch, this, true)
+									|| !JunctionController.Instance.TryLockJunction(_runAroundPlan.FrontJunction, this, 45f)))
+							{
+								alertBlocked = true;
+								alertReason = "Run-around front throat switch locked/occupied";
+							}
+							else
+							{
+								_runAroundSubPathIndex = 0;
+								_runAroundStage = RunAroundStage.TraverseLoop;
+								_runAroundStageTimer = 0f;
+								_runAroundBlockedTimer = 0f;
+								_runAroundStallTimer = 0f;
+								_runAroundLastProgressPos = _trainCar.transform.position;
+								break;
+							}
+						}
+					}
+					else if (blocked)
+					{
+						ApplyTurnaroundDriveControl(rev, 0f, dt, false);
+						UpdateTurnaroundStallCheck(dt, false, ref _runAroundStallTimer, ref _runAroundLastProgressPos);
+						alertBlocked = (CurrentSpeedKmh < 0.5f);
+						alertReason = "Run-around front throat obstructed";
+					}
+					else
+					{
+						float targetSpd = _runAroundPassedFrontThroat ? 7f : 15f;
+						float stopMargin = Mathf.Min(
+							switchDenied ? Mathf.Max(0f, unalignedDist - 15f) : float.PositiveInfinity,
+							Mathf.Min(hasObs ? Mathf.Max(0f, obsDist - 22f) : float.PositiveInfinity,
+							Mathf.Min(endsInDeadEnd ? Mathf.Max(0f, deadEndDist - 12f) : Mathf.Max(0f, pocketEndDist - 8f), float.PositiveInfinity)));
+						targetSpd = Mathf.Min(targetSpd, ComputeTurnaroundRampSpeed(stopMargin, targetSpd));
+						ApplyTurnaroundDriveControl(rev, targetSpd, dt, false);
+						if (UpdateTurnaroundStallCheck(dt, targetSpd > 0.5f, ref _runAroundStallTimer, ref _runAroundLastProgressPos))
+						{
+							alertBlocked = true;
+							alertReason = "Run-around locomotive stalled in front headshunt";
+						}
+					}
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, alertBlocked, alertReason);
+					break;
+				}
+
+				case RunAroundStage.TraverseLoop:
+				{
+					float rev = ComputeReverserAlongSubPath(_runAroundPlan.LoopPath, ref _runAroundSubPathIndex);
+					bool switchDenied;
+					float unalignedDist;
+					AlignUpcomingTurnaroundSwitches(_runAroundPlan.LoopPath, _runAroundSubPathIndex, rev, dt, out switchDenied, out unalignedDist);
+
+					float obsDist;
+					bool hasObs = ScanTurnaroundObstacle(_runAroundPlan.LoopPath, _runAroundSubPathIndex, rev, false, out obsDist);
+					bool endsInDeadEnd;
+					float pocketEndDist = GetDistanceToSubPathEndAhead(_runAroundPlan.LoopPath, _runAroundSubPathIndex, rev, out endsInDeadEnd);
+					float deadEndDist = endsInDeadEnd ? pocketEndDist : float.PositiveInfinity;
+					bool blocked = (switchDenied && unalignedDist <= 20f) || (hasObs && obsDist <= 25f);
+
+					if (IsAnyLocoSetCarPastJunctionInPath(_runAroundPlan.LoopPath, _runAroundPlan.RearJunction, _runAroundPlan.RearPocketTrack))
+					{
+						_runAroundPassedRearThroat = true;
+					}
+					RailTrack fallbackPrevLoop = (_runAroundPlan.LoopPath != null && _runAroundPlan.LoopPath.Tracks != null && _runAroundPlan.LoopPath.Tracks.Count >= 2)
+						? _runAroundPlan.LoopPath.Tracks[_runAroundPlan.LoopPath.Tracks.Count - 2]
+						: null;
+					RailTrack trackBeforeRearJunc = FindTrackBeforeJunctionInPath(_runAroundPlan.LoopPath, _runAroundPlan.RearJunction, fallbackPrevLoop);
+					bool clearedRearSwitch = _runAroundPassedRearThroat && HasLocoSetClearedJunction(_runAroundPlan.RearJunction, 22f, trackBeforeRearJunc);
+
+					bool alertBlocked = false;
+					string alertReason = null;
+
+					if (clearedRearSwitch || deadEndDist <= 12f || pocketEndDist <= 8f)
+					{
+						ApplyTurnaroundDriveControl(rev, 0f, dt, false);
+						UpdateTurnaroundStallCheck(dt, false, ref _runAroundStallTimer, ref _runAroundLastProgressPos);
+						if (CurrentSpeedKmh < 0.2f)
+						{
+							if (!clearedRearSwitch)
+							{
+								alertBlocked = true;
+								alertReason = "Run-around rear pocket too short to clear switch";
+							}
+							else if (_runAroundPlan.RearJunction != null && JunctionController.Instance != null
+								&& (!JunctionController.Instance.RequestJunctionAlignment(_runAroundPlan.RearJunction, _runAroundPlan.RearConsistBranch, this, true)
+									|| !JunctionController.Instance.TryLockJunction(_runAroundPlan.RearJunction, this, 45f)))
+							{
+								alertBlocked = true;
+								alertReason = "Run-around rear throat switch locked/occupied";
+							}
+							else
+							{
+								_runAroundSubPathIndex = 0;
+								_runAroundStage = RunAroundStage.SwitchBack;
+								_runAroundStageTimer = 0f;
+								_runAroundBlockedTimer = 0f;
+								_runAroundStallTimer = 0f;
+								_runAroundLastProgressPos = _trainCar.transform.position;
+								break;
+							}
+						}
+					}
+					else if (blocked)
+					{
+						ApplyTurnaroundDriveControl(rev, 0f, dt, false);
+						UpdateTurnaroundStallCheck(dt, false, ref _runAroundStallTimer, ref _runAroundLastProgressPos);
+						alertBlocked = (CurrentSpeedKmh < 0.5f);
+						alertReason = "Run-around passing loop obstructed";
+					}
+					else
+					{
+						float targetSpd = _runAroundPassedRearThroat ? 7f : 15f;
+						float stopMargin = Mathf.Min(
+							switchDenied ? Mathf.Max(0f, unalignedDist - 15f) : float.PositiveInfinity,
+							Mathf.Min(hasObs ? Mathf.Max(0f, obsDist - 22f) : float.PositiveInfinity,
+							endsInDeadEnd ? Mathf.Max(0f, deadEndDist - 12f) : Mathf.Max(0f, pocketEndDist - 8f)));
+						targetSpd = Mathf.Min(targetSpd, ComputeTurnaroundRampSpeed(stopMargin, targetSpd));
+						ApplyTurnaroundDriveControl(rev, targetSpd, dt, false);
+						if (UpdateTurnaroundStallCheck(dt, targetSpd > 0.5f, ref _runAroundStallTimer, ref _runAroundLastProgressPos))
+						{
+							alertBlocked = true;
+							alertReason = "Run-around locomotive stalled in passing loop";
+						}
+					}
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, alertBlocked, alertReason);
+					break;
+				}
+
+				case RunAroundStage.SwitchBack:
+				{
+					if (IsLocoSetCoupledToTargetWagon())
+					{
+						_runAroundStage = RunAroundStage.CouplingApproach;
+						_runAroundStageTimer = 0f;
+						_runAroundBlockedTimer = 0f;
+						break;
+					}
+
+					float rev = ComputeReverserAlongSubPath(_runAroundPlan.SwitchBackPath, ref _runAroundSubPathIndex);
+					bool switchDenied;
+					float unalignedDist;
+					AlignUpcomingTurnaroundSwitches(_runAroundPlan.SwitchBackPath, _runAroundSubPathIndex, rev, dt, out switchDenied, out unalignedDist);
+
+					float obsDist;
+					bool hasForeignObs = ScanTurnaroundObstacle(_runAroundPlan.SwitchBackPath, _runAroundSubPathIndex, rev, true, out obsDist);
+					bool blocked = (switchDenied && unalignedDist <= 20f) || (hasForeignObs && obsDist <= 20f);
+
+					Vector3 targetPos = (_runAroundTargetCoupler != null)
+						? _runAroundTargetCoupler.transform.position
+						: (_runAroundTargetWagon != null ? _runAroundTargetWagon.transform.position : _trainCar.transform.position);
+
+					// CRITICAL INVARIANT [AIE-10, JNC-01, WRK-13]: Gate SwitchBack -> CouplingApproach on !switchDenied so no
+					// unaligned or contended switch on SwitchBackPath is ever bypassed; require ConsistRearTrack or final-hop proximity.
+					bool onConsistRearTrack = IsAnyLocoSetCarOnTrack(_runAroundPlan.ConsistRearTrack);
+					bool onFinalHop = (_runAroundPlan.SwitchBackPath != null && _runAroundPlan.SwitchBackPath.Tracks != null
+						&& _runAroundSubPathIndex >= Mathf.Max(0, _runAroundPlan.SwitchBackPath.Tracks.Count - 2));
+					if (!switchDenied && (onConsistRearTrack || (onFinalHop && IsAnyLocoSetCarNearPosition(targetPos, 35f))))
+					{
+						_runAroundStage = RunAroundStage.CouplingApproach;
+						_runAroundStageTimer = 0f;
+						_runAroundBlockedTimer = 0f;
+						_runAroundStallTimer = 0f;
+						_runAroundLastProgressPos = _trainCar.transform.position;
+						break;
+					}
+
+					float targetSpd = blocked ? 0f : 10f;
+					if (!blocked)
+					{
+						float stopMargin = Mathf.Min(
+							switchDenied ? Mathf.Max(0f, unalignedDist - 15f) : float.PositiveInfinity,
+							hasForeignObs ? Mathf.Max(0f, obsDist - 18f) : float.PositiveInfinity);
+						targetSpd = Mathf.Min(targetSpd, ComputeTurnaroundRampSpeed(stopMargin, 10f));
+					}
+					ApplyTurnaroundDriveControl(rev, targetSpd, dt, false);
+					bool stalled = !blocked && UpdateTurnaroundStallCheck(dt, targetSpd > 0.5f, ref _runAroundStallTimer, ref _runAroundLastProgressPos);
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, (blocked && CurrentSpeedKmh < 0.5f) || stalled,
+						stalled ? "Run-around locomotive stalled during switchback" : "Run-around switchback obstructed");
+					break;
+				}
+
+				case RunAroundStage.CouplingApproach:
+				{
+					if (IsLocoSetCoupledToTargetWagon())
+					{
+						ApplyTurnaroundDriveControl(_desiredReverser, 0f, dt, false);
+						_runAroundStage = RunAroundStage.ConsistRecommission;
+						_runAroundStageTimer = 0f;
+						_runAroundRecommissionTimer = 0f;
+						_runAroundBlockedTimer = 0f;
+						_runAroundStallTimer = 0f;
+						break;
+					}
+
+					Coupler bestLocoCoupler = null;
+					float bestCouplerDist = float.MaxValue;
+					Vector3 targetPos = (_runAroundTargetCoupler != null)
+						? _runAroundTargetCoupler.transform.position
+						: (_runAroundTargetWagon != null ? _runAroundTargetWagon.transform.position : _trainCar.transform.position);
+
+					for (int i = 0; i < _runAroundLocoSet.Count; i++)
+					{
+						var l = _runAroundLocoSet[i];
+						if (l == null) continue;
+						if (l.frontCoupler != null && !l.frontCoupler.IsCoupled())
+						{
+							float d = Vector3.Distance(l.frontCoupler.transform.position, targetPos);
+							if (d < bestCouplerDist) { bestCouplerDist = d; bestLocoCoupler = l.frontCoupler; }
+						}
+						if (l.rearCoupler != null && !l.rearCoupler.IsCoupled())
+						{
+							float d = Vector3.Distance(l.rearCoupler.transform.position, targetPos);
+							if (d < bestCouplerDist) { bestCouplerDist = d; bestLocoCoupler = l.rearCoupler; }
+						}
+					}
+
+					float rev = ComputeCouplingApproachReverser(targetPos, bestCouplerDist);
+
+					// CRITICAL INVARIANT [AIE-10, JNC-01, WRK-13]: Continue aligning/locking switches along SwitchBackPath
+					// during CouplingApproach whenever any loco unit has not yet reached ConsistRearTrack or switches remain ahead.
+					if (_runAroundPlan.SwitchBackPath != null && !IsAnyLocoSetCarOnTrack(_runAroundPlan.ConsistRearTrack))
+					{
+						ComputeReverserAlongSubPath(_runAroundPlan.SwitchBackPath, ref _runAroundSubPathIndex);
+						bool switchDenied;
+						float unalignedDist;
+						AlignUpcomingTurnaroundSwitches(_runAroundPlan.SwitchBackPath, _runAroundSubPathIndex, rev, dt, out switchDenied, out unalignedDist);
+						if (switchDenied && unalignedDist <= 20f)
+						{
+							ApplyTurnaroundDriveControl(rev, 0f, dt, false);
+							RaiseTurnaroundBlockedAlertIfNeeded(dt, CurrentSpeedKmh < 0.5f, "Switchback turnout unaligned/locked during coupling approach");
+							break;
+						}
+					}
+
+					float obsDist;
+					bool hasForeignObs = ScanTurnaroundObstacle(_runAroundPlan.SwitchBackPath, _runAroundSubPathIndex, rev, true, out obsDist);
+					if (hasForeignObs && obsDist < bestCouplerDist - 2f && obsDist < 20f)
+					{
+						ApplyTurnaroundDriveControl(rev, 0f, dt, false);
+						RaiseTurnaroundBlockedAlertIfNeeded(dt, CurrentSpeedKmh < 0.5f, "Foreign obstruction during coupling approach");
+						break;
+					}
+
+					if (bestLocoCoupler != null && _runAroundTargetCoupler != null && bestCouplerDist <= 1.55f)
+					{
+						try
+						{
+							bestLocoCoupler.CoupleTo(_runAroundTargetCoupler, playAudio: true, viaChainInteraction: false);
+						}
+						catch { }
+						if (IsLocoSetCoupledToTargetWagon())
+						{
+							ApplyTurnaroundDriveControl(rev, 0f, dt, false);
+							_runAroundStage = RunAroundStage.ConsistRecommission;
+							_runAroundStageTimer = 0f;
+							_runAroundRecommissionTimer = 0f;
+							_runAroundBlockedTimer = 0f;
+							_runAroundStallTimer = 0f;
+							break;
+						}
+					}
+
+					// Strict <= 5.0 km/h coupling approach speed cap (<= 2.5 km/h within 15m)
+					float approachSpd = (bestCouplerDist <= 15f) ? 2.5f : 5.0f;
+					ApplyTurnaroundDriveControl(rev, approachSpd, dt, false);
+					bool stalled = UpdateTurnaroundStallCheck(dt, true, ref _runAroundStallTimer, ref _runAroundLastProgressPos);
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, stalled, "Run-around locomotive stalled during coupling approach");
+					break;
+				}
+
+				case RunAroundStage.ConsistRecommission:
+				{
+					TargetSpeedKmh = 0f;
+					TargetSpeedMs = 0f;
+					State = (CurrentSpeedKmh < 0.2f) ? EngineState.Idle : EngineState.Braking;
+					_commandedThrottle = 0f;
+					_rampThrottle = 0f;
+					_commandedDynamicBrake = 0f;
+					if (CurrentSpeedKmh >= 0.2f)
+					{
+						_commandedTrainBrake = 1f;
+						_commandedIndependentBrake = 0f; // [AIE-03]
+						break;
+					}
+					_commandedIndependentBrake = 1f;
+
+					if (_runAroundRecommissionTimer <= 0.001f)
+					{
+						List<TrainCar> fullConsist = (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+							? new List<TrainCar>(_trainCar.trainset.cars)
+							: new List<TrainCar>(_runAroundLocoSet);
+
+						// CRITICAL INVARIANT [FLT-01, FLT-14]: Pre-configure any trailing/DPU locomotives BEFORE ConfigureConsistCouplers connects MU cables
+						for (int i = 0; i < fullConsist.Count; i++)
+						{
+							var c = fullConsist[i];
+							if (c != null && c.IsLoco && c != _trainCar)
+							{
+								var ctrl = (c.SimController != null) ? c.SimController.controlsOverrider : c.GetComponent<BaseControlsOverrider>();
+								if (ctrl != null)
+								{
+									if (ctrl.BrakeCutout != null) ctrl.BrakeCutout.Set(0f);
+									if (ctrl.IndependentBrake != null) ctrl.IndependentBrake.Set(0f);
+									if (ctrl.Handbrake != null) ctrl.Handbrake.Set(0f);
+								}
+							}
+						}
+
+						TrainSpawner.ConfigureConsistCouplers(fullConsist);
+
+						if (_runAroundTargetWagon != null)
+						{
+							ConsistEOTMarker.RemoveFromCar(_runAroundTargetWagon);
+						}
+
+						_runAroundUncoupled = false;
+						RegisterConsistCars(fullConsist);
+						if (WorkerManager.Instance != null)
+						{
+							WorkerManager.Instance.SyncConsistAfterRunAround(this, fullConsist);
+						}
+
+						for (int i = 0; i < fullConsist.Count; i++)
+						{
+							var c = fullConsist[i];
+							if (c == null) continue;
+							if (c.frontCoupler != null && !c.frontCoupler.IsCoupled()) c.frontCoupler.IsCockOpen = false;
+							if (c.rearCoupler != null && !c.rearCoupler.IsCoupled()) c.rearCoupler.IsCockOpen = false;
+						}
+					}
+
+					_commandedTrainBrake = 0f;
+					_runAroundRecommissionTimer += dt;
+
+					// DV BrakeSystem.brakePipePressure is ABSOLUTE bar (1.0 atm .. 6.0 max release; 4.5 full service).
+					// Bypass pipe wait on BE2 (!hasTrainBrake); otherwise require _currentTrainBrake <= 0.05f and >= 5.80 bar absolute (~4.80 bar gauge).
+					bool hasTrainBrake = (_trainCar.brakeSystem != null && _trainCar.brakeSystem.hasTrainBrake);
+					float leadPipe = (_trainCar.brakeSystem != null) ? _trainCar.brakeSystem.brakePipePressure : 6.0f;
+					TrainCar newTail = GetConsistTailCar();
+					float tailPipe = (newTail != null && newTail.brakeSystem != null) ? newTail.brakeSystem.brakePipePressure : leadPipe;
+
+					bool pipeCharged = !hasTrainBrake
+						? (_runAroundRecommissionTimer >= 1.0f)
+						: (_currentTrainBrake <= 0.05f && leadPipe >= 5.80f && tailPipe >= 5.80f && _runAroundRecommissionTimer >= 2.0f);
+					bool chargeTimeout = (_runAroundRecommissionTimer >= 25.0f);
+
+					if (pipeCharged || chargeTimeout)
+					{
+						ReleaseAllConsistHandbrakes();
+						var lighting = _trainCar.GetComponent<AILocomotiveLighting>();
+						if (lighting != null) lighting.UpdateLightingInstant();
+
+						_runAroundStage = RunAroundStage.ReadyForDeparture;
+						_runAroundStageTimer = 0f;
+						if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+						{
+							Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Run-Around '{0}': Consist recommissioned (leadPipe={1:F2} abs bar, tailPipe={2:F2} abs bar, elapsed={3:F1}s); handbrakes released.",
+								LocoId, leadPipe, tailPipe, _runAroundRecommissionTimer));
+						}
+					}
+					break;
+				}
+
+				case RunAroundStage.ReadyForDeparture:
+				{
+					int startPathIdx;
+					RailPath departPath = ResolveTurnaroundDeparturePath(_runAroundPlan.DeparturePath, out startPathIdx);
+
+					float newPullingReverser;
+					if (departPath != null && departPath.Edges != null && startPathIdx < departPath.Edges.Count && departPath.Nodes != null && startPathIdx + 1 < departPath.Nodes.Count)
+					{
+						newPullingReverser = ComputeTangentReverserForEdge(departPath.Edges[startPathIdx], departPath.Nodes[startPathIdx], departPath.Nodes[startPathIdx + 1]);
+					}
+					else
+					{
+						newPullingReverser = (WorkerManager.Instance != null)
+							? (WorkerManager.Instance.IsPullingAlongLocoForward(_trainCar) ? 1f : -1f)
+							: -_runAroundInitialPullingReverser;
+					}
+
+					ClearTurnaroundState();
+					ResetStaleTurnaroundSensorHolds();
+
+					CurrentPath = departPath;
+					CurrentPathTrackIndex = startPathIdx;
+					if (departPath != null)
+					{
+						DistanceToDestination = departPath.TotalDistance;
+					}
+
+					SetLockedPullingReverser(newPullingReverser);
+					// CRITICAL INVARIANT [AIE-03, WRK-13]: Hold train air brakes into EngineState.Idle so normal hill-start
+					// equilibrium launch engages cleanly without rolling backwards on graded sidings.
+					_commandedThrottle = 0f;
+					_rampThrottle = 0f;
+					_commandedTrainBrake = 1f;
+					_currentTrainBrake = 1f;
+					_commandedIndependentBrake = (ConsistCarCount <= 1 && CurrentSpeedKmh < 0.2f) ? 1f : 0f;
+					_isShuntingMode = true;
+					_isSelfBlockedShunting = false;
+					State = EngineState.Idle;
+
+					var lighting = _trainCar.GetComponent<AILocomotiveLighting>();
+					if (lighting != null) lighting.UpdateLightingInstant();
+
+					if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+					{
+						Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Run-Around '{0}' complete! Departing forward in Slow Shunting Mode toward '{1}'.",
+							LocoId, DestinationStationName));
+					}
+					break;
+				}
+			}
+		}
+
+		private bool IsWholeConsistClearOfSwitch(Junction junc, float minMeters, IList<RailTrack> forbiddenTracks)
+		{
+			if (_trainCar == null) return true;
+			if (junc != null)
+			{
+				TrainCar occCar;
+				// CRITICAL INVARIANT [JNC-03, AIE-12]: Pass _trainCar.trainset so approaching/departing self in 7..35m frog zone doesn't false-block
+				if (JunctionController.IsJunctionPhysicallyOccupied(junc, out occCar, _trainCar.trainset))
+				{
+					return false;
+				}
+			}
+
+			List<TrainCar> cars = (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+				? _trainCar.trainset.cars
+				: _registeredConsistCars;
+
+			for (int i = 0; i < cars.Count; i++)
+			{
+				var c = cars[i];
+				if (c == null) continue;
+				if (forbiddenTracks != null)
+				{
+					for (int f = 0; f < forbiddenTracks.Count; f++)
+					{
+						RailTrack ft = forbiddenTracks[f];
+						if (ft == null) continue;
+						if (c.FrontBogie != null && c.FrontBogie.track == ft) return false;
+						if (c.RearBogie != null && c.RearBogie.track == ft) return false;
+					}
+				}
+				if (junc != null)
+				{
+					if (Vector3.Distance(c.transform.position, junc.position) < minMeters)
+						return false;
+					if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, junc.position) < minMeters - 4f)
+						return false;
+					if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, junc.position) < minMeters - 4f)
+						return false;
+				}
+			}
+			return true;
+		}
+
+		/// <summary>
+		/// Verifies no car in the consist has a bogie within 10.0m of FrontJunction/RearJunction or straddling them.
+		/// </summary>
+		public static bool AreConsistBogiesClearOfRunAroundSwitches(List<TrainCar> consist, RunAroundPlan plan)
+		{
+			if (consist == null || plan == null) return true;
+			Junction[] checks = new Junction[] { plan.FrontJunction, plan.RearJunction };
+			for (int j = 0; j < checks.Length; j++)
+			{
+				var junc = checks[j];
+				if (junc == null) continue;
+				for (int i = 0; i < consist.Count; i++)
+				{
+					var c = consist[i];
+					if (c == null) continue;
+					if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, junc.position) < 10.0f)
+						return false;
+					if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, junc.position) < 10.0f)
+						return false;
+					if (c.FrontBogie != null && c.RearBogie != null && c.FrontBogie.track != c.RearBogie.track
+						&& JunctionController.IsTrackPartOfJunction(junc, c.FrontBogie.track)
+						&& JunctionController.IsTrackPartOfJunction(junc, c.RearBogie.track))
+						return false;
+				}
+			}
+			return true;
+		}
+
+		private void UpdateReverseShoveProtocol(float dt)
+		{
+			if (_reverseShovePlan == null || _trainCar == null)
+			{
+				ClearTurnaroundState();
+				return;
+			}
+
+			_reverseShoveTimer += dt;
+			float shoveRev = ComputeReverserAlongSubPath(_reverseShovePlan.ShovePath, ref _reverseShovePathIndex);
+
+			switch (_reverseShoveStage)
+			{
+				case ReverseShoveStage.HaltingForShove:
+				{
+					ApplyTurnaroundDriveControl(shoveRev, 0f, dt, true);
+					if (CurrentSpeedKmh < 0.2f && _reverseShoveTimer >= 0.5f)
+					{
+						_reverseShoveStage = ReverseShoveStage.ShovingToTurnaround;
+						_reverseShoveTimer = 0f;
+						_reverseShoveBlockedTimer = 0f;
+						_reverseShoveStallTimer = 0f;
+						_reverseShoveLastProgressPos = _trainCar.transform.position;
+						break;
+					}
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, _reverseShoveTimer >= 15f && CurrentSpeedKmh >= 0.2f, "Reverse shove failed to halt before start");
+					break;
+				}
+
+				case ReverseShoveStage.ShovingToTurnaround:
+				{
+					bool switchDenied;
+					float unalignedDist;
+					AlignUpcomingTurnaroundSwitches(_reverseShovePlan.ShovePath, _reverseShovePathIndex, shoveRev, dt, out switchDenied, out unalignedDist);
+
+					float obsDist;
+					bool hasObs = ScanTurnaroundObstacle(_reverseShovePlan.ShovePath, _reverseShovePathIndex, shoveRev, false, out obsDist);
+					bool endsInDeadEnd;
+					float pathEndDist = GetDistanceToSubPathEndAhead(_reverseShovePlan.ShovePath, _reverseShovePathIndex, shoveRev, out endsInDeadEnd);
+					float deadEndDist = endsInDeadEnd ? pathEndDist : float.PositiveInfinity;
+					bool blocked = (switchDenied && unalignedDist <= 25f) || (hasObs && obsDist <= 25f);
+
+					// Option B (ReverseShoveToLoop): enforce stop margin before far PostShoveRunAround.RearJunction so consist doesn't foul < 10m
+					float farRearJuncMargin = float.PositiveInfinity;
+					if (_reverseShovePlan.EndsInRunAround && _reverseShovePlan.PostShoveRunAround != null && _reverseShovePlan.PostShoveRunAround.RearJunction != null)
+					{
+						TrainCar leadC, trailC;
+						Bogie leadB, trailB;
+						ResolveTurnaroundLeadingAndTrailingCars(shoveRev, out leadC, out leadB, out trailC, out trailB);
+						Vector3 leadPos = (leadB != null) ? leadB.transform.position : leadC.transform.position;
+						float distToFarJunc = Vector3.Distance(leadPos, _reverseShovePlan.PostShoveRunAround.RearJunction.position);
+						farRearJuncMargin = Mathf.Max(0f, distToFarJunc - 14f);
+					}
+
+					if (IsAnyCarOnTrack(_reverseShovePlan.TurnaroundStemTrack))
+					{
+						_reverseShoveReachedStem = true;
+					}
+
+					int stemIdx = (_reverseShovePlan.ShovePath != null && _reverseShovePlan.ShovePath.Tracks != null)
+						? _reverseShovePlan.ShovePath.Tracks.IndexOf(_reverseShovePlan.TurnaroundStemTrack)
+						: -1;
+					List<RailTrack> priorTracks = null;
+					if (stemIdx > 0)
+					{
+						priorTracks = new List<RailTrack>(stemIdx);
+						for (int p = 0; p < stemIdx; p++)
+						{
+							priorTracks.Add(_reverseShovePlan.ShovePath.Tracks[p]);
+						}
+					}
+
+					bool clearedTurnaround = _reverseShoveReachedStem
+						&& IsWholeConsistClearOfSwitch(_reverseShovePlan.TurnaroundSwitch, 22f, priorTracks);
+
+					bool alertBlocked = false;
+					string alertReason = null;
+
+					if (clearedTurnaround)
+					{
+						ApplyTurnaroundDriveControl(shoveRev, 0f, dt, true);
+						UpdateTurnaroundStallCheck(dt, false, ref _reverseShoveStallTimer, ref _reverseShoveLastProgressPos);
+						if (CurrentSpeedKmh < 0.2f)
+						{
+							_reverseShoveStage = ReverseShoveStage.AligningAndResuming;
+							_reverseShoveTimer = 0f;
+							_reverseShoveBlockedTimer = 0f;
+							break;
+						}
+					}
+					else if (deadEndDist <= 12f || farRearJuncMargin <= 2f)
+					{
+						// Reached dead-end buffer or Option B far throat BEFORE clearing TurnaroundSwitch -> halt & alert (never deadlock AligningAndResuming)
+						ApplyTurnaroundDriveControl(shoveRev, 0f, dt, true);
+						UpdateTurnaroundStallCheck(dt, false, ref _reverseShoveStallTimer, ref _reverseShoveLastProgressPos);
+						alertBlocked = (CurrentSpeedKmh < 0.5f);
+						alertReason = (farRearJuncMargin <= 2f)
+							? "Reverse shove track too short to clear both run-around switches"
+							: "Reverse shove reached buffer before clearing turnaround switch";
+					}
+					else if (blocked)
+					{
+						ApplyTurnaroundDriveControl(shoveRev, 0f, dt, true);
+						UpdateTurnaroundStallCheck(dt, false, ref _reverseShoveStallTimer, ref _reverseShoveLastProgressPos);
+						alertBlocked = (CurrentSpeedKmh < 0.5f);
+						alertReason = "Reverse shove route obstructed";
+					}
+					else
+					{
+						// Strict <= 15 km/h Slow Shunting Reverse Shove cap with smooth deceleration ramps
+						float targetSpd = _reverseShoveReachedStem ? 7f : 15f;
+						float stopMargin = Mathf.Min(
+							switchDenied ? Mathf.Max(0f, unalignedDist - 15f) : float.PositiveInfinity,
+							Mathf.Min(hasObs ? Mathf.Max(0f, obsDist - 22f) : float.PositiveInfinity,
+							Mathf.Min(endsInDeadEnd ? Mathf.Max(0f, deadEndDist - 12f) : Mathf.Max(0f, pathEndDist - 8f), farRearJuncMargin)));
+						targetSpd = Mathf.Min(targetSpd, ComputeTurnaroundRampSpeed(stopMargin, targetSpd));
+						ApplyTurnaroundDriveControl(shoveRev, targetSpd, dt, true);
+						if (UpdateTurnaroundStallCheck(dt, targetSpd > 0.5f, ref _reverseShoveStallTimer, ref _reverseShoveLastProgressPos))
+						{
+							alertBlocked = true;
+							alertReason = "Reverse shove stalled on grade";
+						}
+					}
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, alertBlocked, alertReason);
+					break;
+				}
+
+				case ReverseShoveStage.AligningAndResuming:
+				{
+					ApplyTurnaroundDriveControl(_reverseShoveInitialPullingReverser, 0f, dt, true);
+					if (CurrentSpeedKmh >= 0.2f) break;
+
+					if (_reverseShovePlan.EndsInRunAround && _reverseShovePlan.PostShoveRunAround != null)
+					{
+						var postPlan = _reverseShovePlan.PostShoveRunAround;
+						List<TrainCar> liveConsist = (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+							? _trainCar.trainset.cars
+							: _registeredConsistCars;
+
+						if (!AreConsistBogiesClearOfRunAroundSwitches(liveConsist, postPlan))
+						{
+							RaiseTurnaroundBlockedAlertIfNeeded(dt, true, "Shove-to-loop stopped fouling throat switch");
+							break;
+						}
+
+						float pullRev = (WorkerManager.Instance != null)
+							? (WorkerManager.Instance.IsPullingAlongLocoForward(_trainCar) ? 1f : -1f)
+							: _reverseShoveInitialPullingReverser;
+						if (!InitiateRunAround(postPlan, pullRev))
+						{
+							RaiseTurnaroundBlockedAlertIfNeeded(dt, true, "Post-shove run-around could not isolate head-end traction set");
+						}
+						break;
+					}
+
+					if (_reverseShovePlan.TurnaroundSwitch != null && JunctionController.Instance != null)
+					{
+						if (!JunctionController.Instance.RequestJunctionAlignment(_reverseShovePlan.TurnaroundSwitch, _reverseShovePlan.ForwardBranch, this, true)
+							|| !JunctionController.Instance.TryLockJunction(_reverseShovePlan.TurnaroundSwitch, this, 45f))
+						{
+							RaiseTurnaroundBlockedAlertIfNeeded(dt, true, "Turnaround switch locked or occupied");
+							break;
+						}
+					}
+
+					int startPathIdx;
+					RailPath forwardPath = ResolveTurnaroundDeparturePath(_reverseShovePlan.ForwardDeparturePath, out startPathIdx);
+					float pullReverser = _reverseShoveInitialPullingReverser;
+					if (forwardPath != null && forwardPath.Edges != null && startPathIdx < forwardPath.Edges.Count && forwardPath.Nodes != null && startPathIdx + 1 < forwardPath.Nodes.Count)
+					{
+						pullReverser = ComputeTangentReverserForEdge(forwardPath.Edges[startPathIdx], forwardPath.Nodes[startPathIdx], forwardPath.Nodes[startPathIdx + 1]);
+					}
+
+					ClearTurnaroundState();
+					ResetStaleTurnaroundSensorHolds();
+
+					CurrentPath = forwardPath;
+					CurrentPathTrackIndex = startPathIdx;
+					if (forwardPath != null)
+					{
+						DistanceToDestination = forwardPath.TotalDistance;
+					}
+					SetLockedPullingReverser(pullReverser);
+					// CRITICAL INVARIANT [AIE-03, WRK-13]: Hold train air brakes into EngineState.Idle for grade-safe departure
+					_commandedThrottle = 0f;
+					_rampThrottle = 0f;
+					_commandedTrainBrake = 1f;
+					_currentTrainBrake = 1f;
+					_commandedIndependentBrake = (ConsistCarCount <= 1 && CurrentSpeedKmh < 0.2f) ? 1f : 0f;
+					_isShuntingMode = true;
+					_isSelfBlockedShunting = false;
+					State = EngineState.Idle;
+
+					var lighting = _trainCar.GetComponent<AILocomotiveLighting>();
+					if (lighting != null) lighting.UpdateLightingInstant();
+
+					if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+					{
+						Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Reverse Shove '{0}' complete! Pulling forward in Slow Shunting Mode toward '{1}'.",
+							LocoId, DestinationStationName));
+					}
+					break;
+				}
+			}
 		}
 
 		public static bool TryGetJunctionBetweenTracks(RailTrack trackA, RailTrack trackB, out Junction junction, out byte requiredBranch)

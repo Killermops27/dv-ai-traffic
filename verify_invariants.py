@@ -357,6 +357,21 @@ MANDATORY_INVARIANTS = [
         "expected_files": ["Navigation/SignalRegistry.cs"],
         "min_count": 2,
         "graveyard_ref": "GRAVEYARD.md Section 3 [SIG-IDX-2]"
+    },
+    {
+        "tag": "WRK-13",
+        "description": "Autonomous Locomotive Run-Around & Bounded Slow Shunting Reverse Shove Protocol",
+        "expected_files": [
+            "Navigation/Pathfinder.cs",
+            "Navigation/JunctionController.cs",
+            "Compat/ModCompatManager.cs",
+            "Driver/AIEngineer.cs",
+            "Workers/AtoBHaulTask.cs",
+            "Workers/WorkerManager.cs",
+            "Workers/Radio/WorkerRadioStates.cs"
+        ],
+        "min_count": 14,
+        "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-13]"
     }
 ]
 
@@ -1399,6 +1414,78 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
             print(f"  {err}")
         else:
             print(f"  {green('[PASS]')} TrafficScheduler.cs does not contain dead method FindClearDepartureTrack [RGR-10]")
+
+    # WRK-13: Package 5 Autonomous Locomotive Run-Around & Bounded Slow Shunting Reverse Shove
+    check_file("Navigation/Pathfinder.cs",
+               ["public enum TurnaroundKind",
+                "public bool TryFindRunAroundPlan(",
+                "public bool TryFindReverseShovePlan(",
+                "public static Task<TurnaroundPlan> FindWorkerTurnaroundAsync(",
+                "public HashSet<RailTrack> RequesterTracksSnapshot",
+                "TryGetRequiredBranchForJunction",
+                "FrontPocketTrack",
+                "RearPocketTrack",
+                "if (!Main.IsBackgroundThread)"],
+               ["loopOpts.MaxSearchDistance ="], "WRK-13")
+
+    check_file("Navigation/RailGraph.cs",
+               ["eng.IsTurnaroundActive"],
+               [], "WRK-13")
+
+    check_file("Navigation/JunctionController.cs",
+               ["Trainset secondaryAllowedTrainset = null",
+                "eng.RunAroundParkedTrainset",
+                "float? customClearanceMeters = null",
+                "if (eng.IsTurnaroundActive && !eng.ShouldProtectJunctionLock(junction))"],
+               [], "WRK-13")
+
+    check_file("Compat/ModCompatManager.cs",
+               ["if (AITraffic.Workers.WorkerManager.IsTrainCarInActiveWorkerTask(car))"],
+               [], "WRK-13")
+
+    check_file("Driver/AILocomotiveLighting.cs",
+               ["var engTail = Engineer.GetConsistTailCar();"],
+               [], "WRK-13")
+
+    check_file("Driver/AIEngineer.cs",
+               ["public enum RunAroundStage",
+                "public enum ReverseShoveStage",
+                "public bool IsTurnaroundActive",
+                "public Trainset RunAroundParkedTrainset",
+                "public static bool IsHeadEndTractionUnit(",
+                "ApplyTurnaroundDriveControl(",
+                "if (!switchDenied && (onConsistRearTrack",
+                "leadPipe >= 5.80f && tailPipe >= 5.80f",
+                "ResetStaleTurnaroundSensorHolds(",
+                "public bool AbortTurnaroundForCancel()"],
+               [], "WRK-13")
+
+    check_file("Workers/AtoBHaulTask.cs",
+               ["public System.Threading.Tasks.Task<TurnaroundPlan> AdvanceTurnaroundTask",
+                "AdvanceTurnaroundTask = null;",
+                "internal void UpdateConsistList("],
+               [], "WRK-13")
+
+    check_file("Workers/WorkerManager.cs",
+               ["public bool FindWorkerRouteWithTurnaround(",
+                "public System.Threading.Tasks.Task<TurnaroundPlan> BeginAsyncWorkerTurnaroundSearch(",
+                "ResolveConsistOuterTracks(",
+                "BuildFouledJunctionsForConsist(",
+                "IsPrecomputedTurnaroundPlanValid(",
+                "precomputedAutoTrack",
+                "SyncConsistAfterRunAround(",
+                "DoesCouplerChainReachWagon(",
+                "leftUncoupledWagons = task.Engineer.AbortTurnaroundForCancel();",
+                "task.AdvanceTurnaroundTask != null"],
+               [], "WRK-13")
+
+    check_file("Workers/Radio/WorkerRadioStates.cs",
+               ["BeginAsyncWorkerTurnaroundSearch(",
+                "GetTurnaroundPreviewLabel(",
+                "\"RUN-AROUND\"",
+                "\"SHOVING\"",
+                "!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerBypass"],
+               [], "WRK-13")
 
     return len(errors) == 0, errors
 

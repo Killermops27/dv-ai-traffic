@@ -710,6 +710,12 @@ namespace AITraffic.Driver
 
         private TrainCar GetConsistRearCar()
         {
+            if (Engineer != null)
+            {
+                var engTail = Engineer.GetConsistTailCar();
+                if (engTail != null) return engTail;
+            }
+
             var cars = GetConsistCars();
             if (cars == null || cars.Count == 0) return Locomotive;
             if (cars.Count == 1) return cars[0];

@@ -465,6 +465,14 @@ namespace AITraffic.Workers.Radio
         private readonly TrainCar _loco;
         private readonly StationController _station;
         private readonly RailTrack _specificTrack;
+        private readonly RailTrack _resolvedTrack;
+        private readonly TurnaroundPlan _resolvedPlan;
+        private readonly float _totalMass;
+        private readonly float _totalLength;
+        private readonly RailTrack _originTrack;
+        private readonly List<RailTrack> _autoCandidates;
+        private readonly int _autoCandidateIndex;
+        private readonly System.Threading.Tasks.Task<TurnaroundPlan> _pendingTurnaroundTask;
         private readonly bool _isValid;
 
         public WorkerRadioConfirmState(TrainCar loco, StationController station, RailTrack specificTrack)
@@ -478,13 +486,82 @@ namespace AITraffic.Workers.Radio
             _loco = loco;
             _station = station;
             _specificTrack = specificTrack;
+            _resolvedTrack = result.ResolvedTrack;
+            _resolvedPlan = result.ResolvedPlan;
+            _totalMass = result.TotalMass;
+            _totalLength = result.TotalLength;
+            _originTrack = result.OriginTrack;
+            _autoCandidates = result.AutoCandidates;
+            _autoCandidateIndex = result.AutoCandidateIndex;
+            _pendingTurnaroundTask = result.PendingTurnaroundTask;
             _isValid = result.IsValid;
         }
 
         private struct EvaluationResult
         {
             public bool IsValid;
+            public RailTrack ResolvedTrack;
+            public TurnaroundPlan ResolvedPlan;
+            public float TotalMass;
+            public float TotalLength;
+            public RailTrack OriginTrack;
+            public List<RailTrack> AutoCandidates;
+            public int AutoCandidateIndex;
+            public System.Threading.Tasks.Task<TurnaroundPlan> PendingTurnaroundTask;
             public CommsRadioState State;
+        }
+
+        private static CommsRadioState BuildPlanningCommsState(TrainCar loco, StationController station, RailTrack destTrack, int candNum, int candTotal)
+        {
+            string stName = (station != null && station.stationInfo != null) ? station.stationInfo.Name : "Dest";
+            string candSuffix = (candTotal > 1) ? string.Format(" ({0}/{1})", candNum, candTotal) : string.Empty;
+            return new CommsRadioState(
+                "PLANNING ROUTE...",
+                string.Format("<b>{0} -> {1}</b>\nTrack: {2}\nChecking turnaround{3}...\n[Scroll: Cancel/Back]",
+                    ModCompatManager.GetCarId(loco), stName, destTrack != null ? destTrack.name : "?", candSuffix),
+                "WAIT...",
+                LCDArrowState.Off,
+                LEDState.On,
+                ButtonBehaviourType.Override
+            );
+        }
+
+        private static EvaluationResult BuildReadyOrErrorResult(TrainCar loco, StationController station, RailTrack destTrack, TurnaroundPlan plan, float totalMass)
+        {
+            var res = new EvaluationResult { ResolvedTrack = destTrack, ResolvedPlan = plan, TotalMass = totalMass };
+            RailPath routePath = (plan != null) ? plan.EffectiveDeparturePath : null;
+            if (routePath == null || !routePath.IsValid || routePath.Tracks == null || routePath.Tracks.Count < 2)
+            {
+                res.IsValid = false;
+                res.State = CreateErrorState("No route or turnaround!\nLoop/shove tracks may\nbe occupied or blocked.");
+                return res;
+            }
+
+            float routeDist = routePath.TotalDistance;
+            double fee = WorkerManager.Instance.CalculateHiringFee(routeDist, totalMass);
+            double playerMoney = Inventory.Instance != null ? Inventory.Instance.PlayerMoney : 0.0;
+
+            if (playerMoney < fee)
+            {
+                res.IsValid = false;
+                res.State = CreateErrorState(string.Format("Funds: ${0:N0}\nCost: ${1:N0}", playerMoney, fee));
+                return res;
+            }
+
+            res.IsValid = true;
+            string stationName = station.stationInfo != null ? station.stationInfo.Name : "Dest";
+            string previewTag = WorkerManager.GetTurnaroundPreviewLabel(plan);
+            string maneuverLine = !string.IsNullOrEmpty(previewTag) ? string.Format("\nPlan: {0}", previewTag) : string.Empty;
+            res.State = new CommsRadioState(
+                "DISPATCH DRIVER?",
+                string.Format("<b>{0} -> {1}</b>\nTrack: {2}{3}\nFee: ${4:N0} ({5:F1}km)\n[Scroll: Cancel/Back]",
+                    ModCompatManager.GetCarId(loco), stationName, destTrack.name, maneuverLine, fee, routeDist / 1000f),
+                "CONFIRM & PAY",
+                LCDArrowState.Right,
+                LEDState.On,
+                ButtonBehaviourType.Override
+            );
+            return res;
         }
 
         private static EvaluationResult Evaluate(TrainCar loco, StationController station, RailTrack specificTrack)
@@ -516,32 +593,43 @@ namespace AITraffic.Workers.Radio
             List<TrainCar> consist;
             float totalLen, totalMass;
             WorkerManager.Instance.GetConsistMetrics(loco, out consist, out totalLen, out totalMass);
+            res.TotalMass = totalMass;
+            res.TotalLength = totalLen;
+            res.OriginTrack = originTrack;
 
-            RailTrack destTrack = specificTrack;
-            if (destTrack == null)
-            {
-                destTrack = WorkerManager.Instance.SelectBestArrivalTrack(station, totalLen, originTrack, loco);
-            }
-
-            if (destTrack == null)
+            if (specificTrack != null && TrafficScheduler.IsTrackOccupied(specificTrack))
             {
                 res.IsValid = false;
-                res.State = CreateErrorState(string.Format("No siding with len >= {0:F0}m", totalLen + 25f));
+                res.State = CreateErrorState(string.Format("Track '{0}' is\ncurrently occupied!", specificTrack.name));
                 return res;
             }
 
-            if (destTrack == originTrack)
+            // CRITICAL INVARIANT [WRK-02, WRK-13]: Fast forward/spur pass first (zero sync turnaround freeze);
+            // if direct/spur fails, dispatch non-blocking async turnaround search across Pass-1 + Pass-2 [WRK-05] candidates and poll in OnUpdate.
+            TurnaroundPlan plan = null;
+            RailTrack destTrack = specificTrack;
+            if (destTrack == null)
+            {
+                destTrack = WorkerManager.Instance.SelectBestArrivalTrack(station, totalLen, originTrack, loco, out plan, allowSyncTurnaroundFallback: false);
+            }
+
+            if (destTrack != null && destTrack == originTrack)
             {
                 res.IsValid = false;
                 res.State = CreateErrorState("Already at destination track!");
                 return res;
             }
 
-            var pathfinder = new Pathfinder(RailGraph.Instance);
+            if (destTrack != null && plan != null)
+            {
+                return BuildReadyOrErrorResult(loco, station, destTrack, plan, totalMass);
+            }
+
             var pathOptions = new PathfinderOptions
             {
                 Requester = loco,
                 RequesterTrainset = loco.trainset,
+                ConsistLength = Mathf.Max(12f, totalLen),
                 PreferSpeedOverDistance = true,
                 AvoidOccupiedTracks = true,
                 StrictlyAvoidOccupied = true,
@@ -549,42 +637,60 @@ namespace AITraffic.Workers.Radio
                 MaxSearchDistance = 5000000f
             };
 
-            // CRITICAL INVARIANT [WRK-02]: Enforce strict pulling-forward routing with single-switchback fallback only on dead-end spurs (See GRAVEYARD.md)
-            Junction spurSwitch;
-            RailTrack spurStemTrack;
-            byte spurMainlineBranch;
-            var routePath = WorkerManager.Instance.FindWorkerRouteWithSpurFallback(
-                pathfinder, originTrack, destTrack, loco, pathOptions,
-                out spurSwitch, out spurStemTrack, out spurMainlineBranch);
-            if (routePath == null || !routePath.IsValid || routePath.Tracks == null || routePath.Tracks.Count < 2)
+            if (destTrack != null)
+            {
+                var pathfinder = new Pathfinder(RailGraph.Instance);
+                if (WorkerManager.Instance.FindWorkerRouteWithTurnaround(pathfinder, originTrack, destTrack, loco, pathOptions, out plan, allowFullTurnaroundSearch: false)
+                    && plan != null && plan.EffectiveDeparturePath != null && plan.EffectiveDeparturePath.IsValid)
+                {
+                    return BuildReadyOrErrorResult(loco, station, destTrack, plan, totalMass);
+                }
+            }
+            else
+            {
+                // Auto-track fast pass found no direct/spur track: collect up to 3 unoccupied [WRK-05] candidates (Pass-1 >= totalLen+25m first, then Pass-2 >= 25m)
+                var autoCands = new List<RailTrack>(3);
+                var pass1 = new List<RailTrack>();
+                WorkerManager.CollectWorkerArrivalCandidates(station, totalLen, originTrack, pass1);
+                for (int i = 0; i < pass1.Count && autoCands.Count < 3; i++)
+                {
+                    if (pass1[i] != null && pass1[i] != originTrack && !TrafficScheduler.IsTrackOccupied(pass1[i]) && !autoCands.Contains(pass1[i]))
+                    {
+                        autoCands.Add(pass1[i]);
+                    }
+                }
+                if (autoCands.Count < 3)
+                {
+                    var pass2 = new List<RailTrack>();
+                    WorkerManager.CollectWorkerArrivalCandidates(station, 0f, originTrack, pass2);
+                    for (int i = 0; i < pass2.Count && autoCands.Count < 3; i++)
+                    {
+                        if (pass2[i] != null && pass2[i] != originTrack && !TrafficScheduler.IsTrackOccupied(pass2[i]) && !autoCands.Contains(pass2[i]))
+                        {
+                            autoCands.Add(pass2[i]);
+                        }
+                    }
+                }
+                if (autoCands.Count > 0)
+                {
+                    res.AutoCandidates = autoCands;
+                    res.AutoCandidateIndex = 0;
+                    destTrack = autoCands[0];
+                }
+            }
+
+            if (destTrack == null)
             {
                 res.IsValid = false;
-                res.State = CreateErrorState("No forward route found!\nLoco may face wrong way\nor switches blocked.");
+                res.State = CreateErrorState(string.Format("No clear siding found\n(need len >= {0:F0}m)", totalLen + 25f));
                 return res;
             }
 
-            float routeDist = routePath.TotalDistance;
-            double fee = WorkerManager.Instance.CalculateHiringFee(routeDist, totalMass);
-            double playerMoney = Inventory.Instance != null ? Inventory.Instance.PlayerMoney : 0.0;
-
-            if (playerMoney < fee)
-            {
-                res.IsValid = false;
-                res.State = CreateErrorState(string.Format("Funds: ${0:N0}\nCost: ${1:N0}", playerMoney, fee));
-                return res;
-            }
-
-            res.IsValid = true;
-            string stationName = station.stationInfo != null ? station.stationInfo.Name : "Dest";
-            res.State = new CommsRadioState(
-                "DISPATCH DRIVER?",
-                string.Format("<b>{0} -> {1}</b>\nTrack: {2}\nFee: ${3:N0} (Dist: {4:F1}km)\n[Scroll: Cancel/Back]",
-                    ModCompatManager.GetCarId(loco), stationName, destTrack.name, fee, routeDist / 1000f),
-                "CONFIRM & PAY",
-                LCDArrowState.Right,
-                LEDState.On,
-                ButtonBehaviourType.Override
-            );
+            res.IsValid = false;
+            res.ResolvedTrack = destTrack;
+            res.PendingTurnaroundTask = WorkerManager.Instance.BeginAsyncWorkerTurnaroundSearch(loco, originTrack, destTrack, pathOptions, true);
+            int totalCands = (res.AutoCandidates != null) ? res.AutoCandidates.Count : 1;
+            res.State = BuildPlanningCommsState(loco, station, destTrack, 1, totalCands);
             return res;
         }
 
@@ -600,6 +706,58 @@ namespace AITraffic.Workers.Radio
             );
         }
 
+        public override AStateBehaviour OnUpdate(CommsRadioUtility utility)
+        {
+            if (_pendingTurnaroundTask != null && _pendingTurnaroundTask.IsCompleted)
+            {
+                TurnaroundPlan asyncPlan = (_pendingTurnaroundTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+                    ? _pendingTurnaroundTask.Result
+                    : null;
+                RailPath effPath = (asyncPlan != null) ? asyncPlan.EffectiveDeparturePath : null;
+                bool hasValidPlan = (asyncPlan != null && effPath != null && effPath.IsValid && effPath.Tracks != null && effPath.Tracks.Count >= 2);
+                if (!hasValidPlan && _specificTrack == null && _autoCandidates != null && _loco != null && _station != null)
+                {
+                    RailTrack liveOrigin = WorkerManager.Instance.GetCurrentTrack(_loco) ?? _originTrack;
+                    int nextCandIdx = _autoCandidateIndex + 1;
+                    while (nextCandIdx < _autoCandidates.Count)
+                    {
+                        RailTrack nextTrack = _autoCandidates[nextCandIdx];
+                        if (nextTrack != null && liveOrigin != null && nextTrack != liveOrigin && !TrafficScheduler.IsTrackOccupied(nextTrack))
+                        {
+                            var nextOpts = new PathfinderOptions
+                            {
+                                Requester = _loco,
+                                RequesterTrainset = _loco.trainset,
+                                ConsistLength = Mathf.Max(12f, _totalLength),
+                                PreferSpeedOverDistance = true,
+                                AvoidOccupiedTracks = true,
+                                StrictlyAvoidOccupied = true,
+                                PreventPlayerOvertake = false,
+                                MaxSearchDistance = 5000000f
+                            };
+                            var nextRes = new EvaluationResult
+                            {
+                                IsValid = false,
+                                ResolvedTrack = nextTrack,
+                                TotalMass = _totalMass,
+                                TotalLength = _totalLength,
+                                OriginTrack = liveOrigin,
+                                AutoCandidates = _autoCandidates,
+                                AutoCandidateIndex = nextCandIdx,
+                                PendingTurnaroundTask = WorkerManager.Instance.BeginAsyncWorkerTurnaroundSearch(_loco, liveOrigin, nextTrack, nextOpts, true),
+                                State = BuildPlanningCommsState(_loco, _station, nextTrack, nextCandIdx + 1, _autoCandidates.Count)
+                            };
+                            return new WorkerRadioConfirmState(_loco, _station, _specificTrack, nextRes);
+                        }
+                        nextCandIdx++;
+                    }
+                }
+                var finalRes = BuildReadyOrErrorResult(_loco, _station, _resolvedTrack, asyncPlan, _totalMass);
+                return new WorkerRadioConfirmState(_loco, _station, _specificTrack, finalRes);
+            }
+            return this;
+        }
+
         public override AStateBehaviour OnAction(CommsRadioUtility utility, InputAction action)
         {
             if (action == InputAction.Up || action == InputAction.Down)
@@ -610,6 +768,10 @@ namespace AITraffic.Workers.Radio
 
             if (action == InputAction.Activate)
             {
+                if (_pendingTurnaroundTask != null)
+                {
+                    return this;
+                }
                 if (!_isValid)
                 {
                     if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Warning, utility.SignalOrigin);
@@ -617,7 +779,15 @@ namespace AITraffic.Workers.Radio
                 }
 
                 string hireStatus;
-                bool success = WorkerManager.Instance.HireDriverForAtoB(_loco, _station, _specificTrack, out hireStatus);
+                // CRITICAL INVARIANT [WRK-10, WRK-13]: Preserve [AUTO] provenance by passing specificDestTrack: _specificTrack
+                // and supplying _resolvedTrack via precomputedAutoTrack when _specificTrack == null.
+                bool success = WorkerManager.Instance.HireDriverForAtoB(
+                    _loco,
+                    _station,
+                    _specificTrack,
+                    out hireStatus,
+                    _resolvedPlan,
+                    _specificTrack == null ? _resolvedTrack : null);
                 if (success)
                 {
                     if (utility != null)
@@ -702,6 +872,8 @@ namespace AITraffic.Workers.Radio
                 if (selectedTask.HasPendingBlockedAlert) stateTag = "ALERT!";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.State == EngineState.PlayerCoPilotStandby) stateTag = "CO-PILOT";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsEmergencyStopped) stateTag = "E-STOP";
+                else if (selectedTask.Engineer != null && selectedTask.Engineer.IsRunAroundActive) stateTag = "RUN-AROUND";
+                else if (selectedTask.Engineer != null && selectedTask.Engineer.IsReverseShoveActive) stateTag = "SHOVING";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsHoldingAtLoop) stateTag = "HOLD-LOOP";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsWorkerApproachStaging) stateTag = "STAGING";
                 else if (selectedTask.IsInfiniteIntermediateHold) stateTag = "HOLD-WPT";
@@ -820,6 +992,7 @@ namespace AITraffic.Workers.Radio
             if (task.HasPendingBlockedAlert) stateInfo = "BLOCKED >30s";
             else if (task.Engineer != null && task.Engineer.State == EngineState.PlayerCoPilotStandby) stateInfo = "CO-PILOT STANDBY";
             else if (task.Engineer != null && task.Engineer.IsEmergencyStopped) stateInfo = "E-STOP (MAX BRK)";
+            else if (task.Engineer != null && task.Engineer.IsTurnaroundActive) stateInfo = task.Engineer.TurnaroundStatusText;
             else if (task.Engineer != null && task.Engineer.IsHoldingAtLoop) stateInfo = "HOLD AT LOOP";
             else if (task.Engineer != null && task.Engineer.IsWorkerApproachStaging) stateInfo = "STAGING (TRACK OCCUPIED)";
             else if (task.IsInfiniteIntermediateHold) stateInfo = "HOLD AT WAYPOINT";
@@ -1100,11 +1273,11 @@ namespace AITraffic.Workers.Radio
                 return actions;
             }
 
-            if (task.Engineer.HasPrecalculatedWorkerBypass)
+            if (!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerBypass)
             {
                 actions.Add(BlockedAction.RerouteBypass);
             }
-            if (task.Engineer.HasPrecalculatedWorkerTrailingSiding)
+            if (!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerTrailingSiding)
             {
                 actions.Add(BlockedAction.BackupIntoSiding);
             }

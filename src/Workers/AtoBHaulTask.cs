@@ -139,8 +139,12 @@ namespace AITraffic.Workers
         public float CompletedTime { get; internal set; }
         public float IntermediateDwellExpireTime { get; internal set; }
 
-        // CRITICAL INVARIANT [WRK-12]: Non-blocking waypoint exit search state. Only WorkerManager mutates it; CancelTask and every terminal path must call ClearAdvanceSearch().
+        // CRITICAL INVARIANT [WRK-12, WRK-13]: Non-blocking waypoint exit & turnaround search state. Only WorkerManager mutates it; CancelTask and every terminal path must call ClearAdvanceSearch().
         public System.Threading.Tasks.Task<RailPath> AdvancePathTask { get; internal set; }
+        public System.Threading.Tasks.Task<TurnaroundPlan> AdvanceTurnaroundTask { get; internal set; }
+        internal bool AdvanceTurnaroundPhase { get; set; }
+        internal int AdvanceConsistCount { get; set; }
+        internal bool AdvanceConsistHadWagons { get; set; }
         public List<RailTrack> AdvanceCandidates { get; internal set; }
         public int AdvanceCandidateIndex { get; internal set; }
         internal int AdvanceLegIndex { get; set; }
@@ -157,6 +161,10 @@ namespace AITraffic.Workers
         internal void ClearAdvanceSearch()
         {
             AdvancePathTask = null;
+            AdvanceTurnaroundTask = null;
+            AdvanceTurnaroundPhase = false;
+            AdvanceConsistCount = -1;
+            AdvanceConsistHadWagons = false;
             AdvanceCandidates = null;
             AdvanceCandidateIndex = 0;
             AdvanceLegIndex = -1;
@@ -169,6 +177,11 @@ namespace AITraffic.Workers
             AdvanceSpurSwitch = null;
             AdvanceSpurStem = null;
             AdvanceSpurStemForward = true;
+        }
+
+        internal void UpdateConsistList(List<TrainCar> updatedConsist)
+        {
+            Consist = (updatedConsist != null) ? new List<TrainCar>(updatedConsist) : new List<TrainCar>();
         }
         public Vector3 InitialWorldPosition { get; private set; }
         public AIEngineer Engineer { get; internal set; }

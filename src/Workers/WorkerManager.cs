@@ -162,7 +162,8 @@ namespace AITraffic.Workers
             return null;
         }
 
-        // CRITICAL INVARIANT [WRK-02]: "Forward" for AI Workers means pulling the consist out the uncoupled end of the lead locomotive (or +transform.forward for light engines).
+        // CRITICAL INVARIANT [WRK-02, WRK-13]: "Forward" for AI Workers means pulling the consist out the uncoupled end of the lead locomotive
+        // (or away from attached non-traction wagons when leadLoco sits inside a multi-loco MU lashup including DE6 Slugs).
         public bool IsPullingAlongLocoForward(TrainCar leadLoco)
         {
             if (leadLoco == null) return true;
@@ -177,6 +178,16 @@ namespace AITraffic.Workers
             if (!frontCoupled && rearCoupled)
             {
                 return true;
+            }
+
+            // Coupled on both ends (e.g. MU helper lashup or mid-train loco): walk topologically out frontCoupler vs rearCoupler
+            // to determine which end reaches non-traction wagons (100% immune to sharp curve chords on 3+ unit lashups).
+            if (frontCoupled && rearCoupled)
+            {
+                bool frontHitsWagon = DoesCouplerChainReachWagon(leadLoco, leadLoco.frontCoupler);
+                bool rearHitsWagon = DoesCouplerChainReachWagon(leadLoco, leadLoco.rearCoupler);
+                if (frontHitsWagon && !rearHitsWagon) return false;
+                if (rearHitsWagon && !frontHitsWagon) return true;
             }
 
             if (leadLoco.trainset != null && leadLoco.trainset.cars != null && leadLoco.trainset.cars.Count > 1)
@@ -195,6 +206,23 @@ namespace AITraffic.Workers
             }
 
             return true;
+        }
+
+        private static bool DoesCouplerChainReachWagon(TrainCar leadLoco, Coupler startCoupler)
+        {
+            if (leadLoco == null || startCoupler == null || !startCoupler.IsCoupled()) return false;
+            var visited = new HashSet<TrainCar> { leadLoco };
+            Coupler curOut = startCoupler;
+            for (int hop = 0; hop < 32 && curOut != null && curOut.IsCoupled(); hop++)
+            {
+                Coupler nextIn = curOut.GetCoupled();
+                if (nextIn == null || nextIn.train == null) break;
+                TrainCar nextCar = nextIn.train;
+                if (!visited.Add(nextCar)) break;
+                if (!AIEngineer.IsHeadEndTractionUnit(nextCar, leadLoco)) return true;
+                curOut = (nextIn == nextCar.frontCoupler) ? nextCar.rearCoupler : nextCar.frontCoupler;
+            }
+            return false;
         }
 
         public bool GetPullingForwardOnTrack(TrainCar leadLoco, RailTrack track)
@@ -348,6 +376,560 @@ namespace AITraffic.Workers
             return null;
         }
 
+        // CRITICAL INVARIANT [WRK-13]: Package 5 Worker Turnaround Planner & Outer-Track Resolver (Run-Around Primary, Bounded Reverse Shove Fallback)
+        private bool ResolveConsistOuterTracks(
+            TrainCar leadLoco,
+            RailTrack fallbackOriginTrack,
+            List<TrainCar> consist,
+            out RailTrack consistFrontTrack,
+            out RailTrack consistRearTrack,
+            out bool pullingForwardOnFrontTrack,
+            out HashSet<RailTrack> consistOccupiedTracks,
+            out float locoSetLength,
+            out bool hasAnyWagon,
+            out bool canRunAround)
+        {
+            consistFrontTrack = fallbackOriginTrack;
+            consistRearTrack = fallbackOriginTrack;
+            pullingForwardOnFrontTrack = GetPullingForwardOnTrack(leadLoco, fallbackOriginTrack);
+            consistOccupiedTracks = new HashSet<RailTrack>();
+            locoSetLength = 16f;
+            hasAnyWagon = false;
+            canRunAround = false;
+
+            if (leadLoco == null || fallbackOriginTrack == null) return false;
+
+            if (consist != null)
+            {
+                for (int i = 0; i < consist.Count; i++)
+                {
+                    var c = consist[i];
+                    if (c == null) continue;
+                    if (!AIEngineer.IsHeadEndTractionUnit(c, leadLoco)) hasAnyWagon = true;
+                    if (c.FrontBogie != null && c.FrontBogie.track != null) consistOccupiedTracks.Add(c.FrontBogie.track);
+                    if (c.RearBogie != null && c.RearBogie.track != null) consistOccupiedTracks.Add(c.RearBogie.track);
+                }
+            }
+            if (consistOccupiedTracks.Count == 0) consistOccupiedTracks.Add(fallbackOriginTrack);
+
+            if (!hasAnyWagon)
+            {
+                return true;
+            }
+
+            var locoSet = new List<TrainCar>();
+            var wagonSet = new List<TrainCar>();
+            Coupler locoC, wagonC, tailFree;
+            TrainCar tailWagon;
+            canRunAround = AIEngineer.TryExtractHeadEndLocoSet(leadLoco, locoSet, wagonSet, out locoC, out wagonC, out tailWagon, out tailFree);
+
+            if (canRunAround)
+            {
+                float lLen = 0f;
+                for (int i = 0; i < locoSet.Count; i++)
+                {
+                    var l = locoSet[i];
+                    if (l != null) lLen += (l.InterCouplerDistance > 0f) ? l.InterCouplerDistance : 16f;
+                }
+                locoSetLength = Mathf.Max(12f, lLen);
+
+                // Resolve consistRearTrack from the OUTER bogie matching tailFree (handles reversed tail wagons)
+                if (tailWagon != null)
+                {
+                    Bogie outerRearBogie = (tailFree != null && tailFree == tailWagon.frontCoupler)
+                        ? (tailWagon.FrontBogie ?? tailWagon.RearBogie)
+                        : (tailWagon.RearBogie ?? tailWagon.FrontBogie);
+                    if (outerRearBogie != null && outerRearBogie.track != null)
+                    {
+                        consistRearTrack = outerRearBogie.track;
+                    }
+                }
+
+                // Resolve consistFrontTrack from the OUTERMOST free coupler/bogie of the contiguous MU traction set
+                // (handles multi-spline MU lashups and single locos pulling out their rear end)
+                TrainCar outerFrontUnit = leadLoco;
+                Coupler outerFrontFreeCoupler = null;
+                for (int i = 0; i < locoSet.Count; i++)
+                {
+                    var u = locoSet[i];
+                    if (u == null) continue;
+                    if (u.frontCoupler != null && !u.frontCoupler.IsCoupled())
+                    {
+                        outerFrontUnit = u;
+                        outerFrontFreeCoupler = u.frontCoupler;
+                        break;
+                    }
+                    if (u.rearCoupler != null && !u.rearCoupler.IsCoupled())
+                    {
+                        outerFrontUnit = u;
+                        outerFrontFreeCoupler = u.rearCoupler;
+                        break;
+                    }
+                }
+                if (outerFrontUnit != null)
+                {
+                    Bogie outerFrontBogie = (outerFrontFreeCoupler != null && outerFrontFreeCoupler == outerFrontUnit.rearCoupler)
+                        ? (outerFrontUnit.RearBogie ?? outerFrontUnit.FrontBogie)
+                        : (outerFrontUnit.FrontBogie ?? outerFrontUnit.RearBogie);
+                    if (outerFrontBogie != null && outerFrontBogie.track != null)
+                    {
+                        consistFrontTrack = outerFrontBogie.track;
+                        bool pullAlongUnitForward = (outerFrontFreeCoupler != null)
+                            ? (outerFrontFreeCoupler == outerFrontUnit.frontCoupler)
+                            : IsPullingAlongLocoForward(leadLoco);
+                        bool unitFwdOnTrack = true;
+                        if (outerFrontUnit.FrontBogie != null && outerFrontUnit.RearBogie != null
+                            && outerFrontUnit.FrontBogie.traveller != null && outerFrontUnit.RearBogie.traveller != null
+                            && outerFrontUnit.FrontBogie.track == consistFrontTrack && outerFrontUnit.RearBogie.track == consistFrontTrack)
+                        {
+                            unitFwdOnTrack = (outerFrontUnit.FrontBogie.traveller.Span >= outerFrontUnit.RearBogie.traveller.Span);
+                        }
+                        else if (consistFrontTrack.curve != null && consistFrontTrack.curve.length > 0.1f && outerFrontBogie.traveller != null)
+                        {
+                            float t = Mathf.Clamp01((float)(outerFrontBogie.traveller.Span / (double)consistFrontTrack.curve.length));
+                            unitFwdOnTrack = Vector3.Dot(outerFrontUnit.transform.forward, consistFrontTrack.curve.GetTangentAt(t)) >= 0f;
+                        }
+                        pullingForwardOnFrontTrack = pullAlongUnitForward ? unitFwdOnTrack : !unitFwdOnTrack;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private static HashSet<Junction> BuildFouledJunctionsForConsist(List<TrainCar> consist, HashSet<RailTrack> consistTracks)
+        {
+            if (consist == null || consistTracks == null) return null;
+            HashSet<Junction> fouled = null;
+            var candidateJuncs = new HashSet<Junction>();
+            foreach (var trk in consistTracks)
+            {
+                if (trk == null) continue;
+                if (trk.inJunction != null) candidateJuncs.Add(trk.inJunction);
+                if (trk.outJunction != null) candidateJuncs.Add(trk.outJunction);
+            }
+            foreach (var j in candidateJuncs)
+            {
+                bool isFouled = false;
+                for (int i = 0; i < consist.Count && !isFouled; i++)
+                {
+                    var c = consist[i];
+                    if (c == null) continue;
+                    if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, j.position) < 10.0f) isFouled = true;
+                    else if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, j.position) < 10.0f) isFouled = true;
+                    else if (c.FrontBogie != null && c.RearBogie != null && c.FrontBogie.track != c.RearBogie.track
+                        && JunctionController.IsTrackPartOfJunction(j, c.FrontBogie.track)
+                        && JunctionController.IsTrackPartOfJunction(j, c.RearBogie.track))
+                        isFouled = true;
+                }
+                if (isFouled)
+                {
+                    if (fouled == null) fouled = new HashSet<Junction>();
+                    fouled.Add(j);
+                }
+            }
+            return fouled;
+        }
+
+        public bool FindWorkerRouteWithTurnaround(
+            Pathfinder pathfinder,
+            RailTrack originTrack,
+            RailTrack destTrack,
+            TrainCar leadLoco,
+            PathfinderOptions pathOptions,
+            out TurnaroundPlan plan,
+            bool allowFullTurnaroundSearch = true,
+            bool skipDirectAndSpur = false,
+            bool useSyncTightBudget = false)
+        {
+            plan = null;
+            if (pathfinder == null || originTrack == null || destTrack == null || leadLoco == null)
+                return false;
+
+            List<TrainCar> consist;
+            float totalLen;
+            float totalMass;
+            GetConsistMetrics(leadLoco, out consist, out totalLen, out totalMass);
+
+            RailTrack consistFrontTrack, consistRearTrack;
+            bool pullingFwdOnFront;
+            HashSet<RailTrack> consistTracks;
+            float locoSetLen;
+            bool hasAnyWagon;
+            bool canRunAround;
+            ResolveConsistOuterTracks(leadLoco, originTrack, consist,
+                out consistFrontTrack, out consistRearTrack, out pullingFwdOnFront,
+                out consistTracks, out locoSetLen, out hasAnyWagon, out canRunAround);
+
+            var opts = (pathOptions != null) ? pathOptions.Clone() : new PathfinderOptions();
+            opts.StrictlyAvoidOccupied = true; // [RGR-06]
+            opts.AvoidOccupiedTracks = true;
+            opts.ConsistLength = Mathf.Max(12f, totalLen);
+
+            bool forwardOnOrigin = GetPullingForwardOnTrack(leadLoco, originTrack);
+
+            if (!skipDirectAndSpur)
+            {
+                // 1. Direct pulling-forward search
+                var directPath = pathfinder.FindPath(originTrack, destTrack, forwardOnOrigin, opts);
+                if (directPath != null && directPath.IsValid && directPath.Tracks != null && directPath.Tracks.Count >= 2)
+                {
+                    plan = new TurnaroundPlan
+                    {
+                        Kind = TurnaroundKind.None,
+                        OriginTrack = originTrack,
+                        PullingForwardOnOrigin = forwardOnOrigin,
+                        DirectPath = directPath
+                    };
+                    return true;
+                }
+
+                // 2. Light-engine / MU-only consist (zero wagons): flip direction directly without uncoupling
+                if (!hasAnyWagon)
+                {
+                    var flipPath = pathfinder.FindPath(originTrack, destTrack, !forwardOnOrigin, opts);
+                    if (flipPath != null && flipPath.IsValid && flipPath.Tracks != null && flipPath.Tracks.Count >= 2)
+                    {
+                        plan = new TurnaroundPlan
+                        {
+                            Kind = TurnaroundKind.LightEngineFlip,
+                            OriginTrack = originTrack,
+                            PullingForwardOnOrigin = forwardOnOrigin,
+                            DirectPath = flipPath
+                        };
+                        return true;
+                    }
+                    return false;
+                }
+
+                // 3. Fast dead-end spur 1-switch escape ([WRK-02]) when stem has full room for consist + 22m
+                Junction spurSwitch;
+                RailTrack spurStem;
+                bool spurStemForward;
+                if (TryResolveWorkerSpurSwitchback(originTrack, forwardOnOrigin, leadLoco, out spurSwitch, out spurStem, out spurStemForward)
+                    && spurStem != null && spurStem.curve != null && spurStem.curve.length >= totalLen + 22f)
+                {
+                    var sbOpts = opts.Clone();
+                    if (sbOpts.ExcludedTracks == null) sbOpts.ExcludedTracks = new HashSet<RailTrack>();
+                    sbOpts.ExcludedTracks.Add(originTrack);
+                    var spurPath = pathfinder.FindPath(spurStem, destTrack, spurStemForward, sbOpts);
+                    if (spurPath != null && spurPath.IsValid && spurPath.Tracks != null && spurPath.Tracks.Count >= 2)
+                    {
+                        Junction vJunc;
+                        byte mainBr = 0;
+                        if (SignalRegistry.TryGetJunctionBetweenTracks(spurStem, spurPath.Tracks[1], out vJunc, out mainBr))
+                        {
+                            plan = new TurnaroundPlan
+                            {
+                                Kind = TurnaroundKind.SpurEscape,
+                                OriginTrack = originTrack,
+                                PullingForwardOnOrigin = forwardOnOrigin,
+                                DirectPath = spurPath,
+                                SpurSwitch = spurSwitch,
+                                SpurStemTrack = spurStem,
+                                SpurMainlineBranch = mainBr
+                            };
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            if (!allowFullTurnaroundSearch || !hasAnyWagon) return false;
+
+            HashSet<Junction> fouledJunctions = BuildFouledJunctionsForConsist(consist, consistTracks);
+            int maxLoopPairs = useSyncTightBudget ? 2 : 4;
+            int maxShoveEvals = useSyncTightBudget ? 3 : 6;
+            int maxShoveToLoop = useSyncTightBudget ? 1 : 2;
+
+            // 4. Primary Choice: Locomotive Run-Around via Clear Parallel Loop
+            if (canRunAround)
+            {
+                RunAroundPlan raPlan;
+                if (pathfinder.TryFindRunAroundPlan(
+                    consistFrontTrack, consistRearTrack, pullingFwdOnFront, consistTracks, locoSetLen, destTrack, opts, out raPlan, fouledJunctions, maxLoopPairs))
+                {
+                    if (AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, raPlan))
+                    {
+                        plan = new TurnaroundPlan
+                        {
+                            Kind = TurnaroundKind.RunAround,
+                            OriginTrack = consistFrontTrack,
+                            PullingForwardOnOrigin = pullingFwdOnFront,
+                            RunAround = raPlan
+                        };
+                        return true;
+                    }
+                }
+            }
+
+            // 5. Fallback Choice: Bounded Slow Shunting Reverse Shove (<= 1,200m / <= 8 tracks)
+            ReverseShovePlan rsPlan;
+            if (pathfinder.TryFindReverseShovePlan(
+                consistFrontTrack, pullingFwdOnFront, consistTracks, totalLen, locoSetLen, canRunAround, destTrack, opts, out rsPlan,
+                maxShoveEvals, maxShoveToLoop, maxLoopPairs))
+            {
+                plan = new TurnaroundPlan
+                {
+                    Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
+                    OriginTrack = consistFrontTrack,
+                    PullingForwardOnOrigin = pullingFwdOnFront,
+                    ReverseShove = rsPlan
+                };
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsTrackOccupiedForTurnaroundValidation(RailTrack track, TrainCar leadLoco, HashSet<RailTrack> disallowSelfTracks = null)
+        {
+            if (track == null) return true;
+            if (disallowSelfTracks != null && disallowSelfTracks.Contains(track)) return true;
+            Trainset reqTs = (leadLoco != null) ? leadLoco.trainset : null;
+            if (RailGraph.Instance != null && RailGraph.Instance.IsInitialized)
+            {
+                if (RailGraph.Instance.IsTrackOccupied(track, null, reqTs)) return true;
+                if (RailGraph.Instance.IsTrackReservedByOther(track, leadLoco)) return true;
+            }
+            return false;
+        }
+
+        private static bool IsTurnaroundSubPathClear(RailPath subPath, TrainCar leadLoco, HashSet<RailTrack> disallowSelfTracks = null)
+        {
+            if (subPath == null || !subPath.IsValid || subPath.Tracks == null || subPath.Tracks.Count < 2) return false;
+            for (int i = 0; i < subPath.Tracks.Count; i++)
+            {
+                if (IsTrackOccupiedForTurnaroundValidation(subPath.Tracks[i], leadLoco, disallowSelfTracks))
+                    return false;
+            }
+            return true;
+        }
+
+        // CRITICAL INVARIANT [WRK-02, RGR-06, WRK-13]: Validate cached Comms Radio turnaround plans against live consist,
+        // heading, origin track, capability parity, and 100% zero occupancy across all maneuver & departure tracks before dispatch.
+        private bool IsPrecomputedTurnaroundPlanValid(
+            TurnaroundPlan plan,
+            TrainCar leadLoco,
+            RailTrack originTrack,
+            RailTrack destTrack,
+            List<TrainCar> consist,
+            float totalLength)
+        {
+            if (plan == null || leadLoco == null || originTrack == null || destTrack == null)
+                return false;
+
+            RailPath effPath = plan.EffectiveDeparturePath;
+            if (effPath == null || !effPath.IsValid || effPath.Tracks == null || effPath.Tracks.Count < 2)
+                return false;
+            if (effPath.Tracks[effPath.Tracks.Count - 1] != destTrack)
+                return false;
+
+            RailTrack consistFrontTrack, consistRearTrack;
+            bool pullingFwdOnFront;
+            HashSet<RailTrack> consistTracks;
+            float locoSetLen;
+            bool hasAnyWagon;
+            bool canRunAround;
+            if (!ResolveConsistOuterTracks(leadLoco, originTrack, consist,
+                out consistFrontTrack, out consistRearTrack, out pullingFwdOnFront,
+                out consistTracks, out locoSetLen, out hasAnyWagon, out canRunAround))
+            {
+                return false;
+            }
+
+            bool forwardOnOrigin = GetPullingForwardOnTrack(leadLoco, originTrack);
+
+            switch (plan.Kind)
+            {
+                case TurnaroundKind.None:
+                {
+                    if (effPath.Tracks[0] != originTrack) return false;
+                    if (plan.OriginTrack != null && (plan.OriginTrack != originTrack || plan.PullingForwardOnOrigin != forwardOnOrigin))
+                        return false;
+                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                }
+
+                case TurnaroundKind.LightEngineFlip:
+                {
+                    if (hasAnyWagon) return false;
+                    if (effPath.Tracks[0] != originTrack) return false;
+                    if (plan.OriginTrack != null && (plan.OriginTrack != originTrack || plan.PullingForwardOnOrigin != forwardOnOrigin))
+                        return false;
+                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                }
+
+                case TurnaroundKind.SpurEscape:
+                {
+                    if (plan.SpurSwitch == null || plan.SpurStemTrack == null || plan.SpurStemTrack.curve == null) return false;
+                    if (plan.SpurStemTrack.curve.length < totalLength + 22f) return false;
+                    if (effPath.Tracks[0] != plan.SpurStemTrack) return false;
+                    if (plan.OriginTrack != null && (plan.OriginTrack != originTrack || plan.PullingForwardOnOrigin != forwardOnOrigin))
+                        return false;
+                    if (IsTrackOccupiedForTurnaroundValidation(plan.SpurStemTrack, leadLoco)) return false;
+                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                }
+
+                case TurnaroundKind.RunAround:
+                {
+                    if (!hasAnyWagon || !canRunAround || plan.RunAround == null) return false;
+                    var ra = plan.RunAround;
+                    if (ra.ConsistOccupiedTracks == null || !ra.ConsistOccupiedTracks.Contains(originTrack)) return false;
+                    if (ra.ConsistFrontTrack != consistFrontTrack || ra.ConsistRearTrack != consistRearTrack) return false;
+                    if (plan.OriginTrack != null && (plan.OriginTrack != consistFrontTrack || plan.PullingForwardOnOrigin != pullingFwdOnFront))
+                        return false;
+                    if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, ra)) return false;
+                    if (!IsTurnaroundSubPathClear(ra.AdvancePath, leadLoco)) return false;
+                    if (!IsTurnaroundSubPathClear(ra.LoopPath, leadLoco, consistTracks)) return false;
+                    if (!IsTurnaroundSubPathClear(ra.SwitchBackPath, leadLoco)) return false;
+                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                }
+
+                case TurnaroundKind.ReverseShoveSwitchback:
+                case TurnaroundKind.ReverseShoveToLoop:
+                {
+                    if (!hasAnyWagon || plan.ReverseShove == null) return false;
+                    var rs = plan.ReverseShove;
+                    if (rs.ShovePath == null || rs.ShovePath.Tracks == null || rs.ShovePath.Tracks.Count < 2) return false;
+                    if (rs.ShovePath.Tracks[0] != consistFrontTrack || !rs.ShovePath.Tracks.Contains(originTrack)) return false;
+                    if (plan.OriginTrack != null && (plan.OriginTrack != consistFrontTrack || plan.PullingForwardOnOrigin != pullingFwdOnFront))
+                        return false;
+                    if (!IsTurnaroundSubPathClear(rs.ShovePath, leadLoco)) return false;
+                    if (plan.Kind == TurnaroundKind.ReverseShoveToLoop)
+                    {
+                        if (!canRunAround || rs.PostShoveRunAround == null || rs.TurnaroundStemTrack == null || rs.TurnaroundStemTrack.curve == null)
+                            return false;
+                        if (rs.TurnaroundStemTrack.curve.length < Mathf.Max(55f, totalLength + 50f))
+                            return false;
+                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.AdvancePath, leadLoco)) return false;
+                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.LoopPath, leadLoco)) return false;
+                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.SwitchBackPath, leadLoco)) return false;
+                    }
+                    else
+                    {
+                        int stemIdx = (rs.TurnaroundStemTrack != null) ? rs.ShovePath.Tracks.IndexOf(rs.TurnaroundStemTrack) : -1;
+                        if (stemIdx < 0 || rs.ShovePath.Edges == null) return false;
+                        float tailRoom = 0f;
+                        for (int e = stemIdx; e < rs.ShovePath.Edges.Count; e++)
+                        {
+                            if (rs.ShovePath.Edges[e] != null) tailRoom += rs.ShovePath.Edges[e].Length;
+                        }
+                        if (tailRoom < Mathf.Max(26f, totalLength + 24f)) return false;
+                    }
+                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                }
+            }
+            return false;
+        }
+
+        public System.Threading.Tasks.Task<TurnaroundPlan> BeginAsyncWorkerTurnaroundSearch(
+            TrainCar leadLoco,
+            RailTrack originTrack,
+            RailTrack destTrack,
+            PathfinderOptions baseOptions,
+            bool allowOriginRunAround = true)
+        {
+            if (leadLoco == null || originTrack == null || destTrack == null)
+                return System.Threading.Tasks.Task.FromResult<TurnaroundPlan>(null);
+
+            List<TrainCar> consist;
+            float totalLen;
+            float totalMass;
+            GetConsistMetrics(leadLoco, out consist, out totalLen, out totalMass);
+
+            RailTrack consistFrontTrack, consistRearTrack;
+            bool pullingFwdOnFront;
+            HashSet<RailTrack> consistTracks;
+            float locoSetLen;
+            bool hasAnyWagon;
+            bool canRunAround;
+            ResolveConsistOuterTracks(leadLoco, originTrack, consist,
+                out consistFrontTrack, out consistRearTrack, out pullingFwdOnFront,
+                out consistTracks, out locoSetLen, out hasAnyWagon, out canRunAround);
+
+            HashSet<Junction> fouledJunctions = BuildFouledJunctionsForConsist(consist, consistTracks);
+            return Pathfinder.FindWorkerTurnaroundAsync(
+                consistFrontTrack,
+                consistRearTrack,
+                pullingFwdOnFront,
+                consistTracks,
+                totalLen,
+                locoSetLen,
+                hasAnyWagon,
+                canRunAround,
+                destTrack,
+                baseOptions,
+                fouledJunctions,
+                allowOriginRunAround);
+        }
+
+        public static string GetTurnaroundPreviewLabel(TurnaroundPlan plan)
+        {
+            if (plan == null) return string.Empty;
+            switch (plan.Kind)
+            {
+                case TurnaroundKind.LightEngineFlip: return "LIGHT FLIP";
+                case TurnaroundKind.SpurEscape: return "SPUR ESCAPE";
+                case TurnaroundKind.RunAround: return "RUN-AROUND";
+                case TurnaroundKind.ReverseShoveSwitchback: return "REV SHOVE <=15";
+                case TurnaroundKind.ReverseShoveToLoop: return "SHOVE -> LOOP";
+                default: return string.Empty;
+            }
+        }
+
+        private static bool ApplyTurnaroundPlanToEngineer(AIEngineer engineer, TurnaroundPlan plan, float pullingReverser)
+        {
+            if (engineer == null) return false;
+            if (plan == null || plan.Kind == TurnaroundKind.None)
+            {
+                engineer.SetLockedPullingReverser(pullingReverser);
+                return true;
+            }
+            switch (plan.Kind)
+            {
+                case TurnaroundKind.LightEngineFlip:
+                    engineer.SetLockedPullingReverser(-pullingReverser);
+                    return true;
+                case TurnaroundKind.SpurEscape:
+                    if (plan.SpurSwitch != null && plan.SpurStemTrack != null)
+                    {
+                        engineer.InitiateSpurReverseEscape(plan.SpurSwitch, plan.SpurStemTrack, plan.SpurMainlineBranch, pullingReverser);
+                        return true;
+                    }
+                    engineer.SetLockedPullingReverser(pullingReverser);
+                    return true;
+                case TurnaroundKind.RunAround:
+                    return engineer.InitiateRunAround(plan.RunAround, pullingReverser);
+                case TurnaroundKind.ReverseShoveSwitchback:
+                case TurnaroundKind.ReverseShoveToLoop:
+                    engineer.InitiateReverseShove(plan.ReverseShove, pullingReverser);
+                    return true;
+                default:
+                    engineer.SetLockedPullingReverser(pullingReverser);
+                    return true;
+            }
+        }
+
+        public void SyncConsistAfterRunAround(AIEngineer engineer, List<TrainCar> updatedConsist)
+        {
+            if (engineer == null || ActiveTasks == null) return;
+            for (int i = 0; i < ActiveTasks.Count; i++)
+            {
+                var task = ActiveTasks[i];
+                if (task != null && (task.Engineer == engineer || task.LeadLocomotive == engineer.TrainCar))
+                {
+                    task.UpdateConsistList(updatedConsist);
+                    if (Main.Settings != null && Main.Settings.AIDamageImmunity && updatedConsist != null)
+                    {
+                        for (int c = 0; c < updatedConsist.Count; c++)
+                        {
+                            if (updatedConsist[c] != null) TrainSpawner.ApplyAIDamageImmunity(updatedConsist[c], true);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
         /// <summary>
         /// Identifies the closest StationController to the given position.
         /// </summary>
@@ -385,6 +967,13 @@ namespace AITraffic.Workers
         /// </summary>
         public RailTrack SelectBestArrivalTrack(StationController station, float requiredLength, RailTrack originTrack, TrainCar leadLoco = null)
         {
+            TurnaroundPlan unusedPlan;
+            return SelectBestArrivalTrack(station, requiredLength, originTrack, leadLoco, out unusedPlan, true);
+        }
+
+        public RailTrack SelectBestArrivalTrack(StationController station, float requiredLength, RailTrack originTrack, TrainCar leadLoco, out TurnaroundPlan resolvedPlan, bool allowSyncTurnaroundFallback = true)
+        {
+            resolvedPlan = null;
             if (station == null || station.AllStationTracks == null || station.AllStationTracks.Count == 0)
                 return null;
 
@@ -429,6 +1018,7 @@ namespace AITraffic.Workers
 
             // Filter candidates: track length must accommodate consist + 25m buffer, and must not be occupied
             RailTrack bestCandidate = null;
+            var turnaroundCandidates = new List<RailTrack>(2);
             float bufferLength = requiredLength + 25f;
             var pathfinder = new Pathfinder(RailGraph.Instance);
 
@@ -436,6 +1026,7 @@ namespace AITraffic.Workers
             {
                 Requester = leadLoco,
                 RequesterTrainset = leadLoco != null ? leadLoco.trainset : null,
+                ConsistLength = Mathf.Max(12f, requiredLength),
                 PreferSpeedOverDistance = true,
                 AvoidOccupiedTracks = true,
                 StrictlyAvoidOccupied = true,
@@ -449,7 +1040,7 @@ namespace AITraffic.Workers
             int arrivalRouteChecks = 0;
             var routeTestedTracks = new HashSet<RailTrack>();
 
-            // Pass 1: Length >= bufferLength and strictly unoccupied
+            // Pass 1: Length >= bufferLength and strictly unoccupied (fast direct/light-flip/spur checks first)
             for (int i = 0; i < candidates.Count; i++)
             {
                 var track = candidates[i];
@@ -457,7 +1048,8 @@ namespace AITraffic.Workers
 
                 if (track.curve.length >= bufferLength && !TrafficScheduler.IsTrackOccupied(track))
                 {
-                    // Check if Pathfinder can find a route to this track
+                    if (turnaroundCandidates.Count < 2 && track != originTrack && !turnaroundCandidates.Contains(track))
+                        turnaroundCandidates.Add(track);
                     if (originTrack != null)
                     {
                         // [WRK-06]: bounded synchronous route checks
@@ -465,16 +1057,26 @@ namespace AITraffic.Workers
                         arrivalRouteChecks++;
                         routeTestedTracks.Add(track);
 
-                        Junction dummySwitch;
-                        RailTrack dummyStem;
-                        byte dummyBranch;
-                        var testPath = FindWorkerRouteWithSpurFallback(
-                            pathfinder, originTrack, track, leadLoco, pathOptions,
-                            out dummySwitch, out dummyStem, out dummyBranch);
-                        if (testPath != null && testPath.IsValid)
+                        TurnaroundPlan candPlan;
+                        if (leadLoco != null)
                         {
-                            bestCandidate = track;
-                            break;
+                            if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, out candPlan, allowFullTurnaroundSearch: false)
+                                && candPlan != null && candPlan.EffectiveDeparturePath != null && candPlan.EffectiveDeparturePath.IsValid)
+                            {
+                                bestCandidate = track;
+                                resolvedPlan = candPlan;
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            var testPath = pathfinder.FindPath(originTrack, track, true, pathOptions)
+                                ?? pathfinder.FindPath(originTrack, track, false, pathOptions);
+                            if (testPath != null && testPath.IsValid)
+                            {
+                                bestCandidate = track;
+                                break;
+                            }
                         }
                     }
                     else
@@ -485,7 +1087,7 @@ namespace AITraffic.Workers
                 }
             }
 
-            // Pass 2: If no track met strict buffer length, pick any unoccupied track that has a path
+            // Pass 2: If no track met strict buffer length, pick any unoccupied track that has a fast path
             if (bestCandidate == null)
             {
                 for (int i = 0; i < candidates.Count; i++)
@@ -495,6 +1097,8 @@ namespace AITraffic.Workers
 
                     if (!TrafficScheduler.IsTrackOccupied(track))
                     {
+                        if (turnaroundCandidates.Count < 2 && track != originTrack && !turnaroundCandidates.Contains(track))
+                            turnaroundCandidates.Add(track);
                         if (originTrack != null)
                         {
                             // [WRK-06]: never re-test a Pass-1 track; respect the shared check budget
@@ -503,25 +1107,53 @@ namespace AITraffic.Workers
                             arrivalRouteChecks++;
                             routeTestedTracks.Add(track);
 
-                            Junction dummySwitch;
-                            RailTrack dummyStem;
-                            byte dummyBranch;
-                            var testPath = FindWorkerRouteWithSpurFallback(
-                                pathfinder, originTrack, track, leadLoco, pathOptions,
-                                out dummySwitch, out dummyStem, out dummyBranch);
-                            if (testPath != null && testPath.IsValid)
+                            TurnaroundPlan candPlan;
+                            if (leadLoco != null)
                             {
-                                bestCandidate = track;
-                                break;
+                                if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, out candPlan, allowFullTurnaroundSearch: false)
+                                    && candPlan != null && candPlan.EffectiveDeparturePath != null && candPlan.EffectiveDeparturePath.IsValid)
+                                {
+                                    bestCandidate = track;
+                                    resolvedPlan = candPlan;
+                                    break;
+                                }
+                            }
+                            else
+                            {
+                                var testPath = pathfinder.FindPath(originTrack, track, true, pathOptions)
+                                    ?? pathfinder.FindPath(originTrack, track, false, pathOptions);
+                                if (testPath != null && testPath.IsValid)
+                                {
+                                    bestCandidate = track;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
 
+            // Pass 2b [WRK-13]: If direct/spur failed and caller allows sync fallback, test up to 2 tight-budget turnaround
+            // candidates (Pass-1 first then Pass-2, skipping redundant Steps 1-3) and return resolvedPlan directly.
+            if (bestCandidate == null && allowSyncTurnaroundFallback && originTrack != null && leadLoco != null && turnaroundCandidates.Count > 0)
+            {
+                for (int tc = 0; tc < turnaroundCandidates.Count; tc++)
+                {
+                    RailTrack candTrack = turnaroundCandidates[tc];
+                    TurnaroundPlan fallbackPlan;
+                    if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, candTrack, leadLoco, pathOptions, out fallbackPlan,
+                        allowFullTurnaroundSearch: true, skipDirectAndSpur: true, useSyncTightBudget: true)
+                        && fallbackPlan != null && fallbackPlan.EffectiveDeparturePath != null && fallbackPlan.EffectiveDeparturePath.IsValid)
+                    {
+                        bestCandidate = candTrack;
+                        resolvedPlan = fallbackPlan;
+                        break;
+                    }
+                }
+            }
+
             // Note: Pass 3 (fallback to occupied tracks) was removed in v0.2.1 to prevent AI trains
             // from routing into sidings and colliding with/pushing parked rolling stock.
-
 
             if (Main.ModEntry != null && Main.ModEntry.Logger != null)
             {
@@ -649,7 +1281,7 @@ namespace AITraffic.Workers
         /// <summary>
         /// Employs an AI driver for the specified train and initiates an autonomous A-to-B mainline haul.
         /// </summary>
-        public bool HireDriverForAtoB(TrainCar leadLoco, StationController destStation, RailTrack specificDestTrack, out string statusMessage)
+        public bool HireDriverForAtoB(TrainCar leadLoco, StationController destStation, RailTrack specificDestTrack, out string statusMessage, TurnaroundPlan precomputedPlan = null, RailTrack precomputedAutoTrack = null)
         {
             statusMessage = string.Empty;
 
@@ -697,12 +1329,16 @@ namespace AITraffic.Workers
 
             StationController originStation = GetNearestStation(leadLoco.transform.position);
 
-            // 3. Resolve destination track
-            RailTrack destTrack = specificDestTrack;
-            bool isAutoTrack = (destTrack == null);
-            if (isAutoTrack)
+            // 3. Resolve destination track (preserve [WRK-10] isAutoTrack strictly from specificDestTrack == null)
+            bool isAutoTrack = (specificDestTrack == null);
+            RailTrack destTrack = specificDestTrack ?? precomputedAutoTrack;
+            TurnaroundPlan turnaroundPlan = precomputedPlan;
+            if (isAutoTrack && (destTrack == null || destTrack == originTrack || TrafficScheduler.IsTrackOccupied(destTrack)))
             {
-                destTrack = SelectBestArrivalTrack(destStation, totalLength, originTrack, leadLoco);
+                turnaroundPlan = null;
+                TurnaroundPlan autoPlan;
+                destTrack = SelectBestArrivalTrack(destStation, totalLength, originTrack, leadLoco, out autoPlan, true);
+                if (autoPlan != null) turnaroundPlan = autoPlan;
             }
 
             if (destTrack == null)
@@ -712,7 +1348,7 @@ namespace AITraffic.Workers
                 return false;
             }
 
-            if (!isAutoTrack && TrafficScheduler.IsTrackOccupied(destTrack))
+            if (TrafficScheduler.IsTrackOccupied(destTrack))
             {
                 statusMessage = string.Format("Destination track '{0}' is currently occupied by other cars!", destTrack.name);
                 return false;
@@ -724,34 +1360,46 @@ namespace AITraffic.Workers
                 return false;
             }
 
-            // 4. Compute mainline route via Pathfinder
-            var pathfinder = new Pathfinder(RailGraph.Instance);
-            var pathOptions = new PathfinderOptions
+            // 4. Validate precomputed plan (if supplied by Comms Radio) or compute route + turnaround via Pathfinder
+            // CRITICAL INVARIANT [WRK-02, RGR-06, WRK-13]: Pulling-first routing with Run-Around primary and Bounded Reverse Shove fallback.
+            bool precomputedValid = IsPrecomputedTurnaroundPlanValid(turnaroundPlan, leadLoco, originTrack, destTrack, consist, totalLength);
+            if (!precomputedValid)
             {
-                Requester = leadLoco,
-                RequesterTrainset = leadLoco != null ? leadLoco.trainset : null,
-                PreferSpeedOverDistance = true,
-                AvoidOccupiedTracks = true,
-                StrictlyAvoidOccupied = true,
-                PreventPlayerOvertake = false,
-                MaxSearchDistance = 5000000f
-            };
+                turnaroundPlan = null;
+                var pathfinder = new Pathfinder(RailGraph.Instance);
+                var pathOptions = new PathfinderOptions
+                {
+                    Requester = leadLoco,
+                    RequesterTrainset = leadLoco != null ? leadLoco.trainset : null,
+                    ConsistLength = Mathf.Max(12f, totalLength),
+                    PreferSpeedOverDistance = true,
+                    AvoidOccupiedTracks = true,
+                    StrictlyAvoidOccupied = true,
+                    PreventPlayerOvertake = false,
+                    MaxSearchDistance = 5000000f
+                };
 
-            // CRITICAL INVARIANT [WRK-02]: Enforce strict pulling-forward routing with single-switchback fallback only on dead-end spurs (See GRAVEYARD.md)
-            Junction spurSwitch;
-            RailTrack spurStemTrack;
-            byte spurMainlineBranch;
-            var routePath = FindWorkerRouteWithSpurFallback(
-                pathfinder, originTrack, destTrack, leadLoco, pathOptions,
-                out spurSwitch, out spurStemTrack, out spurMainlineBranch);
+                if (!FindWorkerRouteWithTurnaround(pathfinder, originTrack, destTrack, leadLoco, pathOptions, out turnaroundPlan, true) && isAutoTrack)
+                {
+                    TurnaroundPlan retryPlan;
+                    RailTrack retryTrack = SelectBestArrivalTrack(destStation, totalLength, originTrack, leadLoco, out retryPlan, true);
+                    if (retryTrack != null && retryPlan != null)
+                    {
+                        destTrack = retryTrack;
+                        turnaroundPlan = retryPlan;
+                    }
+                }
+            }
+
+            RailPath routePath = (turnaroundPlan != null) ? turnaroundPlan.EffectiveDeparturePath : null;
             if (routePath == null || !routePath.IsValid || routePath.Tracks == null || routePath.Tracks.Count < 2)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                 {
-                    Main.ModEntry.Logger.Log(string.Format("[WorkerManager] HireDriverForAtoB forward route calculation failed from '{0}' to '{1}'.",
+                    Main.ModEntry.Logger.Log(string.Format("[WorkerManager] HireDriverForAtoB route/turnaround calculation failed from '{0}' to '{1}'.",
                         originTrack != null ? originTrack.name : "null", destTrack != null ? destTrack.name : "null"));
                 }
-                statusMessage = string.Format("Could not calculate a forward route to {0} track '{1}'. Loco may face wrong way or switches are blocked.",
+                statusMessage = string.Format("Could not calculate a route or turnaround to {0} track '{1}'. Tracks or loop may be blocked.",
                     destStation.stationInfo != null ? destStation.stationInfo.Name : "destination", destTrack.name);
                 return false;
             }
@@ -776,23 +1424,28 @@ namespace AITraffic.Workers
             // Ensure couplers connected and angle cocks open across all consist cars
             TrainSpawner.ConfigureConsistCouplers(consist);
 
-            // Release handbrakes across the entire consist
+            bool isRunAroundHire = (turnaroundPlan != null && turnaroundPlan.Kind == TurnaroundKind.RunAround);
+            // Release handbrakes across consist (preserve wagon handbrakes when starting a Run-Around)
             for (int i = 0; i < consist.Count; i++)
             {
                 var car = consist[i];
                 if (car == null) continue;
 
-                if (car.brakeSystem != null)
+                bool keepWagonHandbrake = isRunAroundHire && !AIEngineer.IsHeadEndTractionUnit(car, leadLoco);
+                if (!keepWagonHandbrake)
                 {
-                    car.brakeSystem.SetHandbrakePosition(0f, true);
-                }
+                    if (car.brakeSystem != null)
+                    {
+                        car.brakeSystem.SetHandbrakePosition(0f, true);
+                    }
 
-                BaseControlsOverrider controls = null;
-                if (car.SimController != null) controls = car.SimController.controlsOverrider;
-                if (controls == null) controls = car.GetComponent<BaseControlsOverrider>();
-                if (controls != null && controls.Handbrake != null)
-                {
-                    controls.Handbrake.Set(0f);
+                    BaseControlsOverrider controls = null;
+                    if (car.SimController != null) controls = car.SimController.controlsOverrider;
+                    if (controls == null) controls = car.GetComponent<BaseControlsOverrider>();
+                    if (controls != null && controls.Handbrake != null)
+                    {
+                        controls.Handbrake.Set(0f);
+                    }
                 }
 
                 if (Main.Settings != null && Main.Settings.AIDamageImmunity)
@@ -846,6 +1499,7 @@ namespace AITraffic.Workers
             }
 
             engineer.IsWorkerDriven = true;
+            engineer.RegisterConsistCars(consist);
             engineer.CurrentPath = routePath;
             engineer.DistanceToDestination = routePath.TotalDistance;
             engineer.OriginStationName = originStation != null && originStation.stationInfo != null ? originStation.stationInfo.Name : "Yard";
@@ -854,13 +1508,9 @@ namespace AITraffic.Workers
             engineer.IsStationDestination = false;
             engineer.IsTerminusDestination = true;
 
-            // CRITICAL INVARIANT [WRK-02]: Lock worker pulling reverser and trigger dead-end spur switchback escape if departing from a buffer spur.
+            // CRITICAL INVARIANT [WRK-02, WRK-13]: Lock worker pulling reverser and initiate Run-Around / Reverse Shove / Spur Escape / Light Flip if required.
             float pullingReverser = IsPullingAlongLocoForward(leadLoco) ? 1.0f : -1.0f;
-            if (spurSwitch != null && spurStemTrack != null)
-            {
-                engineer.InitiateSpurReverseEscape(spurSwitch, spurStemTrack, spurMainlineBranch, pullingReverser);
-            }
-            else
+            if (!ApplyTurnaroundPlanToEngineer(engineer, turnaroundPlan, pullingReverser))
             {
                 engineer.SetLockedPullingReverser(pullingReverser);
             }
@@ -907,8 +1557,10 @@ namespace AITraffic.Workers
 
             ActiveTasks.Add(task);
 
-            string toastMsg = string.Format("AI Driver Hired (${0:N0})! Hauling to {1} on track '{2}'.",
-                fee, engineer.DestinationStationName, destTrack.name);
+            string maneuverLabel = GetTurnaroundPreviewLabel(turnaroundPlan);
+            string maneuverSuffix = !string.IsNullOrEmpty(maneuverLabel) ? string.Format(" [{0}]", maneuverLabel) : string.Empty;
+            string toastMsg = string.Format("AI Driver Hired (${0:N0}){1}! Hauling to {2} on track '{3}'.",
+                fee, maneuverSuffix, engineer.DestinationStationName, destTrack.name);
             ShowToast(toastMsg);
 
             if (Main.ModEntry != null && Main.ModEntry.Logger != null)
@@ -990,9 +1642,7 @@ namespace AITraffic.Workers
 
             var validatedLegs = new List<ItineraryLeg>(requestedLegs.Count);
             RailPath firstLegPath = null;
-            Junction firstSpurSwitch = null;
-            RailTrack firstSpurStem = null;
-            byte firstSpurBranch = 0;
+            TurnaroundPlan firstTurnaroundPlan = null;
             double totalFee = 0.0;
 
             RailTrack currentLegOriginTrack = initialOriginTrack;
@@ -1024,9 +1674,8 @@ namespace AITraffic.Workers
                 RailPath legPath;
                 if (i == 0)
                 {
-                    legPath = FindWorkerRouteWithSpurFallback(
-                        pathfinder, currentLegOriginTrack, legDestTrack, leadLoco, pathOptions,
-                        out firstSpurSwitch, out firstSpurStem, out firstSpurBranch);
+                    FindWorkerRouteWithTurnaround(pathfinder, currentLegOriginTrack, legDestTrack, leadLoco, pathOptions, out firstTurnaroundPlan, true);
+                    legPath = (firstTurnaroundPlan != null) ? firstTurnaroundPlan.EffectiveDeparturePath : null;
                     firstLegPath = legPath;
                 }
                 else
@@ -1078,6 +1727,40 @@ namespace AITraffic.Workers
             }
 
             TrainSpawner.ConfigureConsistCouplers(consist);
+            bool isFirstLegRunAround = (firstTurnaroundPlan != null && firstTurnaroundPlan.Kind == TurnaroundKind.RunAround);
+
+            for (int i = 0; i < consist.Count; i++)
+            {
+                var car = consist[i];
+                if (car == null) continue;
+                bool keepWagonHandbrake = isFirstLegRunAround && !AIEngineer.IsHeadEndTractionUnit(car, leadLoco);
+                if (!keepWagonHandbrake)
+                {
+                    if (car.brakeSystem != null) car.brakeSystem.SetHandbrakePosition(0f, true);
+                    BaseControlsOverrider controls = (car.SimController != null) ? car.SimController.controlsOverrider : car.GetComponent<BaseControlsOverrider>();
+                    if (controls != null && controls.Handbrake != null) controls.Handbrake.Set(0f);
+                }
+                if (Main.Settings != null && Main.Settings.AIDamageImmunity) TrainSpawner.ApplyAIDamageImmunity(car, true);
+                if (car.IsLoco) TrainSpawner.RemoveLocoZoneBlockers(car);
+            }
+
+            // CRITICAL INVARIANT [FLT-14]: Initialize trailing helper locomotives BEFORE connecting MU cables and BEFORE initializing leadLoco
+            for (int i = 0; i < consist.Count; i++)
+            {
+                var car = consist[i];
+                if (car != null && car.IsLoco && car != leadLoco)
+                {
+                    TrainSpawner.InitializeLocomotive(car, false);
+                    var locoControls = (car.SimController != null) ? car.SimController.controlsOverrider : car.GetComponent<BaseControlsOverrider>();
+                    if (locoControls != null)
+                    {
+                        if (locoControls.BrakeCutout != null) locoControls.BrakeCutout.Set(0f);
+                        if (locoControls.IndependentBrake != null) locoControls.IndependentBrake.Set(0f);
+                        if (locoControls.Handbrake != null) locoControls.Handbrake.Set(0f);
+                    }
+                }
+            }
+
             for (int i = 0; i < consist.Count - 1; i++)
             {
                 var carA = consist[i];
@@ -1088,41 +1771,12 @@ namespace AITraffic.Workers
                 }
             }
 
-            for (int i = 0; i < consist.Count; i++)
-            {
-                var car = consist[i];
-                if (car == null) continue;
-                if (car.brakeSystem != null) car.brakeSystem.SetHandbrakePosition(0f, true);
-                BaseControlsOverrider controls = (car.SimController != null) ? car.SimController.controlsOverrider : car.GetComponent<BaseControlsOverrider>();
-                if (controls != null && controls.Handbrake != null) controls.Handbrake.Set(0f);
-                if (Main.Settings != null && Main.Settings.AIDamageImmunity) TrainSpawner.ApplyAIDamageImmunity(car, true);
-                if (car.IsLoco) TrainSpawner.RemoveLocoZoneBlockers(car);
-            }
-
-            for (int i = 0; i < consist.Count; i++)
-            {
-                var car = consist[i];
-                if (car != null && car.IsLoco)
-                {
-                    bool isLead = (car == leadLoco);
-                    TrainSpawner.InitializeLocomotive(car, isLead);
-                    if (!isLead)
-                    {
-                        var locoControls = (car.SimController != null) ? car.SimController.controlsOverrider : car.GetComponent<BaseControlsOverrider>();
-                        if (locoControls != null)
-                        {
-                            if (locoControls.BrakeCutout != null) locoControls.BrakeCutout.Set(0f);
-                            if (locoControls.IndependentBrake != null) locoControls.IndependentBrake.Set(0f);
-                            if (locoControls.Brake != null) locoControls.Brake.Set(0f);
-                            if (locoControls.Handbrake != null) locoControls.Handbrake.Set(0f);
-                        }
-                    }
-                }
-            }
+            TrainSpawner.InitializeLocomotive(leadLoco, true);
 
             var firstLeg = validatedLegs[0];
             var engineer = leadLoco.gameObject.GetComponent<AIEngineer>() ?? leadLoco.gameObject.AddComponent<AIEngineer>();
             engineer.IsWorkerDriven = true;
+            engineer.RegisterConsistCars(consist);
             engineer.CurrentPath = firstLegPath;
             engineer.DistanceToDestination = firstLegPath.TotalDistance;
             engineer.OriginStationName = firstLeg.OriginStation != null && firstLeg.OriginStation.stationInfo != null ? firstLeg.OriginStation.stationInfo.Name : "Yard";
@@ -1132,17 +1786,19 @@ namespace AITraffic.Workers
             engineer.IsTerminusDestination = true;
 
             float pullingReverser = IsPullingAlongLocoForward(leadLoco) ? 1.0f : -1.0f;
-            if (firstSpurSwitch != null && firstSpurStem != null)
-            {
-                engineer.InitiateSpurReverseEscape(firstSpurSwitch, firstSpurStem, firstSpurBranch, pullingReverser);
-            }
-            else
+            if (!ApplyTurnaroundPlanToEngineer(engineer, firstTurnaroundPlan, pullingReverser))
             {
                 engineer.SetLockedPullingReverser(pullingReverser);
             }
             // CRITICAL INVARIANT [AIE-23]: multi-leg re-attach must re-arm exactly like a fresh hire — this is the
             // path that fired the false takeover after a station dwell, because ResumeAIDriving was the only armer.
             engineer.BeginWorkerCoPilotSession();
+
+            var leadLighting = AILocomotiveLighting.GetOrCreate(leadLoco, engineer);
+            if (leadLighting != null)
+            {
+                leadLighting.UpdateLightingInstant();
+            }
 
             engineer.OnTerminusArrival += HandleTaskTerminusArrival;
             TrafficManager.Instance.RegisterEngineer(engineer);
@@ -1192,7 +1848,7 @@ namespace AITraffic.Workers
         /// Cancels an active worker haul, immediately halting the train and returning control to the player.
         /// </summary>
         // CRITICAL INVARIANT [COMPAT]: Cleanly unregister AIDamageImmunity and LocoSim components upon worker handover/cancellation (See GRAVEYARD.md)
-        private static void RestorePlayerConsistDamageVulnerability(AtoBHaulTask task)
+        private static void RestorePlayerConsistDamageVulnerability(AtoBHaulTask task, IList<TrainCar> extraCars = null)
         {
             if (task == null) return;
 
@@ -1228,10 +1884,23 @@ namespace AITraffic.Workers
                     }
                 }
             }
+
+            if (extraCars != null)
+            {
+                for (int i = 0; i < extraCars.Count; i++)
+                {
+                    var c = extraCars[i];
+                    if (c != null)
+                    {
+                        TrainSpawner.ApplyAIDamageImmunity(c, false);
+                        AITraffic.Compat.AIDamageImmunityPatches.UnregisterAISimComponents(c);
+                    }
+                }
+            }
         }
 
         // CRITICAL INVARIANT [WRK-03]: Completely destroy AILocomotiveLighting, remove ConsistEOTMarker, and restore trailing MU BrakeCutout upon worker cancellation or arrival handover (See GRAVEYARD.md)
-        private static void CleanupWorkerConsistComponents(AtoBHaulTask task)
+        private static void CleanupWorkerConsistComponents(AtoBHaulTask task, IList<TrainCar> extraCars = null)
         {
             if (task == null) return;
 
@@ -1278,6 +1947,22 @@ namespace AITraffic.Workers
                     ConsistEOTMarker.RemoveFromCar(c);
                 }
             }
+
+            if (extraCars != null)
+            {
+                for (int i = 0; i < extraCars.Count; i++)
+                {
+                    var c = extraCars[i];
+                    if (c == null) continue;
+                    var l = c.GetComponent<AILocomotiveLighting>();
+                    if (l != null)
+                    {
+                        l.Shutdown();
+                        UnityEngine.Object.Destroy(l);
+                    }
+                    ConsistEOTMarker.RemoveFromCar(c);
+                }
+            }
         }
 
         public void CancelTask(AtoBHaulTask task)
@@ -1309,9 +1994,16 @@ namespace AITraffic.Workers
                 task.ClearAdvanceSearch();
                 _exitRetryToastedTasks.Remove(task);
 
+                bool leftUncoupledWagons = false;
+                List<TrainCar> parkedSnapshot = null;
                 if (task.Engineer != null)
                 {
+                    if (task.Engineer.RunAroundParkedCars != null && task.Engineer.RunAroundParkedCars.Count > 0)
+                    {
+                        parkedSnapshot = new List<TrainCar>(task.Engineer.RunAroundParkedCars);
+                    }
                     task.Engineer.OnTerminusArrival -= HandleTaskTerminusArrival;
+                    leftUncoupledWagons = task.Engineer.AbortTurnaroundForCancel();
                     task.Engineer.EmergencyStop();
                     TrafficManager.Instance.UnregisterEngineer(task.Engineer);
                     UnityEngine.Object.Destroy(task.Engineer);
@@ -1322,13 +2014,18 @@ namespace AITraffic.Workers
                     var remEng = task.LeadLocomotive.GetComponent<AIEngineer>();
                     if (remEng != null)
                     {
+                        if (remEng.RunAroundParkedCars != null && remEng.RunAroundParkedCars.Count > 0)
+                        {
+                            parkedSnapshot = new List<TrainCar>(remEng.RunAroundParkedCars);
+                        }
+                        leftUncoupledWagons = remEng.AbortTurnaroundForCancel();
                         TrafficManager.Instance.UnregisterEngineer(remEng);
                         UnityEngine.Object.Destroy(remEng);
                     }
                 }
 
-                CleanupWorkerConsistComponents(task);
-                RestorePlayerConsistDamageVulnerability(task);
+                CleanupWorkerConsistComponents(task, parkedSnapshot);
+                RestorePlayerConsistDamageVulnerability(task, parkedSnapshot);
 
                 // Apply handbrake to prevent rolling
                 if (task.LeadLocomotive != null)
@@ -1353,13 +2050,14 @@ namespace AITraffic.Workers
                 ActiveTasks.Remove(task);
                 CompletedTasks.Add(task);
 
+                string wagonNote = leftUncoupledWagons ? " Parked wagons remain secured with handbrakes." : string.Empty;
                 if (refund > 0.0)
                 {
-                    ShowToast(string.Format("AI Driver dismissed. Refunded ${0:N0} to wallet. Control returned to player.", refund));
+                    ShowToast(string.Format("AI Driver dismissed. Refunded ${0:N0} to wallet. Control returned to player.{1}", refund, wagonNote));
                 }
                 else
                 {
-                    ShowToast("AI Driver dismissed. Control returned to player.");
+                    ShowToast(string.Format("AI Driver dismissed. Control returned to player.{0}", wagonNote));
                 }
 
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
@@ -1390,6 +2088,14 @@ namespace AITraffic.Workers
                     if (task == null) continue;
                     if (task.LeadLocomotive == car) return true;
                     if (task.Consist != null && task.Consist.Contains(car)) return true;
+                    if (task.Engineer != null && task.Engineer.RunAroundParkedCars != null)
+                    {
+                        var parked = task.Engineer.RunAroundParkedCars;
+                        for (int p = 0; p < parked.Count; p++)
+                        {
+                            if (parked[p] == car) return true;
+                        }
+                    }
                 }
             }
 
@@ -1412,6 +2118,14 @@ namespace AITraffic.Workers
                     if (task == null) continue;
                     if (task.LeadLocomotive == car) return true;
                     if (task.Consist != null && task.Consist.Contains(car)) return true;
+                    if (task.Engineer != null && task.Engineer.RunAroundParkedCars != null)
+                    {
+                        var parked = task.Engineer.RunAroundParkedCars;
+                        for (int p = 0; p < parked.Count; p++)
+                        {
+                            if (parked[p] == car) return true;
+                        }
+                    }
                 }
             }
 
@@ -1642,6 +2356,22 @@ namespace AITraffic.Workers
             int nextIdx = task.CurrentLegIndex + 1;
             var nextLeg = task.Legs[nextIdx];
 
+            if (task.AdvanceTurnaroundTask != null)
+            {
+                if (task.AdvanceLegIndex != nextIdx)
+                {
+                    task.ClearAdvanceSearch();
+                    isPending = true;
+                    return false;
+                }
+                if (!task.AdvanceTurnaroundTask.IsCompleted)
+                {
+                    isPending = true;
+                    return false;
+                }
+                return CompleteIntermediateTurnaroundSearch(task, nextIdx, nextLeg, out isPending);
+            }
+
             if (task.AdvancePathTask != null)
             {
                 if (task.AdvanceLegIndex != nextIdx)
@@ -1786,8 +2516,25 @@ namespace AITraffic.Workers
                 return AdoptIntermediateAdvancePath(task, nextIdx, nextLeg, target, path);
             }
 
-            // Failure of the forward (pulling) search: try the dead-end spur switchback once per episode, asynchronously ([WRK-02]).
-            if (!task.AdvanceSpurPhase)
+            // Failure of forward search: if light-engine/MU-only, jump directly to async turnaround (LightEngineFlip) before SpurEscape
+            List<TrainCar> liveConsistCheck;
+            float liveLenCheck, liveMassCheck;
+            GetConsistMetrics(task.LeadLocomotive, out liveConsistCheck, out liveLenCheck, out liveMassCheck);
+            bool hasAnyWagonNow = false;
+            if (liveConsistCheck != null)
+            {
+                for (int w = 0; w < liveConsistCheck.Count; w++)
+                {
+                    if (liveConsistCheck[w] != null && !AIEngineer.IsHeadEndTractionUnit(liveConsistCheck[w], task.LeadLocomotive))
+                    {
+                        hasAnyWagonNow = true;
+                        break;
+                    }
+                }
+            }
+
+            // Failure of the forward (pulling) search: try the dead-end spur switchback once per episode for wagon consists ([WRK-02]).
+            if (hasAnyWagonNow && !task.AdvanceSpurPhase)
             {
                 if (!task.AdvanceSpurResolved)
                 {
@@ -1797,7 +2544,8 @@ namespace AITraffic.Workers
                     bool stemForward;
                     task.AdvanceSpurAvailable = TryResolveWorkerSpurSwitchback(
                         task.AdvanceOriginTrack, task.AdvanceForward, task.LeadLocomotive,
-                        out rearSwitch, out stemTrack, out stemForward);
+                        out rearSwitch, out stemTrack, out stemForward)
+                        && stemTrack != null && stemTrack.curve != null && stemTrack.curve.length >= liveLenCheck + 22f;
                     if (task.AdvanceSpurAvailable)
                     {
                         task.AdvanceSpurSwitch = rearSwitch;
@@ -1822,7 +2570,191 @@ namespace AITraffic.Workers
                 return false;
             }
 
+            // All forward/spur candidates exhausted: launch non-blocking async Package 5 turnaround search ([WRK-12, WRK-13])
+            if (!task.AdvanceTurnaroundPhase && task.AdvanceCandidates != null && task.AdvanceCandidates.Count > 0)
+            {
+                task.AdvanceTurnaroundPhase = true;
+                task.AdvanceCandidateIndex = 0;
+                LaunchIntermediateTurnaroundSearch(task, true);
+                isPending = true;
+                return false;
+            }
+
             // All candidates exhausted: transient failure; caller applies [WRK-11] 15s hold.
+            task.ClearAdvanceSearch();
+            return false;
+        }
+
+        private void LaunchIntermediateTurnaroundSearch(AtoBHaulTask task, bool allowOriginRunAround)
+        {
+            RailTrack target = task.AdvanceCandidates[task.AdvanceCandidateIndex];
+            task.AdvanceTargetTrack = target;
+
+            List<TrainCar> consist;
+            float totalLen, totalMass;
+            GetConsistMetrics(task.LeadLocomotive, out consist, out totalLen, out totalMass);
+            bool hasAnyWagon = false;
+            if (consist != null)
+            {
+                for (int i = 0; i < consist.Count; i++)
+                {
+                    if (consist[i] != null && !AIEngineer.IsHeadEndTractionUnit(consist[i], task.LeadLocomotive))
+                    {
+                        hasAnyWagon = true;
+                        break;
+                    }
+                }
+            }
+            task.AdvanceConsistCount = (consist != null) ? consist.Count : 0;
+            task.AdvanceConsistHadWagons = hasAnyWagon;
+
+            var options = new PathfinderOptions
+            {
+                Requester = task.LeadLocomotive,
+                RequesterTrainset = task.LeadLocomotive.trainset,
+                ConsistLength = Mathf.Max(12f, totalLen),
+                PreferSpeedOverDistance = true,
+                AvoidOccupiedTracks = true,
+                StrictlyAvoidOccupied = true,
+                PreventPlayerOvertake = false,
+                MaxSearchDistance = 5000000f
+            };
+
+            task.AdvanceTurnaroundTask = BeginAsyncWorkerTurnaroundSearch(
+                task.LeadLocomotive, task.AdvanceOriginTrack, target, options, allowOriginRunAround);
+        }
+
+        private bool CompleteIntermediateTurnaroundSearch(AtoBHaulTask task, int nextIdx, ItineraryLeg nextLeg, out bool isPending)
+        {
+            isPending = false;
+            var searchTask = task.AdvanceTurnaroundTask;
+            TurnaroundPlan plan = null;
+            if (searchTask != null && searchTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+            {
+                plan = searchTask.Result;
+            }
+            task.AdvanceTurnaroundTask = null;
+
+            if (task.Engineer.State == EngineState.PlayerCoPilotStandby)
+            {
+                task.ClearAdvanceSearch();
+                isPending = true;
+                return false;
+            }
+
+            List<TrainCar> liveConsist;
+            float liveLen, liveMass;
+            GetConsistMetrics(task.LeadLocomotive, out liveConsist, out liveLen, out liveMass);
+            bool liveHasWagons = false;
+            if (liveConsist != null)
+            {
+                for (int i = 0; i < liveConsist.Count; i++)
+                {
+                    if (liveConsist[i] != null && !AIEngineer.IsHeadEndTractionUnit(liveConsist[i], task.LeadLocomotive))
+                    {
+                        liveHasWagons = true;
+                        break;
+                    }
+                }
+            }
+
+            RailTrack target = task.AdvanceTargetTrack;
+            RailTrack currentTrack = GetCurrentTrack(task.LeadLocomotive);
+            bool consistUnchanged = (task.AdvanceConsistCount < 0 || (liveConsist != null && liveConsist.Count == task.AdvanceConsistCount && liveHasWagons == task.AdvanceConsistHadWagons));
+            bool stateValid = task.Status == HaulTaskStatus.WaitingAtIntermediate
+                && task.AdvanceLegIndex == nextIdx
+                && target != null
+                && consistUnchanged
+                && (currentTrack == null || currentTrack == task.AdvanceOriginTrack)
+                && GetPullingForwardOnTrack(task.LeadLocomotive, task.AdvanceOriginTrack) == task.AdvanceForward;
+
+            if (!stateValid)
+            {
+                task.ClearAdvanceSearch();
+                task.IntermediateDwellExpireTime = Time.time + 1f;
+                isPending = true;
+                return false;
+            }
+
+            RailPath effPath = (plan != null) ? plan.EffectiveDeparturePath : null;
+            bool planOk = plan != null && effPath != null && effPath.IsValid && effPath.Tracks != null && effPath.Tracks.Count >= 2
+                && effPath.Tracks[effPath.Tracks.Count - 1] == target;
+
+            // Main-thread bogie switch-clearance safety gate for Run-Around (falls back to ReverseShove incl. Option B ReverseShoveToLoop!)
+            if (planOk && plan.Kind == TurnaroundKind.RunAround && plan.RunAround != null)
+            {
+                if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(liveConsist, plan.RunAround))
+                {
+                    LaunchIntermediateTurnaroundSearch(task, allowOriginRunAround: false);
+                    isPending = true;
+                    return false;
+                }
+            }
+
+            if (planOk)
+            {
+                RailTrack originTrack = task.AdvanceOriginTrack;
+                task.ClearAdvanceSearch();
+
+                // Sync live consist, damage immunity, and engineer consist list in case cars changed at waypoint
+                task.UpdateConsistList(liveConsist);
+                task.Engineer.RegisterConsistCars(liveConsist);
+                if (Main.Settings != null && Main.Settings.AIDamageImmunity && liveConsist != null)
+                {
+                    for (int c = 0; c < liveConsist.Count; c++)
+                    {
+                        if (liveConsist[c] != null) TrainSpawner.ApplyAIDamageImmunity(liveConsist[c], true);
+                    }
+                }
+
+                nextLeg.OriginTrack = originTrack;
+                if (nextLeg.OriginStation == null)
+                {
+                    nextLeg.OriginStation = GetNearestStation(task.LeadLocomotive.transform.position);
+                }
+                if (nextLeg.DestinationTrack == null || (nextLeg.IsAutoSelectedTrack && nextLeg.DestinationTrack != target))
+                {
+                    nextLeg.DestinationTrack = target;
+                }
+
+                task.CurrentLegIndex = nextIdx;
+                nextLeg.RouteDistance = effPath.TotalDistance;
+                nextLeg.Status = ItineraryLegStatus.EnRoute;
+                task.Status = HaulTaskStatus.EnRoute;
+                task.IntermediateDwellExpireTime = 0f;
+
+                string origName = nextLeg.OriginStation != null && nextLeg.OriginStation.stationInfo != null
+                    ? nextLeg.OriginStation.stationInfo.Name : "Waypoint";
+                string destName = nextLeg.DestinationStation.stationInfo != null
+                    ? nextLeg.DestinationStation.stationInfo.Name : "Destination";
+                string label = GetTurnaroundPreviewLabel(plan);
+                task.StatusMessage = string.Format("Leg {0}/{1}: {2} -> {3}",
+                    nextIdx + 1, task.Legs.Count, !string.IsNullOrEmpty(label) ? label : "En route", destName);
+
+                float pullingReverser = IsPullingAlongLocoForward(task.LeadLocomotive) ? 1.0f : -1.0f;
+                // Pass plan & actualOriginTrack directly into AssignNextItineraryLeg so handbrakes, _originYardId,
+                // BeginWorkerCoPilotSession, and EnsureEngineRunning execute in atomic order.
+                task.Engineer.AssignNextItineraryLeg(
+                    effPath, origName, destName, target.name, pullingReverser,
+                    null, null, 0, plan, originTrack);
+
+                var lighting = AILocomotiveLighting.GetOrCreate(task.LeadLocomotive, task.Engineer);
+                if (lighting != null) lighting.UpdateLightingInstant();
+
+                ShowToast(string.Format("AI Worker departing {0} -> {1} (Leg {2}/{3}) via {4}.",
+                    origName, destName, nextIdx + 1, task.Legs.Count, !string.IsNullOrEmpty(label) ? label : target.name));
+                return true;
+            }
+
+            // Try next candidate track with async turnaround (capped at 2 candidates to stay lean)
+            task.AdvanceCandidateIndex++;
+            if (task.AdvanceCandidates != null && task.AdvanceCandidateIndex < Mathf.Min(task.AdvanceCandidates.Count, 2))
+            {
+                LaunchIntermediateTurnaroundSearch(task, true);
+                isPending = true;
+                return false;
+            }
+
             task.ClearAdvanceSearch();
             return false;
         }
@@ -1846,6 +2778,19 @@ namespace AITraffic.Workers
                 }
             }
             task.ClearAdvanceSearch();
+
+            List<TrainCar> liveConsist;
+            float liveLen, liveMass;
+            GetConsistMetrics(task.LeadLocomotive, out liveConsist, out liveLen, out liveMass);
+            task.UpdateConsistList(liveConsist);
+            task.Engineer.RegisterConsistCars(liveConsist);
+            if (Main.Settings != null && Main.Settings.AIDamageImmunity && liveConsist != null)
+            {
+                for (int c = 0; c < liveConsist.Count; c++)
+                {
+                    if (liveConsist[c] != null) TrainSpawner.ApplyAIDamageImmunity(liveConsist[c], true);
+                }
+            }
 
             nextLeg.OriginTrack = originTrack;
             if (nextLeg.OriginStation == null)
@@ -1875,7 +2820,10 @@ namespace AITraffic.Workers
             float pullingReverser = IsPullingAlongLocoForward(task.LeadLocomotive) ? 1.0f : -1.0f;
             task.Engineer.AssignNextItineraryLeg(
                 routePath, origName, destName, destTrack.name, pullingReverser,
-                spurSwitch, spurStemTrack, spurMainlineBranch);
+                spurSwitch, spurStemTrack, spurMainlineBranch, null, originTrack);
+
+            var lighting = AILocomotiveLighting.GetOrCreate(task.LeadLocomotive, task.Engineer);
+            if (lighting != null) lighting.UpdateLightingInstant();
 
             ShowToast(string.Format("AI Worker departing {0} -> {1} (Leg {2}/{3}) on track '{4}'.",
                 origName, destName, nextIdx + 1, task.Legs.Count, destTrack.name));
@@ -2198,7 +3146,7 @@ namespace AITraffic.Workers
 
         public bool RerouteBlockedTask(AtoBHaulTask task)
         {
-            if (task == null || task.Engineer == null || task.LeadLocomotive == null) return false;
+            if (task == null || task.Engineer == null || task.LeadLocomotive == null || task.Engineer.IsTurnaroundActive) return false;
             if (!task.Engineer.ExecutePrecalculatedWorkerBypass()) return false;
             task.HasBroadcastBlockedAlert = false;
             string locoId = ModCompatManager.GetCarId(task.LeadLocomotive);
@@ -2209,7 +3157,7 @@ namespace AITraffic.Workers
 
         public bool BackupBlockedTaskToSiding(AtoBHaulTask task)
         {
-            if (task == null || task.Engineer == null || task.LeadLocomotive == null) return false;
+            if (task == null || task.Engineer == null || task.LeadLocomotive == null || task.Engineer.IsTurnaroundActive) return false;
             if (!task.Engineer.ExecuteWorkerTrailingSidingBackup()) return false;
             task.HasBroadcastBlockedAlert = false;
             string locoId = ModCompatManager.GetCarId(task.LeadLocomotive);
@@ -2239,8 +3187,8 @@ namespace AITraffic.Workers
 
                 if (task.Status == HaulTaskStatus.WaitingAtIntermediate)
                 {
-                    // [WRK-12]: an in-flight background search is polled every frame regardless of the (already expired) dwell timer.
-                    if (task.AdvancePathTask != null || Time.time >= task.IntermediateDwellExpireTime)
+                    // [WRK-12, WRK-13]: an in-flight background search (direct or turnaround) is polled every frame regardless of the dwell timer.
+                    if (task.AdvancePathTask != null || task.AdvanceTurnaroundTask != null || Time.time >= task.IntermediateDwellExpireTime)
                     {
                         // CRITICAL INVARIANT [WRK-11]: Transient leg-advance failure (blocked exit route / no free arrival track) never cancels the task
                         bool waypointAdvancePending;

@@ -218,6 +218,11 @@ namespace AITraffic.Navigation
         public bool? HasMilitaryLicenseSnapshot { get; set; }
 
         /// <summary>
+        /// Main-thread snapshot of tracks occupied by RequesterTrainset for [RGR-03] background-thread safety.
+        /// </summary>
+        public HashSet<RailTrack> RequesterTracksSnapshot { get; set; }
+
+        /// <summary>
         /// Total physical length of the consist in meters. Used to prune loops too short for the train to fit.
         /// </summary>
         public float ConsistLength { get; set; }
@@ -245,6 +250,7 @@ namespace AITraffic.Navigation
             SameDirectionMovingReservedTracksSnapshot = null;
             PlayerPosition = Vector3.zero;
             HasMilitaryLicenseSnapshot = null;
+            RequesterTracksSnapshot = null;
             TurnoutDivergingPenalty = 40f;
             CrossoverPenalty = 1500f;
             YardTrackPenaltyPerMeter = 1.5f;
@@ -277,6 +283,7 @@ namespace AITraffic.Navigation
                 SameDirectionMovingReservedTracksSnapshot = this.SameDirectionMovingReservedTracksSnapshot,
                 PlayerPosition = this.PlayerPosition,
                 HasMilitaryLicenseSnapshot = this.HasMilitaryLicenseSnapshot,
+                RequesterTracksSnapshot = this.RequesterTracksSnapshot,
                 TurnoutDivergingPenalty = this.TurnoutDivergingPenalty,
                 CrossoverPenalty = this.CrossoverPenalty,
                 YardTrackPenaltyPerMeter = this.YardTrackPenaltyPerMeter,
@@ -303,6 +310,71 @@ namespace AITraffic.Navigation
         public override string ToString()
         {
             return string.Format("{0} -> Branch {1}", Junction != null ? Junction.name : "null", Branch);
+        }
+    }
+
+    // CRITICAL INVARIANT [WRK-13]: Package 5 Turnaround & Reverse Shove topological plans (100% RailGraph-backed, thread-safe under [RGR-03])
+    public enum TurnaroundKind
+    {
+        None,
+        LightEngineFlip,
+        SpurEscape,
+        RunAround,
+        ReverseShoveSwitchback,
+        ReverseShoveToLoop
+    }
+
+    public class RunAroundPlan
+    {
+        public RailTrack ConsistFrontTrack;
+        public RailTrack ConsistRearTrack;
+        public HashSet<RailTrack> ConsistOccupiedTracks;
+        public Junction FrontJunction;
+        public RailPath AdvancePath;
+        public RailTrack FrontPocketTrack;
+        public byte FrontLoopBranch;
+        public RailPath LoopPath;
+        public Junction RearJunction;
+        public RailTrack RearPocketTrack;
+        public byte RearConsistBranch;
+        public RailPath SwitchBackPath;
+        public RailPath DeparturePath;
+        public float TotalManeuverDistance;
+    }
+
+    public class ReverseShovePlan
+    {
+        public bool EndsInRunAround;
+        public RailPath ShovePath;
+        public Junction TurnaroundSwitch;
+        public RailTrack TurnaroundStemTrack;
+        public byte ForwardBranch;
+        public RunAroundPlan PostShoveRunAround;
+        public RailPath ForwardDeparturePath;
+        public float ShoveDistance;
+    }
+
+    public class TurnaroundPlan
+    {
+        public TurnaroundKind Kind;
+        public RailTrack OriginTrack;
+        public bool PullingForwardOnOrigin;
+        public RailPath DirectPath;
+        public Junction SpurSwitch;
+        public RailTrack SpurStemTrack;
+        public byte SpurMainlineBranch;
+        public RunAroundPlan RunAround;
+        public ReverseShovePlan ReverseShove;
+
+        public RailPath EffectiveDeparturePath
+        {
+            get
+            {
+                if (Kind == TurnaroundKind.RunAround && RunAround != null) return RunAround.DeparturePath;
+                if ((Kind == TurnaroundKind.ReverseShoveSwitchback || Kind == TurnaroundKind.ReverseShoveToLoop) && ReverseShove != null)
+                    return ReverseShove.ForwardDeparturePath;
+                return DirectPath;
+            }
         }
     }
 
@@ -513,6 +585,44 @@ namespace AITraffic.Navigation
             {
                 options.HasMilitaryLicenseSnapshot = LicenseManager.IsLicenseAcquired(DV.UserLicenses.JobLicenses.Military1);
             }
+            // CRITICAL INVARIANT [RGR-03]: Snapshot RequesterTrainset tracks and consist length on the Main Thread
+            // so background A* searches never read live Trainset.cars or Transform-backed InterCouplerDistance.
+            if (options.RequesterTrainset != null && options.RequesterTrainset.cars != null)
+            {
+                if (options.RequesterTracksSnapshot == null)
+                {
+                    var reqSet = new HashSet<RailTrack>();
+                    var cars = options.RequesterTrainset.cars;
+                    for (int c = 0; c < cars.Count; c++)
+                    {
+                        var car = cars[c];
+                        if (car == null) continue;
+                        if (car.FrontBogie != null && car.FrontBogie.track != null) reqSet.Add(car.FrontBogie.track);
+                        if (car.RearBogie != null && car.RearBogie.track != null) reqSet.Add(car.RearBogie.track);
+                    }
+                    options.RequesterTracksSnapshot = reqSet;
+                }
+                if (options.ConsistLength <= 0f)
+                {
+                    var aiEng = options.Requester as AITraffic.Driver.AIEngineer;
+                    if (aiEng != null && aiEng.ConsistLengthMeters > 0f)
+                    {
+                        options.ConsistLength = aiEng.ConsistLengthMeters;
+                    }
+                    else
+                    {
+                        float totalLen = 0f;
+                        var cars = options.RequesterTrainset.cars;
+                        for (int c = 0; c < cars.Count; c++)
+                        {
+                            var car = cars[c];
+                            if (car == null) continue;
+                            totalLen += (car.InterCouplerDistance > 0f) ? car.InterCouplerDistance : 15.0f;
+                        }
+                        if (totalLen > 0f) options.ConsistLength = totalLen;
+                    }
+                }
+            }
         }
 
         // CRITICAL INVARIANT [RGR-09]: Scheduler-scoped negative-result cache. A start/destination pair whose async search returned
@@ -694,7 +804,10 @@ namespace AITraffic.Navigation
 
             if (startEdge == null || destEdge == null)
             {
-                LogWarning(string.Format("[Pathfinder] Could not resolve edges for tracks '{0}' -> '{1}'.", startTrack.name, destinationTrack.name));
+                if (!Main.IsBackgroundThread)
+                {
+                    LogWarning(string.Format("[Pathfinder] Could not resolve edges for tracks '{0}' -> '{1}'.", startTrack.name, destinationTrack.name));
+                }
                 return null;
             }
 
@@ -704,7 +817,10 @@ namespace AITraffic.Navigation
             }
 
             options = options ?? PathfinderOptions.Default;
-            EnsureOptionsSnapshots(options, _graph);
+            if (!Main.IsBackgroundThread)
+            {
+                EnsureOptionsSnapshots(options, _graph);
+            }
 
             RailNode startNode = startForward ? startEdge.ToNode : startEdge.FromNode;
             return RunAStar(startEdge, startNode, destEdge, options);
@@ -738,7 +854,10 @@ namespace AITraffic.Navigation
             }
 
             options = options ?? PathfinderOptions.Default;
-            EnsureOptionsSnapshots(options, _graph);
+            if (!Main.IsBackgroundThread)
+            {
+                EnsureOptionsSnapshots(options, _graph);
+            }
 
             // 1. Dead-end check: Buffer stops / dead ends cannot be exited
             bool toNodeDeadEnd = startEdge.ToNode != null && startEdge.ToNode.IsDeadEnd;
@@ -816,7 +935,10 @@ namespace AITraffic.Navigation
             }
 
             options = options ?? PathfinderOptions.Default;
-            EnsureOptionsSnapshots(options, _graph);
+            if (!Main.IsBackgroundThread)
+            {
+                EnsureOptionsSnapshots(options, _graph);
+            }
             return RunAStar(null, startNode, destinationNode, options);
         }
 
@@ -938,6 +1060,892 @@ namespace AITraffic.Navigation
             return FindPath(currentTrack, destinationTrack, forward, options);
         }
 
+        // CRITICAL INVARIANT [WRK-13]: Package 5 Bounded Reverse Shove limits & topological run-around discovery
+        public const float MaxReverseShoveMeters = 1200f;
+        public const int MaxReverseShoveTracks = 8;
+        private const int MaxPocketHops = 4;
+        private const float MaxPocketSearchMeters = 350f;
+        private const float MaxRunAroundLoopMeters = 2500f;
+        private const float RunAroundPocketSafetyMarginMeters = 24f;
+        private const int MaxPocketsPerSide = 3;
+        private const int MaxRunAroundLoopPairs = 4;
+
+        private struct PocketCandidate
+        {
+            public List<RailTrack> Tracks;
+            public RailEdge PocketEdge;
+            public RailNode ReversalNode;
+            public bool CrossedClearJunction;
+            public float CumulativeBeyondEarliestJunction;
+            public float TotalDistanceFromStart;
+            public bool ReverseForwardTowardJunction;
+        }
+
+        private static bool DoesJunctionConnectTracks(Junction j, RailTrack tA, RailTrack tB)
+        {
+            if (j == null || tA == null || tB == null) return false;
+            bool aIn = (j.inBranch != null && j.inBranch.track == tA);
+            bool bIn = (j.inBranch != null && j.inBranch.track == tB);
+            bool aOut = false;
+            bool bOut = false;
+            if (j.outBranches != null)
+            {
+                for (int i = 0; i < j.outBranches.Count; i++)
+                {
+                    var br = j.outBranches[i];
+                    if (br == null) continue;
+                    if (br.track == tA) aOut = true;
+                    if (br.track == tB) bOut = true;
+                }
+            }
+            return (aIn && bOut) || (bIn && aOut);
+        }
+
+        private static Junction FindConnectingJunction(RailNode sharedNode, RailEdge edgeA, RailEdge edgeB)
+        {
+            if (edgeA == null || edgeB == null || edgeA.Track == null || edgeB.Track == null) return null;
+            if (sharedNode != null && sharedNode.Junction != null && DoesJunctionConnectTracks(sharedNode.Junction, edgeA.Track, edgeB.Track))
+                return sharedNode.Junction;
+            if (edgeA.Track.inJunction != null && DoesJunctionConnectTracks(edgeA.Track.inJunction, edgeA.Track, edgeB.Track))
+                return edgeA.Track.inJunction;
+            if (edgeA.Track.outJunction != null && DoesJunctionConnectTracks(edgeA.Track.outJunction, edgeA.Track, edgeB.Track))
+                return edgeA.Track.outJunction;
+            if (edgeB.Track.inJunction != null && DoesJunctionConnectTracks(edgeB.Track.inJunction, edgeA.Track, edgeB.Track))
+                return edgeB.Track.inJunction;
+            if (edgeB.Track.outJunction != null && DoesJunctionConnectTracks(edgeB.Track.outJunction, edgeA.Track, edgeB.Track))
+                return edgeB.Track.outJunction;
+            return null;
+        }
+
+        private static bool TryGetRequiredBranchForJunction(Junction j, RailTrack trackA, RailTrack trackB, out byte branch)
+        {
+            branch = 0;
+            if (j == null || trackA == null || trackB == null || j.inBranch == null || j.outBranches == null) return false;
+            if (j.inBranch.track == trackA)
+            {
+                for (int i = 0; i < j.outBranches.Count; i++)
+                {
+                    if (j.outBranches[i] != null && j.outBranches[i].track == trackB)
+                    {
+                        branch = (byte)i;
+                        return true;
+                    }
+                }
+            }
+            else if (j.inBranch.track == trackB)
+            {
+                for (int i = 0; i < j.outBranches.Count; i++)
+                {
+                    if (j.outBranches[i] != null && j.outBranches[i].track == trackA)
+                    {
+                        branch = (byte)i;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool IsPathContiguous(RailPath path)
+        {
+            return path != null && path.IsValid && path.Tracks != null && path.Edges != null && path.Nodes != null
+                && path.Tracks.Count >= 2 && path.Edges.Count == path.Tracks.Count && path.Nodes.Count == path.Edges.Count + 1;
+        }
+
+        private bool IsTrackBlockedForTurnaround(RailEdge edge, PathfinderOptions opts, HashSet<RailTrack> extraExcluded)
+        {
+            if (edge == null || edge.Track == null) return true;
+            // CRITICAL INVARIANT [RGR-06]: Fail closed if occupancy snapshot is absent.
+            if (opts == null || opts.OccupiedTracksSnapshot == null) return true;
+            if (extraExcluded != null && extraExcluded.Contains(edge.Track)) return true;
+            if (opts.ExcludedTracks != null && opts.ExcludedTracks.Contains(edge.Track)) return true;
+            if (opts.OccupiedTracksSnapshot.Contains(edge.Track)) return true;
+            if (opts.PlayerOccupiedTracksSnapshot != null && opts.PlayerOccupiedTracksSnapshot.Contains(edge.Track)) return true;
+            bool hasMil = opts.HasMilitaryLicenseSnapshot.HasValue ? opts.HasMilitaryLicenseSnapshot.Value : false;
+            if (!hasMil && edge.IsGatedMilitaryTrack) return true;
+            if (_graph != null && _graph.IsTrackReservedByOther(edge.Track, opts.Requester)) return true;
+            return false;
+        }
+
+        private List<PocketCandidate> CollectClearReversalPockets(
+            RailEdge startEdge,
+            RailNode exitNode,
+            float requiredClearLength,
+            HashSet<RailTrack> consistOccupiedTracks,
+            HashSet<Junction> fouledJunctions,
+            PathfinderOptions opts)
+        {
+            var results = new List<PocketCandidate>();
+            if (startEdge == null || exitNode == null || exitNode.IsDeadEnd) return results;
+
+            var queue = new Queue<PocketCandidate>();
+            var visited = new HashSet<int>();
+            visited.Add(startEdge.Id);
+
+            var firstOutgoing = _graph.GetTraversableEdges(exitNode, startEdge);
+            if (firstOutgoing == null || firstOutgoing.Length == 0) return results;
+
+            for (int i = 0; i < firstOutgoing.Length; i++)
+            {
+                var nextEdge = firstOutgoing[i];
+                if (nextEdge == null || IsTrackBlockedForTurnaround(nextEdge, opts, consistOccupiedTracks)) continue;
+                var farNode = nextEdge.GetOtherNode(exitNode);
+                if (farNode == null) continue;
+
+                Junction throatJunc = FindConnectingJunction(exitNode, startEdge, nextEdge);
+                bool throatFouled = (throatJunc != null && fouledJunctions != null && fouledJunctions.Contains(throatJunc));
+                if (throatFouled) continue;
+
+                bool crossedClear = (throatJunc != null);
+                var cand = new PocketCandidate
+                {
+                    Tracks = new List<RailTrack> { startEdge.Track, nextEdge.Track },
+                    PocketEdge = nextEdge,
+                    ReversalNode = farNode,
+                    CrossedClearJunction = crossedClear,
+                    CumulativeBeyondEarliestJunction = crossedClear ? nextEdge.Length : 0f,
+                    TotalDistanceFromStart = nextEdge.Length,
+                    ReverseForwardTowardJunction = (exitNode == nextEdge.ToNode)
+                };
+                if (cand.CrossedClearJunction && cand.CumulativeBeyondEarliestJunction >= requiredClearLength)
+                {
+                    results.Add(cand);
+                }
+                if (cand.Tracks.Count - 1 < MaxPocketHops && cand.TotalDistanceFromStart < MaxPocketSearchMeters && visited.Add(nextEdge.Id))
+                {
+                    queue.Enqueue(cand);
+                }
+            }
+
+            while (queue.Count > 0 && results.Count < 8)
+            {
+                var cur = queue.Dequeue();
+                if (cur.ReversalNode == null || cur.ReversalNode.IsDeadEnd) continue;
+                if (cur.Tracks.Count - 1 >= MaxPocketHops || cur.TotalDistanceFromStart >= MaxPocketSearchMeters) continue;
+
+                var outgoing = _graph.GetTraversableEdges(cur.ReversalNode, cur.PocketEdge);
+                if (outgoing == null) continue;
+
+                for (int i = 0; i < outgoing.Length; i++)
+                {
+                    var nextEdge = outgoing[i];
+                    if (nextEdge == null || IsTrackBlockedForTurnaround(nextEdge, opts, consistOccupiedTracks)) continue;
+                    if (cur.Tracks.Contains(nextEdge.Track)) continue;
+                    var farNode = nextEdge.GetOtherNode(cur.ReversalNode);
+                    if (farNode == null) continue;
+
+                    Junction stepJunc = FindConnectingJunction(cur.ReversalNode, cur.PocketEdge, nextEdge);
+                    bool stepFouled = (stepJunc != null && fouledJunctions != null && fouledJunctions.Contains(stepJunc));
+                    if (stepFouled) continue;
+
+                    var nextTracks = new List<RailTrack>(cur.Tracks.Count + 1);
+                    nextTracks.AddRange(cur.Tracks);
+                    nextTracks.Add(nextEdge.Track);
+
+                    bool revFwd = (cur.ReversalNode == nextEdge.ToNode);
+                    bool crossedClear = cur.CrossedClearJunction || (stepJunc != null);
+                    float beyondDist = cur.CrossedClearJunction
+                        ? (cur.CumulativeBeyondEarliestJunction + nextEdge.Length)
+                        : ((stepJunc != null) ? nextEdge.Length : 0f);
+                    float totalDist = cur.TotalDistanceFromStart + nextEdge.Length;
+
+                    var nextCand = new PocketCandidate
+                    {
+                        Tracks = nextTracks,
+                        PocketEdge = nextEdge,
+                        ReversalNode = farNode,
+                        CrossedClearJunction = crossedClear,
+                        CumulativeBeyondEarliestJunction = beyondDist,
+                        TotalDistanceFromStart = totalDist,
+                        ReverseForwardTowardJunction = revFwd
+                    };
+
+                    if (nextCand.CrossedClearJunction && nextCand.CumulativeBeyondEarliestJunction >= requiredClearLength)
+                    {
+                        results.Add(nextCand);
+                    }
+                    if (visited.Add(nextEdge.Id))
+                    {
+                        queue.Enqueue(nextCand);
+                    }
+                }
+            }
+
+            // Always sort shortest-first so the tightest pocket is evaluated before deeper ladder pockets
+            results.Sort((a, b) => a.TotalDistanceFromStart.CompareTo(b.TotalDistanceFromStart));
+            if (results.Count > MaxPocketsPerSide)
+            {
+                results.RemoveRange(MaxPocketsPerSide, results.Count - MaxPocketsPerSide);
+            }
+            return results;
+        }
+
+        /// <summary>
+        /// Package 5 Primary Turnaround: Topologically discovers a 100% unoccupied run-around loop
+        /// around the parked consist (never relying on RailEdge.ParallelEdge, which is null on yard sidings).
+        /// Derives exact FrontJunction / RearJunction directly from the divergence/merge between AdvancePath,
+        /// LoopPath, and SwitchBackPath (supporting multi-switch yard ladders and 24m switch splines).
+        /// Preserves [RGR-09] (never clamps MaxSearchDistance) and [RGR-06] (StrictlyAvoidOccupied = true).
+        /// Thread-safe under [RGR-03] when options snapshots and fouledJunctions are pre-populated on the Main Thread.
+        /// </summary>
+        public bool TryFindRunAroundPlan(
+            RailTrack consistFrontTrack,
+            RailTrack consistRearTrack,
+            bool pullingForwardOnFrontTrack,
+            HashSet<RailTrack> consistOccupiedTracks,
+            float locoSetLength,
+            RailTrack destTrack,
+            PathfinderOptions baseOptions,
+            out RunAroundPlan plan,
+            HashSet<Junction> fouledJunctions = null,
+            int maxLoopPairs = MaxRunAroundLoopPairs)
+        {
+            plan = null;
+            if (_graph == null || !_graph.IsInitialized || consistFrontTrack == null || destTrack == null)
+                return false;
+
+            if (consistRearTrack == null) consistRearTrack = consistFrontTrack;
+
+            var frontEdge = _graph.GetEdge(consistFrontTrack);
+            var rearEdge = _graph.GetEdge(consistRearTrack);
+            var destEdge = _graph.GetEdge(destTrack);
+            if (frontEdge == null || rearEdge == null || destEdge == null) return false;
+
+            RailNode frontExitNode = pullingForwardOnFrontTrack ? frontEdge.ToNode : frontEdge.FromNode;
+            if (frontExitNode == null || frontExitNode.IsDeadEnd) return false;
+
+            // Determine rear exit node topologically by tracing consist-occupied chain away from frontExitNode
+            RailNode rearExitNode;
+            if (consistFrontTrack == consistRearTrack)
+            {
+                rearExitNode = pullingForwardOnFrontTrack ? frontEdge.FromNode : frontEdge.ToNode;
+            }
+            else
+            {
+                RailEdge tracedRearEdge;
+                RailNode tracedRearExit;
+                BuildInitialConsistShovePrefix(consistFrontTrack, pullingForwardOnFrontTrack, consistOccupiedTracks, out tracedRearEdge, out tracedRearExit);
+                if (tracedRearEdge == rearEdge && tracedRearExit != null)
+                {
+                    rearExitNode = tracedRearExit;
+                }
+                else
+                {
+                    bool fromTouchesConsist = false;
+                    bool toTouchesConsist = false;
+                    if (consistOccupiedTracks != null)
+                    {
+                        if (rearEdge.FromNode != null && rearEdge.FromNode.IncidentEdges != null)
+                        {
+                            for (int i = 0; i < rearEdge.FromNode.IncidentEdges.Count; i++)
+                            {
+                                var ie = rearEdge.FromNode.IncidentEdges[i];
+                                if (ie != null && ie != rearEdge && consistOccupiedTracks.Contains(ie.Track))
+                                {
+                                    fromTouchesConsist = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (rearEdge.ToNode != null && rearEdge.ToNode.IncidentEdges != null)
+                        {
+                            for (int i = 0; i < rearEdge.ToNode.IncidentEdges.Count; i++)
+                            {
+                                var ie = rearEdge.ToNode.IncidentEdges[i];
+                                if (ie != null && ie != rearEdge && consistOccupiedTracks.Contains(ie.Track))
+                                {
+                                    toTouchesConsist = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (fromTouchesConsist && !toTouchesConsist) rearExitNode = rearEdge.ToNode;
+                    else if (toTouchesConsist && !fromTouchesConsist) rearExitNode = rearEdge.FromNode;
+                    else return false; // Ambiguous non-contiguous rear track topology
+                }
+            }
+
+            if (rearExitNode == null || rearExitNode.IsDeadEnd) return false;
+
+            var opts = (baseOptions != null) ? baseOptions.Clone() : new PathfinderOptions();
+            opts.StrictlyAvoidOccupied = true; // [RGR-06]
+            opts.AvoidOccupiedTracks = true;
+            if (!Main.IsBackgroundThread)
+            {
+                EnsureOptionsSnapshots(opts, _graph);
+            }
+
+            // 1. Verify that after coupling to the rear end of the consist, pulling forward out of rearExitNode reaches destTrack
+            bool departForwardFromRear = (rearExitNode == rearEdge.ToNode);
+            var departOpts = opts.Clone();
+            departOpts.StrictlyAvoidOccupied = true;
+            var departurePath = FindPath(consistRearTrack, destTrack, departForwardFromRear, departOpts);
+            if (!IsPathContiguous(departurePath))
+            {
+                return false;
+            }
+
+            var occupiedSet = consistOccupiedTracks != null
+                ? new HashSet<RailTrack>(consistOccupiedTracks)
+                : new HashSet<RailTrack> { consistFrontTrack, consistRearTrack };
+
+            float requiredPocketLen = Mathf.Max(16f, locoSetLength) + RunAroundPocketSafetyMarginMeters;
+
+            // 2. Collect clear forward headshunt pockets and rear tailshunt pockets (deduplicated by PocketEdge, sorted shortest-first)
+            var frontPockets = CollectClearReversalPockets(frontEdge, frontExitNode, requiredPocketLen, occupiedSet, fouledJunctions, opts);
+            if (frontPockets.Count == 0) return false;
+
+            var rearPockets = CollectClearReversalPockets(rearEdge, rearExitNode, requiredPocketLen, occupiedSet, fouledJunctions, opts);
+            if (rearPockets.Count == 0) return false;
+
+            // 3. Search for a 100% unoccupied local run-around loop connecting a front pocket to a rear pocket
+            // CRITICAL INVARIANT [RGR-09]: NEVER clamp MaxSearchDistance (it compares against penalty-inflated A* cost);
+            // bound local loops strictly by physical distance (MaxRunAroundLoopMeters).
+            int pairsTested = 0;
+            for (int f = 0; f < frontPockets.Count && pairsTested < maxLoopPairs; f++)
+            {
+                var fp = frontPockets[f];
+                for (int r = 0; r < rearPockets.Count && pairsTested < maxLoopPairs; r++)
+                {
+                    var rp = rearPockets[r];
+                    if (fp.PocketEdge == null || rp.PocketEdge == null || fp.PocketEdge.Track == rp.PocketEdge.Track)
+                        continue;
+
+                    pairsTested++;
+                    var loopOpts = opts.Clone();
+                    loopOpts.StrictlyAvoidOccupied = true; // [RGR-06]
+                    loopOpts.AllowShuntingDetour = true;
+                    loopOpts.AllowWrongDirection = true;
+                    loopOpts.PreferSpeedOverDistance = false;
+                    loopOpts.PreventPlayerOvertake = false;
+                    loopOpts.ConsistLength = Mathf.Max(12f, locoSetLength);
+                    // Preserve full opts.MaxSearchDistance per [RGR-09]
+                    if (loopOpts.ExcludedTracks == null) loopOpts.ExcludedTracks = new HashSet<RailTrack>();
+                    foreach (var ct in occupiedSet)
+                    {
+                        if (ct != null) loopOpts.ExcludedTracks.Add(ct);
+                    }
+
+                    var loopPath = FindPath(fp.PocketEdge.Track, rp.PocketEdge.Track, fp.ReverseForwardTowardJunction, loopOpts);
+                    if (!IsPathContiguous(loopPath) || loopPath.Tracks.Count < 3)
+                        continue;
+                    if (loopPath.TotalDistance > MaxRunAroundLoopMeters)
+                        continue;
+
+                    // Verify loop enters rp.PocketEdge heading AWAY from consistRearTrack (into the rear pocket)
+                    if (loopPath.Nodes[loopPath.Nodes.Count - 1] != rp.ReversalNode)
+                        continue;
+
+                    var advancePath = BuildPathFromTracks(fp.Tracks);
+                    var switchBackTracks = new List<RailTrack>(rp.Tracks.Count);
+                    for (int k = rp.Tracks.Count - 1; k >= 0; k--)
+                    {
+                        switchBackTracks.Add(rp.Tracks[k]);
+                    }
+                    var switchBackPath = BuildPathFromTracks(switchBackTracks);
+                    if (!IsPathContiguous(advancePath) || !IsPathContiguous(switchBackPath))
+                        continue;
+
+                    // CRITICAL INVARIANT [WRK-13]: Derive the exact front divergence junction and rear merge junction
+                    // from the actual overlap of AdvancePath / LoopPath / SwitchBackPath so multi-switch yard ladders
+                    // and 24m switch splines never misalign FrontJunction/RearJunction or fall back to branch 0.
+                    int fShared = 0;
+                    int maxFShared = Mathf.Min(fp.Tracks.Count - 1, loopPath.Tracks.Count - 1);
+                    while (fShared + 1 < maxFShared && fp.Tracks[fp.Tracks.Count - 1 - (fShared + 1)] == loopPath.Tracks[fShared + 1])
+                    {
+                        fShared++;
+                    }
+                    int fpDivIdx = fp.Tracks.Count - 1 - fShared;
+                    if (fpDivIdx <= 0 || fShared + 1 >= loopPath.Tracks.Count)
+                        continue;
+
+                    Junction frontJunc = FindConnectingJunction(loopPath.Nodes[fShared + 1], loopPath.Edges[fShared], loopPath.Edges[fShared + 1]);
+                    if (frontJunc == null || (fouledJunctions != null && fouledJunctions.Contains(frontJunc)))
+                        continue;
+                    if (!DoesJunctionConnectTracks(frontJunc, fp.Tracks[fpDivIdx - 1], fp.Tracks[fpDivIdx]))
+                        continue;
+
+                    float frontPocketBeyondLen = 0f;
+                    for (int p = fpDivIdx; p < advancePath.Edges.Count; p++)
+                    {
+                        if (advancePath.Edges[p] != null) frontPocketBeyondLen += advancePath.Edges[p].Length;
+                    }
+                    if (frontPocketBeyondLen < requiredPocketLen)
+                        continue;
+
+                    byte frontLoopBr;
+                    if (!TryGetRequiredBranchForJunction(frontJunc, loopPath.Tracks[fShared], loopPath.Tracks[fShared + 1], out frontLoopBr))
+                        continue;
+
+                    int rShared = 0;
+                    int maxRShared = Mathf.Min(switchBackPath.Tracks.Count - 1, loopPath.Tracks.Count - 1);
+                    while (rShared + 1 < maxRShared && switchBackPath.Tracks[rShared + 1] == loopPath.Tracks[loopPath.Tracks.Count - 1 - (rShared + 1)])
+                    {
+                        rShared++;
+                    }
+                    int loopMergeIdx = loopPath.Tracks.Count - 1 - rShared;
+                    if (loopMergeIdx <= 0 || rShared + 1 >= switchBackPath.Tracks.Count)
+                        continue;
+
+                    Junction rearJunc = FindConnectingJunction(switchBackPath.Nodes[rShared + 1], switchBackPath.Edges[rShared], switchBackPath.Edges[rShared + 1]);
+                    if (rearJunc == null || (fouledJunctions != null && fouledJunctions.Contains(rearJunc)))
+                        continue;
+                    if (!DoesJunctionConnectTracks(rearJunc, loopPath.Tracks[loopMergeIdx - 1], loopPath.Tracks[loopMergeIdx]))
+                        continue;
+
+                    float rearPocketBeyondLen = 0f;
+                    for (int p = 0; p <= rShared; p++)
+                    {
+                        if (switchBackPath.Edges[p] != null) rearPocketBeyondLen += switchBackPath.Edges[p].Length;
+                    }
+                    if (rearPocketBeyondLen < requiredPocketLen)
+                        continue;
+
+                    byte rearConsistBr;
+                    if (!TryGetRequiredBranchForJunction(rearJunc, switchBackPath.Tracks[rShared], switchBackPath.Tracks[rShared + 1], out rearConsistBr))
+                        continue;
+
+                    plan = new RunAroundPlan
+                    {
+                        ConsistFrontTrack = consistFrontTrack,
+                        ConsistRearTrack = consistRearTrack,
+                        ConsistOccupiedTracks = new HashSet<RailTrack>(occupiedSet),
+                        FrontJunction = frontJunc,
+                        AdvancePath = advancePath,
+                        FrontPocketTrack = fp.PocketEdge.Track,
+                        FrontLoopBranch = frontLoopBr,
+                        LoopPath = loopPath,
+                        RearJunction = rearJunc,
+                        RearPocketTrack = rp.PocketEdge.Track,
+                        RearConsistBranch = rearConsistBr,
+                        SwitchBackPath = switchBackPath,
+                        DeparturePath = departurePath,
+                        TotalManeuverDistance = advancePath.TotalDistance + loopPath.TotalDistance + switchBackPath.TotalDistance
+                    };
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private struct ShoveSearchNode
+        {
+            public List<RailTrack> Tracks;
+            public RailEdge CurrentEdge;
+            public RailNode LeadingNode;
+            public RailNode EntryNode;
+            public float PriorDistance;
+        }
+
+        /// <summary>
+        /// Traces the ordered consist-occupied track chain from originTrack toward the rear-most occupied track
+        /// so reverse-shove BFS starts behind any switches already straddled by the consist's own wagons.
+        /// </summary>
+        private List<RailTrack> BuildInitialConsistShovePrefix(RailTrack originTrack, bool pullingForward, HashSet<RailTrack> consistOccupiedTracks, out RailEdge rearMostEdge, out RailNode rearExitNode)
+        {
+            var prefix = new List<RailTrack> { originTrack };
+            rearMostEdge = _graph.GetEdge(originTrack);
+            rearExitNode = (rearMostEdge != null) ? (pullingForward ? rearMostEdge.FromNode : rearMostEdge.ToNode) : null;
+            if (rearMostEdge == null || rearExitNode == null || consistOccupiedTracks == null || consistOccupiedTracks.Count <= 1)
+                return prefix;
+
+            int maxSteps = Mathf.Clamp(consistOccupiedTracks.Count + 2, 6, 20);
+            for (int step = 0; step < maxSteps && rearExitNode != null && !rearExitNode.IsDeadEnd; step++)
+            {
+                var nextEdges = _graph.GetTraversableEdges(rearExitNode, rearMostEdge);
+                RailEdge occupiedContinuation = null;
+                if (nextEdges != null)
+                {
+                    for (int i = 0; i < nextEdges.Length; i++)
+                    {
+                        var ne = nextEdges[i];
+                        if (ne != null && ne.Track != null && consistOccupiedTracks.Contains(ne.Track) && !prefix.Contains(ne.Track))
+                        {
+                            occupiedContinuation = ne;
+                            break;
+                        }
+                    }
+                }
+                if (occupiedContinuation == null) break;
+                prefix.Add(occupiedContinuation.Track);
+                rearExitNode = occupiedContinuation.GetOtherNode(rearExitNode);
+                rearMostEdge = occupiedContinuation;
+            }
+            return prefix;
+        }
+
+        /// <summary>
+        /// Package 5 Fallback Turnaround: Bounded Slow Shunting Reverse Shove (<= 1,200m / <= 8 tracks)
+        /// along 100% unoccupied tracks until either (a) a switchback turnout opens a forward pulling route to destTrack,
+        /// or (b) a clear double-ended track is reached where a Run-Around loop is available.
+        /// Thread-safe under [RGR-03] when options snapshots are pre-populated on the Main Thread.
+        /// </summary>
+        public bool TryFindReverseShovePlan(
+            RailTrack originTrack,
+            bool pullingForwardOnOrigin,
+            HashSet<RailTrack> consistOccupiedTracks,
+            float consistLength,
+            float locoSetLength,
+            bool canRunAround,
+            RailTrack destTrack,
+            PathfinderOptions baseOptions,
+            out ReverseShovePlan plan,
+            int maxCandidateEvaluations = 6,
+            int maxShoveToLoopEvaluations = 2,
+            int maxLoopPairsForOptionB = 2)
+        {
+            plan = null;
+            if (_graph == null || !_graph.IsInitialized || originTrack == null || destTrack == null)
+                return false;
+
+            if (_graph.GetEdge(destTrack) == null) return false;
+
+            RailEdge startRearEdge;
+            RailNode rearExitNode;
+            var initialPrefix = BuildInitialConsistShovePrefix(originTrack, pullingForwardOnOrigin, consistOccupiedTracks, out startRearEdge, out rearExitNode);
+            if (startRearEdge == null || rearExitNode == null || rearExitNode.IsDeadEnd)
+                return false;
+
+            var opts = (baseOptions != null) ? baseOptions.Clone() : new PathfinderOptions();
+            opts.StrictlyAvoidOccupied = true; // [RGR-06]
+            opts.AvoidOccupiedTracks = true;
+            opts.ConsistLength = Mathf.Max(12f, consistLength);
+            if (!Main.IsBackgroundThread)
+            {
+                EnsureOptionsSnapshots(opts, _graph);
+            }
+
+            var consistSelfSet = (consistOccupiedTracks != null)
+                ? new HashSet<RailTrack>(consistOccupiedTracks)
+                : new HashSet<RailTrack>(initialPrefix);
+
+            var queue = new Queue<ShoveSearchNode>();
+            var visitedEdges = new HashSet<int>();
+            for (int p = 0; p < initialPrefix.Count; p++)
+            {
+                var pe = _graph.GetEdge(initialPrefix[p]);
+                if (pe != null) visitedEdges.Add(pe.Id);
+            }
+
+            float requiredTailClearance = Mathf.Max(26f, consistLength + 24f);
+            float requiredOptionBTrackLen = Mathf.Max(55f, consistLength + 50f);
+
+            var firstOut = _graph.GetTraversableEdges(rearExitNode, startRearEdge);
+            if (firstOut == null || firstOut.Length == 0) return false;
+
+            for (int i = 0; i < firstOut.Length; i++)
+            {
+                var nextEdge = firstOut[i];
+                if (nextEdge == null || IsTrackBlockedForTurnaround(nextEdge, opts, consistSelfSet)) continue;
+                if (requiredTailClearance > MaxReverseShoveMeters) continue;
+                var farNode = nextEdge.GetOtherNode(rearExitNode);
+                if (farNode == null) continue;
+
+                var trks = new List<RailTrack>(initialPrefix.Count + 1);
+                trks.AddRange(initialPrefix);
+                trks.Add(nextEdge.Track);
+
+                if (visitedEdges.Add(nextEdge.Id))
+                {
+                    queue.Enqueue(new ShoveSearchNode
+                    {
+                        Tracks = trks,
+                        CurrentEdge = nextEdge,
+                        EntryNode = rearExitNode,
+                        LeadingNode = farNode,
+                        PriorDistance = 0f
+                    });
+                }
+            }
+
+            int evaluations = 0;
+            int shoveToLoopEvaluations = 0;
+            int prefixLen = initialPrefix.Count;
+
+            while (queue.Count > 0 && evaluations < maxCandidateEvaluations)
+            {
+                var cur = queue.Dequeue();
+                int shoveHops = cur.Tracks.Count - prefixLen;
+                if (shoveHops > MaxReverseShoveTracks) continue;
+
+                RailTrack prevTrack = cur.Tracks[cur.Tracks.Count - 2];
+                RailEdge prevEdge = _graph.GetEdge(prevTrack);
+
+                // Option A: Check if pulling forward back across cur.EntryNode opens a valid forward pulling route to destTrack
+                if (cur.EntryNode != null && cur.PriorDistance + requiredTailClearance <= MaxReverseShoveMeters)
+                {
+                    Junction turnJunc = FindConnectingJunction(cur.EntryNode, prevEdge, cur.CurrentEdge);
+                    if (turnJunc != null)
+                    {
+                        // Pre-check that pulling forward from cur.CurrentEdge across cur.EntryNode has at least one clear branch != prevTrack
+                        bool hasAlternateForwardBranch = false;
+                        var fwdCandidates = _graph.GetTraversableEdges(cur.EntryNode, cur.CurrentEdge);
+                        if (fwdCandidates != null)
+                        {
+                            for (int fc = 0; fc < fwdCandidates.Length; fc++)
+                            {
+                                var fce = fwdCandidates[fc];
+                                if (fce != null && fce.Track != prevTrack && !IsTrackBlockedForTurnaround(fce, opts, null))
+                                {
+                                    hasAlternateForwardBranch = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (hasAlternateForwardBranch)
+                        {
+                            float availRoom = cur.CurrentEdge.Length;
+                            RailTrack requiredTailExt = null;
+                            if (availRoom < requiredTailClearance && cur.LeadingNode != null && !cur.LeadingNode.IsDeadEnd)
+                            {
+                                var tailCont = _graph.GetTraversableEdges(cur.LeadingNode, cur.CurrentEdge);
+                                if (tailCont != null)
+                                {
+                                    for (int t = 0; t < tailCont.Length; t++)
+                                    {
+                                        if (tailCont[t] != null && !IsTrackBlockedForTurnaround(tailCont[t], opts, consistSelfSet) && !cur.Tracks.Contains(tailCont[t].Track))
+                                        {
+                                            availRoom += tailCont[t].Length;
+                                            requiredTailExt = tailCont[t].Track;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (availRoom >= requiredTailClearance)
+                            {
+                                evaluations++;
+                                bool forwardTowardEntry = (cur.EntryNode == cur.CurrentEdge.ToNode);
+                                var sbOpts = opts.Clone();
+                                sbOpts.StrictlyAvoidOccupied = true; // [RGR-06]
+                                sbOpts.ConsistLength = Mathf.Max(12f, consistLength);
+                                if (sbOpts.ExcludedTracks == null) sbOpts.ExcludedTracks = new HashSet<RailTrack>();
+                                sbOpts.ExcludedTracks.Add(prevTrack);
+
+                                var fwdPath = FindPath(cur.CurrentEdge.Track, destTrack, forwardTowardEntry, sbOpts);
+                                if (IsPathContiguous(fwdPath))
+                                {
+                                    byte fwdBr;
+                                    if (TryGetRequiredBranchForJunction(turnJunc, cur.CurrentEdge.Track, fwdPath.Tracks[1], out fwdBr))
+                                    {
+                                        var shoveTracks = new List<RailTrack>(cur.Tracks);
+                                        if (requiredTailExt != null && !shoveTracks.Contains(requiredTailExt))
+                                        {
+                                            shoveTracks.Add(requiredTailExt);
+                                        }
+                                        var shovePath = BuildPathFromTracks(shoveTracks);
+                                        if (IsPathContiguous(shovePath))
+                                        {
+                                            plan = new ReverseShovePlan
+                                            {
+                                                EndsInRunAround = false,
+                                                ShovePath = shovePath,
+                                                TurnaroundSwitch = turnJunc,
+                                                TurnaroundStemTrack = cur.CurrentEdge.Track,
+                                                ForwardBranch = fwdBr,
+                                                PostShoveRunAround = null,
+                                                ForwardDeparturePath = fwdPath,
+                                                ShoveDistance = cur.PriorDistance + requiredTailClearance
+                                            };
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Option B: Check if cur.CurrentEdge is a clear double-ended track long enough to hold the consist with braking margin
+                // and perform a Run-Around loop
+                if (canRunAround
+                    && shoveToLoopEvaluations < maxShoveToLoopEvaluations
+                    && cur.PriorDistance + consistLength + 25f <= MaxReverseShoveMeters
+                    && cur.CurrentEdge.Length >= requiredOptionBTrackLen
+                    && cur.EntryNode != null && !cur.EntryNode.IsDeadEnd
+                    && cur.LeadingNode != null && !cur.LeadingNode.IsDeadEnd)
+                {
+                    evaluations++;
+                    shoveToLoopEvaluations++;
+                    bool pullingFwdAfterShove = (cur.EntryNode == cur.CurrentEdge.ToNode);
+                    var postConsistSet = new HashSet<RailTrack> { cur.CurrentEdge.Track };
+                    RunAroundPlan postRunAround;
+                    if (TryFindRunAroundPlan(
+                        cur.CurrentEdge.Track,
+                        cur.CurrentEdge.Track,
+                        pullingFwdAfterShove,
+                        postConsistSet,
+                        locoSetLength,
+                        destTrack,
+                        opts,
+                        out postRunAround,
+                        null,
+                        maxLoopPairsForOptionB)
+                        && postRunAround != null && postRunAround.FrontJunction != null && postRunAround.RearJunction != null)
+                    {
+                        var shovePath = BuildPathFromTracks(cur.Tracks);
+                        Junction entryJunc = FindConnectingJunction(cur.EntryNode, prevEdge, cur.CurrentEdge) ?? postRunAround.FrontJunction;
+                        if (IsPathContiguous(shovePath) && entryJunc != null)
+                        {
+                            plan = new ReverseShovePlan
+                            {
+                                EndsInRunAround = true,
+                                ShovePath = shovePath,
+                                TurnaroundSwitch = entryJunc,
+                                TurnaroundStemTrack = cur.CurrentEdge.Track,
+                                ForwardBranch = 0,
+                                PostShoveRunAround = postRunAround,
+                                ForwardDeparturePath = postRunAround.DeparturePath,
+                                ShoveDistance = cur.PriorDistance + consistLength + 25f
+                            };
+                            return true;
+                        }
+                    }
+                }
+
+                // Expand BFS further along unoccupied tracks (strictly bounded by MaxReverseShoveTracks & MaxReverseShoveMeters)
+                float nextPriorDist = cur.PriorDistance + cur.CurrentEdge.Length;
+                if (shoveHops >= MaxReverseShoveTracks || nextPriorDist >= MaxReverseShoveMeters || cur.LeadingNode == null || cur.LeadingNode.IsDeadEnd)
+                    continue;
+
+                var outgoing = _graph.GetTraversableEdges(cur.LeadingNode, cur.CurrentEdge);
+                if (outgoing == null) continue;
+
+                for (int i = 0; i < outgoing.Length; i++)
+                {
+                    var nextEdge = outgoing[i];
+                    if (nextEdge == null || IsTrackBlockedForTurnaround(nextEdge, opts, consistSelfSet)) continue;
+                    if (cur.Tracks.Contains(nextEdge.Track)) continue;
+                    if (nextPriorDist + requiredTailClearance > MaxReverseShoveMeters) continue;
+
+                    var farNode = nextEdge.GetOtherNode(cur.LeadingNode);
+                    if (farNode == null) continue;
+
+                    if (visitedEdges.Add(nextEdge.Id))
+                    {
+                        var nextTracks = new List<RailTrack>(cur.Tracks.Count + 1);
+                        nextTracks.AddRange(cur.Tracks);
+                        nextTracks.Add(nextEdge.Track);
+                        queue.Enqueue(new ShoveSearchNode
+                        {
+                            Tracks = nextTracks,
+                            CurrentEdge = nextEdge,
+                            EntryNode = cur.LeadingNode,
+                            LeadingNode = farNode,
+                            PriorDistance = nextPriorDist
+                        });
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Background-thread-safe async planner for worker turnarounds (Run-Around primary, Bounded Reverse Shove fallback).
+        /// Snapshots all Unity/RailGraph state on the Main Thread before dispatching Task.Run per [RGR-03].
+        /// </summary>
+        public static Task<TurnaroundPlan> FindWorkerTurnaroundAsync(
+            RailTrack consistFrontTrack,
+            RailTrack consistRearTrack,
+            bool pullingForwardOnFrontTrack,
+            HashSet<RailTrack> consistOccupiedTracks,
+            float consistLength,
+            float locoSetLength,
+            bool hasAnyWagon,
+            bool canRunAround,
+            RailTrack destTrack,
+            PathfinderOptions baseOptions,
+            HashSet<Junction> fouledJunctions = null,
+            bool allowOriginRunAround = true)
+        {
+            var graph = RailGraph.Instance;
+            if (graph == null || consistFrontTrack == null || destTrack == null)
+                return Task.FromResult<TurnaroundPlan>(null);
+            if (!graph.IsInitialized) graph.Initialize();
+
+            // [RGR-03]: Validate edges on Main Thread so background FindPath never accesses UnityEngine.Object.name
+            if (graph.GetEdge(consistFrontTrack) == null || graph.GetEdge(destTrack) == null)
+                return Task.FromResult<TurnaroundPlan>(null);
+
+            var opts = (baseOptions != null) ? baseOptions.Clone() : new PathfinderOptions();
+            opts.StrictlyAvoidOccupied = true; // [RGR-06]
+            opts.AvoidOccupiedTracks = true;   // [RGR-03]: populate same-direction snapshots on Main Thread
+            opts.ConsistLength = Mathf.Max(12f, consistLength);
+            EnsureOptionsSnapshots(opts, graph);
+
+            var consistTracksCopy = (consistOccupiedTracks != null)
+                ? new HashSet<RailTrack>(consistOccupiedTracks)
+                : new HashSet<RailTrack> { consistFrontTrack };
+            var fouledCopy = (fouledJunctions != null && fouledJunctions.Count > 0)
+                ? new HashSet<Junction>(fouledJunctions)
+                : null;
+
+            return Task.Run(() =>
+            {
+                try
+                {
+                    var pf = new Pathfinder(graph);
+
+                    // 1. Light-engine / MU-only consist: flip direction directly without uncoupling
+                    if (!hasAnyWagon)
+                    {
+                        var flipPath = pf.FindPath(consistFrontTrack, destTrack, !pullingForwardOnFrontTrack, opts);
+                        if (IsPathContiguous(flipPath))
+                        {
+                            return new TurnaroundPlan
+                            {
+                                Kind = TurnaroundKind.LightEngineFlip,
+                                OriginTrack = consistFrontTrack,
+                                PullingForwardOnOrigin = pullingForwardOnFrontTrack,
+                                DirectPath = flipPath
+                            };
+                        }
+                        return null;
+                    }
+
+                    // 2. Primary Choice: Locomotive Run-Around via Clear Parallel Loop
+                    if (canRunAround && allowOriginRunAround)
+                    {
+                        RunAroundPlan raPlan;
+                        if (pf.TryFindRunAroundPlan(consistFrontTrack, consistRearTrack, pullingForwardOnFrontTrack, consistTracksCopy, locoSetLength, destTrack, opts, out raPlan, fouledCopy))
+                        {
+                            return new TurnaroundPlan
+                            {
+                                Kind = TurnaroundKind.RunAround,
+                                OriginTrack = consistFrontTrack,
+                                PullingForwardOnOrigin = pullingForwardOnFrontTrack,
+                                RunAround = raPlan
+                            };
+                        }
+                    }
+
+                    // 3. Fallback Choice: Bounded Slow Shunting Reverse Shove (Option A Switchback or Option B Shove-to-Loop)
+                    ReverseShovePlan rsPlan;
+                    if (pf.TryFindReverseShovePlan(consistFrontTrack, pullingForwardOnFrontTrack, consistTracksCopy, consistLength, locoSetLength, canRunAround, destTrack, opts, out rsPlan))
+                    {
+                        return new TurnaroundPlan
+                        {
+                            Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
+                            OriginTrack = consistFrontTrack,
+                            PullingForwardOnOrigin = pullingForwardOnFrontTrack,
+                            ReverseShove = rsPlan
+                        };
+                    }
+
+                    return null;
+                }
+                catch
+                {
+                    return null;
+                }
+            });
+        }
+
         private RailPath CreateSingleTrackPath(RailEdge edge)
         {
             var tracks = new List<RailTrack> { edge.Track };
@@ -997,8 +2005,9 @@ namespace AITraffic.Navigation
 #endif
 
             // Pre-index requester's own cars into a HashSet<RailTrack> for O(1) checks during A*
-            HashSet<RailTrack> requesterTracks = null;
-            if (options.RequesterTrainset != null && options.RequesterTrainset.cars != null)
+            // CRITICAL INVARIANT [RGR-03]: Prefer Main-Thread RequesterTracksSnapshot on background threads.
+            HashSet<RailTrack> requesterTracks = options.RequesterTracksSnapshot;
+            if (requesterTracks == null && !Main.IsBackgroundThread && options.RequesterTrainset != null && options.RequesterTrainset.cars != null)
             {
                 _requesterTracks.Clear();
                 requesterTracks = _requesterTracks;
@@ -1011,7 +2020,7 @@ namespace AITraffic.Navigation
                 }
             }
 
-            // Auto-detect consist length if not explicitly specified
+            // Auto-detect consist length if not explicitly specified (Main Thread only for Transform-backed InterCouplerDistance per [RGR-03])
             float effectiveConsistLength = options.ConsistLength;
             if (effectiveConsistLength <= 0f)
             {
@@ -1020,7 +2029,7 @@ namespace AITraffic.Navigation
                 {
                     effectiveConsistLength = aiEng.ConsistLengthMeters;
                 }
-                else if (options.RequesterTrainset != null && options.RequesterTrainset.cars != null)
+                else if (!Main.IsBackgroundThread && options.RequesterTrainset != null && options.RequesterTrainset.cars != null)
                 {
                     float totalLen = 0f;
                     for (int c = 0; c < options.RequesterTrainset.cars.Count; c++)
@@ -1034,7 +2043,8 @@ namespace AITraffic.Navigation
             }
 
             // Ensure occupied tracks snapshot is available for O(1) checks during A*
-            HashSet<RailTrack> occupiedSnapshot = options.OccupiedTracksSnapshot ?? RailGraph.BuildOccupiedTracksSnapshot(options.RequesterTrainset);
+            HashSet<RailTrack> occupiedSnapshot = options.OccupiedTracksSnapshot
+                ?? (!Main.IsBackgroundThread ? RailGraph.BuildOccupiedTracksSnapshot(options.RequesterTrainset) : null);
 
             float startG = initialEdge != null ? initialEdge.Length : 0f;
             float startH = Vector3.Distance(startNode.Position, targetPosition) * 0.85f;

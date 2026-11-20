@@ -2503,11 +2503,12 @@ namespace AITraffic.Navigation
                         if (playerTrainset != null && ts == playerTrainset)
                             continue;
 
-                        // Exclude permanently stalled, E-stopped, arrived/holding, or actively reversing AI so they remain bypassable [RGR-06] obstacles.
+                        // Exclude permanently stalled, E-stopped, arrived/holding, actively reversing, or turnaround-maneuvering AI so they remain bypassable [RGR-06] obstacles.
                         if (eng.IsPermanentlyStalled ||
                             eng.IsEmergencyStopped ||
                             eng.HasArrivedAtDestination ||
-                            eng.IsIntentionalReverseActive)
+                            eng.IsIntentionalReverseActive ||
+                            eng.IsTurnaroundActive)
                             continue;
 
                         var st = eng.State;
