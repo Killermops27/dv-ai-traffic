@@ -530,6 +530,147 @@ namespace AITraffic.Workers
             return fouled;
         }
 
+        /// <summary>
+        /// Fast main-thread topological pre-check for whether a valid forward route could potentially be beaten by a
+        /// LightEngineFlip (zero wagons) or RunAround (head-end MU traction set with non-dead-end throats and &gt; 500m route).
+        /// </summary>
+        public bool CanAttemptShorterTurnaround(TrainCar leadLoco, RailTrack originTrack, RailPath forwardPath)
+        {
+            if (leadLoco == null || originTrack == null || forwardPath == null || !forwardPath.IsValid || forwardPath.Tracks == null || forwardPath.Tracks.Count < 2)
+                return false;
+
+            List<TrainCar> consist;
+            float totalLen, totalMass;
+            GetConsistMetrics(leadLoco, out consist, out totalLen, out totalMass);
+
+            RailTrack consistFrontTrack, consistRearTrack;
+            bool pullingFwdOnFront;
+            HashSet<RailTrack> consistTracks;
+            float locoSetLen;
+            bool hasAnyWagon;
+            bool canRunAround;
+            if (!ResolveConsistOuterTracks(leadLoco, originTrack, consist,
+                out consistFrontTrack, out consistRearTrack, out pullingFwdOnFront,
+                out consistTracks, out locoSetLen, out hasAnyWagon, out canRunAround))
+            {
+                return false;
+            }
+
+            if (RailGraph.Instance == null) return false;
+            if (!RailGraph.Instance.IsInitialized) RailGraph.Instance.Initialize();
+
+            if (!hasAnyWagon)
+            {
+                if (forwardPath.TotalDistance <= Pathfinder.MinLightFlipSavingsMeters)
+                    return false;
+                var originEdge = RailGraph.Instance.GetEdge(originTrack);
+                if (originEdge == null) return false;
+                bool forwardOnOrigin = GetPullingForwardOnTrack(leadLoco, originTrack);
+                RailNode rearNode = forwardOnOrigin ? originEdge.FromNode : originEdge.ToNode;
+                return rearNode != null && !rearNode.IsDeadEnd;
+            }
+
+            if (!canRunAround || forwardPath.TotalDistance <= Pathfinder.MinRunAroundSavingsMeters)
+                return false;
+
+            var frontEdge = RailGraph.Instance.GetEdge(consistFrontTrack);
+            var rearEdge = RailGraph.Instance.GetEdge(consistRearTrack);
+            if (frontEdge == null || rearEdge == null) return false;
+
+            RailNode frontExitNode = pullingFwdOnFront ? frontEdge.ToNode : frontEdge.FromNode;
+            if (frontExitNode == null || frontExitNode.IsDeadEnd) return false;
+
+            if (consistFrontTrack == consistRearTrack)
+            {
+                RailNode rearExitNode = pullingFwdOnFront ? frontEdge.FromNode : frontEdge.ToNode;
+                if (rearExitNode == null || rearExitNode.IsDeadEnd) return false;
+            }
+            else if (rearEdge.FromNode == null || rearEdge.ToNode == null || (rearEdge.FromNode.IsDeadEnd && rearEdge.ToNode.IsDeadEnd))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool TryUpgradeForwardPlanWithShorterTurnaround(
+            Pathfinder pathfinder,
+            RailTrack originTrack,
+            RailTrack destTrack,
+            TrainCar leadLoco,
+            PathfinderOptions opts,
+            ref TurnaroundPlan plan,
+            bool useSyncTightBudget = false)
+        {
+            if (pathfinder == null || originTrack == null || destTrack == null || leadLoco == null
+                || plan == null || plan.Kind != TurnaroundKind.None || plan.DirectPath == null)
+                return false;
+
+            List<TrainCar> consist;
+            float totalLen, totalMass;
+            GetConsistMetrics(leadLoco, out consist, out totalLen, out totalMass);
+
+            RailTrack consistFrontTrack, consistRearTrack;
+            bool pullingFwdOnFront;
+            HashSet<RailTrack> consistTracks;
+            float locoSetLen;
+            bool hasAnyWagon;
+            bool canRunAround;
+            if (!ResolveConsistOuterTracks(leadLoco, originTrack, consist,
+                out consistFrontTrack, out consistRearTrack, out pullingFwdOnFront,
+                out consistTracks, out locoSetLen, out hasAnyWagon, out canRunAround))
+            {
+                return false;
+            }
+
+            var evalOpts = (opts != null) ? opts.Clone() : new PathfinderOptions();
+            evalOpts.StrictlyAvoidOccupied = true; // [RGR-06]
+            evalOpts.AvoidOccupiedTracks = true;
+            evalOpts.ConsistLength = Mathf.Max(12f, totalLen);
+
+            if (!hasAnyWagon)
+            {
+                bool forwardOnOrigin = GetPullingForwardOnTrack(leadLoco, originTrack);
+                var flipPath = pathfinder.FindPath(originTrack, destTrack, !forwardOnOrigin, evalOpts);
+                if (Pathfinder.ShouldPreferLightFlipOverForward(plan.DirectPath, flipPath))
+                {
+                    plan = new TurnaroundPlan
+                    {
+                        Kind = TurnaroundKind.LightEngineFlip,
+                        OriginTrack = originTrack,
+                        PullingForwardOnOrigin = forwardOnOrigin,
+                        DirectPath = flipPath
+                    };
+                    return true;
+                }
+                return false;
+            }
+
+            if (!canRunAround || plan.DirectPath.TotalDistance <= Pathfinder.MinRunAroundSavingsMeters)
+                return false;
+
+            HashSet<Junction> fouledJunctions = BuildFouledJunctionsForConsist(consist, consistTracks);
+            int maxLoopPairs = useSyncTightBudget ? 2 : 4;
+            RunAroundPlan raPlan;
+            if (pathfinder.TryFindRunAroundPlan(
+                consistFrontTrack, consistRearTrack, pullingFwdOnFront, consistTracks, locoSetLen, destTrack, evalOpts,
+                out raPlan, fouledJunctions, maxLoopPairs, plan.DirectPath)
+                && Pathfinder.ShouldPreferRunAroundOverForward(plan.DirectPath, raPlan)
+                && AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, raPlan))
+            {
+                plan = new TurnaroundPlan
+                {
+                    Kind = TurnaroundKind.RunAround,
+                    OriginTrack = consistFrontTrack,
+                    PullingForwardOnOrigin = pullingFwdOnFront,
+                    RunAround = raPlan
+                };
+                return true;
+            }
+
+            return false;
+        }
+
         public bool FindWorkerRouteWithTurnaround(
             Pathfinder pathfinder,
             RailTrack originTrack,
@@ -569,7 +710,7 @@ namespace AITraffic.Workers
 
             if (!skipDirectAndSpur)
             {
-                // 1. Direct pulling-forward search
+                // 1. Direct pulling-forward search; upgrade to RunAround / LightEngineFlip when shorter if full search allowed
                 var directPath = pathfinder.FindPath(originTrack, destTrack, forwardOnOrigin, opts);
                 if (directPath != null && directPath.IsValid && directPath.Tracks != null && directPath.Tracks.Count >= 2)
                 {
@@ -580,6 +721,10 @@ namespace AITraffic.Workers
                         PullingForwardOnOrigin = forwardOnOrigin,
                         DirectPath = directPath
                     };
+                    if (allowFullTurnaroundSearch)
+                    {
+                        TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, destTrack, leadLoco, opts, ref plan, useSyncTightBudget);
+                    }
                     return true;
                 }
 
@@ -826,7 +971,8 @@ namespace AITraffic.Workers
             RailTrack originTrack,
             RailTrack destTrack,
             PathfinderOptions baseOptions,
-            bool allowOriginRunAround = true)
+            bool allowOriginRunAround = true,
+            RailPath existingForwardPath = null)
         {
             if (leadLoco == null || originTrack == null || destTrack == null)
                 return System.Threading.Tasks.Task.FromResult<TurnaroundPlan>(null);
@@ -847,6 +993,7 @@ namespace AITraffic.Workers
                 out consistTracks, out locoSetLen, out hasAnyWagon, out canRunAround);
 
             HashSet<Junction> fouledJunctions = BuildFouledJunctionsForConsist(consist, consistTracks);
+            bool forwardOnOrigin = GetPullingForwardOnTrack(leadLoco, originTrack);
             return Pathfinder.FindWorkerTurnaroundAsync(
                 consistFrontTrack,
                 consistRearTrack,
@@ -859,7 +1006,10 @@ namespace AITraffic.Workers
                 destTrack,
                 baseOptions,
                 fouledJunctions,
-                allowOriginRunAround);
+                allowOriginRunAround,
+                existingForwardPath,
+                originTrack,
+                forwardOnOrigin);
         }
 
         public static string GetTurnaroundPreviewLabel(TurnaroundPlan plan)
@@ -1063,6 +1213,10 @@ namespace AITraffic.Workers
                             if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, out candPlan, allowFullTurnaroundSearch: false)
                                 && candPlan != null && candPlan.EffectiveDeparturePath != null && candPlan.EffectiveDeparturePath.IsValid)
                             {
+                                if (allowSyncTurnaroundFallback && candPlan.Kind == TurnaroundKind.None)
+                                {
+                                    TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, ref candPlan, useSyncTightBudget: true);
+                                }
                                 bestCandidate = track;
                                 resolvedPlan = candPlan;
                                 break;
@@ -1113,6 +1267,10 @@ namespace AITraffic.Workers
                                 if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, out candPlan, allowFullTurnaroundSearch: false)
                                     && candPlan != null && candPlan.EffectiveDeparturePath != null && candPlan.EffectiveDeparturePath.IsValid)
                                 {
+                                    if (allowSyncTurnaroundFallback && candPlan.Kind == TurnaroundKind.None)
+                                    {
+                                        TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, ref candPlan, useSyncTightBudget: true);
+                                    }
                                     bestCandidate = track;
                                     resolvedPlan = candPlan;
                                     break;
@@ -2513,6 +2671,13 @@ namespace AITraffic.Workers
                 && path.Tracks[path.Tracks.Count - 1] == target;
             if (pathOk)
             {
+                if (!task.AdvanceSpurPhase && CanAttemptShorterTurnaround(task.LeadLocomotive, task.AdvanceOriginTrack, path))
+                {
+                    task.AdvancePendingForwardPath = path;
+                    LaunchIntermediateTurnaroundSearch(task, true, path);
+                    isPending = true;
+                    return false;
+                }
                 return AdoptIntermediateAdvancePath(task, nextIdx, nextLeg, target, path);
             }
 
@@ -2585,7 +2750,7 @@ namespace AITraffic.Workers
             return false;
         }
 
-        private void LaunchIntermediateTurnaroundSearch(AtoBHaulTask task, bool allowOriginRunAround)
+        private void LaunchIntermediateTurnaroundSearch(AtoBHaulTask task, bool allowOriginRunAround, RailPath existingForwardPath = null)
         {
             RailTrack target = task.AdvanceCandidates[task.AdvanceCandidateIndex];
             task.AdvanceTargetTrack = target;
@@ -2621,7 +2786,7 @@ namespace AITraffic.Workers
             };
 
             task.AdvanceTurnaroundTask = BeginAsyncWorkerTurnaroundSearch(
-                task.LeadLocomotive, task.AdvanceOriginTrack, target, options, allowOriginRunAround);
+                task.LeadLocomotive, task.AdvanceOriginTrack, target, options, allowOriginRunAround, existingForwardPath);
         }
 
         private bool CompleteIntermediateTurnaroundSearch(AtoBHaulTask task, int nextIdx, ItineraryLeg nextLeg, out bool isPending)
@@ -2634,6 +2799,8 @@ namespace AITraffic.Workers
                 plan = searchTask.Result;
             }
             task.AdvanceTurnaroundTask = null;
+            RailPath pendingFwd = task.AdvancePendingForwardPath;
+            task.AdvancePendingForwardPath = null;
 
             if (task.Engineer.State == EngineState.PlayerCoPilotStandby)
             {
@@ -2679,16 +2846,45 @@ namespace AITraffic.Workers
             RailPath effPath = (plan != null) ? plan.EffectiveDeparturePath : null;
             bool planOk = plan != null && effPath != null && effPath.IsValid && effPath.Tracks != null && effPath.Tracks.Count >= 2
                 && effPath.Tracks[effPath.Tracks.Count - 1] == target;
+            bool hasValidPendingFwd = (pendingFwd != null && pendingFwd.IsValid && pendingFwd.Tracks != null && pendingFwd.Tracks.Count >= 2
+                && pendingFwd.Tracks[pendingFwd.Tracks.Count - 1] == target);
 
-            // Main-thread bogie switch-clearance safety gate for Run-Around (falls back to ReverseShove incl. Option B ReverseShoveToLoop!)
+            // Main-thread bogie switch-clearance safety gate for Run-Around (falls back to open forward path if present, else ReverseShove!)
             if (planOk && plan.Kind == TurnaroundKind.RunAround && plan.RunAround != null)
             {
                 if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(liveConsist, plan.RunAround))
                 {
-                    LaunchIntermediateTurnaroundSearch(task, allowOriginRunAround: false);
-                    isPending = true;
-                    return false;
+                    if (hasValidPendingFwd)
+                    {
+                        plan = new TurnaroundPlan
+                        {
+                            Kind = TurnaroundKind.None,
+                            OriginTrack = task.AdvanceOriginTrack,
+                            PullingForwardOnOrigin = task.AdvanceForward,
+                            DirectPath = pendingFwd
+                        };
+                        effPath = pendingFwd;
+                    }
+                    else
+                    {
+                        LaunchIntermediateTurnaroundSearch(task, allowOriginRunAround: false);
+                        isPending = true;
+                        return false;
+                    }
                 }
+            }
+
+            if (!planOk && hasValidPendingFwd)
+            {
+                plan = new TurnaroundPlan
+                {
+                    Kind = TurnaroundKind.None,
+                    OriginTrack = task.AdvanceOriginTrack,
+                    PullingForwardOnOrigin = task.AdvanceForward,
+                    DirectPath = pendingFwd
+                };
+                effPath = pendingFwd;
+                planOk = true;
             }
 
             if (planOk)

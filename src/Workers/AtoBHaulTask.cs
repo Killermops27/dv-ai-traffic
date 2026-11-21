@@ -142,6 +142,7 @@ namespace AITraffic.Workers
         // CRITICAL INVARIANT [WRK-12, WRK-13]: Non-blocking waypoint exit & turnaround search state. Only WorkerManager mutates it; CancelTask and every terminal path must call ClearAdvanceSearch().
         public System.Threading.Tasks.Task<RailPath> AdvancePathTask { get; internal set; }
         public System.Threading.Tasks.Task<TurnaroundPlan> AdvanceTurnaroundTask { get; internal set; }
+        internal RailPath AdvancePendingForwardPath { get; set; }
         internal bool AdvanceTurnaroundPhase { get; set; }
         internal int AdvanceConsistCount { get; set; }
         internal bool AdvanceConsistHadWagons { get; set; }
@@ -162,6 +163,7 @@ namespace AITraffic.Workers
         {
             AdvancePathTask = null;
             AdvanceTurnaroundTask = null;
+            AdvancePendingForwardPath = null;
             AdvanceTurnaroundPhase = false;
             AdvanceConsistCount = -1;
             AdvanceConsistHadWagons = false;

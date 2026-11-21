@@ -467,6 +467,7 @@ namespace AITraffic.Workers.Radio
         private readonly RailTrack _specificTrack;
         private readonly RailTrack _resolvedTrack;
         private readonly TurnaroundPlan _resolvedPlan;
+        private readonly TurnaroundPlan _fallbackForwardPlan;
         private readonly float _totalMass;
         private readonly float _totalLength;
         private readonly RailTrack _originTrack;
@@ -488,6 +489,7 @@ namespace AITraffic.Workers.Radio
             _specificTrack = specificTrack;
             _resolvedTrack = result.ResolvedTrack;
             _resolvedPlan = result.ResolvedPlan;
+            _fallbackForwardPlan = result.FallbackForwardPlan;
             _totalMass = result.TotalMass;
             _totalLength = result.TotalLength;
             _originTrack = result.OriginTrack;
@@ -502,6 +504,7 @@ namespace AITraffic.Workers.Radio
             public bool IsValid;
             public RailTrack ResolvedTrack;
             public TurnaroundPlan ResolvedPlan;
+            public TurnaroundPlan FallbackForwardPlan;
             public float TotalMass;
             public float TotalLength;
             public RailTrack OriginTrack;
@@ -605,7 +608,8 @@ namespace AITraffic.Workers.Radio
             }
 
             // CRITICAL INVARIANT [WRK-02, WRK-13]: Fast forward/spur pass first (zero sync turnaround freeze);
-            // if direct/spur fails, dispatch non-blocking async turnaround search across Pass-1 + Pass-2 [WRK-05] candidates and poll in OnUpdate.
+            // if direct succeeds and a shorter RunAround / LightEngineFlip is possible, OR if direct/spur fails,
+            // dispatch non-blocking async turnaround search across Pass-1 + Pass-2 [WRK-05] candidates and poll in OnUpdate.
             TurnaroundPlan plan = null;
             RailTrack destTrack = specificTrack;
             if (destTrack == null)
@@ -620,11 +624,6 @@ namespace AITraffic.Workers.Radio
                 return res;
             }
 
-            if (destTrack != null && plan != null)
-            {
-                return BuildReadyOrErrorResult(loco, station, destTrack, plan, totalMass);
-            }
-
             var pathOptions = new PathfinderOptions
             {
                 Requester = loco,
@@ -637,12 +636,39 @@ namespace AITraffic.Workers.Radio
                 MaxSearchDistance = 5000000f
             };
 
+            if (destTrack != null && plan != null)
+            {
+                if (plan.Kind == TurnaroundKind.None && plan.DirectPath != null
+                    && WorkerManager.Instance.CanAttemptShorterTurnaround(loco, originTrack, plan.DirectPath))
+                {
+                    res.IsValid = false;
+                    res.ResolvedTrack = destTrack;
+                    res.FallbackForwardPlan = plan;
+                    res.PendingTurnaroundTask = WorkerManager.Instance.BeginAsyncWorkerTurnaroundSearch(
+                        loco, originTrack, destTrack, pathOptions, allowOriginRunAround: true, existingForwardPath: plan.DirectPath);
+                    res.State = BuildPlanningCommsState(loco, station, destTrack, 1, 1);
+                    return res;
+                }
+                return BuildReadyOrErrorResult(loco, station, destTrack, plan, totalMass);
+            }
+
             if (destTrack != null)
             {
                 var pathfinder = new Pathfinder(RailGraph.Instance);
                 if (WorkerManager.Instance.FindWorkerRouteWithTurnaround(pathfinder, originTrack, destTrack, loco, pathOptions, out plan, allowFullTurnaroundSearch: false)
                     && plan != null && plan.EffectiveDeparturePath != null && plan.EffectiveDeparturePath.IsValid)
                 {
+                    if (plan.Kind == TurnaroundKind.None && plan.DirectPath != null
+                        && WorkerManager.Instance.CanAttemptShorterTurnaround(loco, originTrack, plan.DirectPath))
+                    {
+                        res.IsValid = false;
+                        res.ResolvedTrack = destTrack;
+                        res.FallbackForwardPlan = plan;
+                        res.PendingTurnaroundTask = WorkerManager.Instance.BeginAsyncWorkerTurnaroundSearch(
+                            loco, originTrack, destTrack, pathOptions, allowOriginRunAround: true, existingForwardPath: plan.DirectPath);
+                        res.State = BuildPlanningCommsState(loco, station, destTrack, 1, 1);
+                        return res;
+                    }
                     return BuildReadyOrErrorResult(loco, station, destTrack, plan, totalMass);
                 }
             }
@@ -713,6 +739,20 @@ namespace AITraffic.Workers.Radio
                 TurnaroundPlan asyncPlan = (_pendingTurnaroundTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
                     ? _pendingTurnaroundTask.Result
                     : null;
+                if (asyncPlan == null && _fallbackForwardPlan != null)
+                {
+                    asyncPlan = _fallbackForwardPlan;
+                }
+                if (asyncPlan != null && asyncPlan.Kind == TurnaroundKind.RunAround && asyncPlan.RunAround != null && _loco != null && WorkerManager.Instance != null)
+                {
+                    List<TrainCar> liveConsist;
+                    float liveLen, liveMass;
+                    WorkerManager.Instance.GetConsistMetrics(_loco, out liveConsist, out liveLen, out liveMass);
+                    if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(liveConsist, asyncPlan.RunAround) && _fallbackForwardPlan != null)
+                    {
+                        asyncPlan = _fallbackForwardPlan;
+                    }
+                }
                 RailPath effPath = (asyncPlan != null) ? asyncPlan.EffectiveDeparturePath : null;
                 bool hasValidPlan = (asyncPlan != null && effPath != null && effPath.IsValid && effPath.Tracks != null && effPath.Tracks.Count >= 2);
                 if (!hasValidPlan && _specificTrack == null && _autoCandidates != null && _loco != null && _station != null)

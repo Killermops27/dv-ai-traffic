@@ -1063,12 +1063,43 @@ namespace AITraffic.Navigation
         // CRITICAL INVARIANT [WRK-13]: Package 5 Bounded Reverse Shove limits & topological run-around discovery
         public const float MaxReverseShoveMeters = 1200f;
         public const int MaxReverseShoveTracks = 8;
+        public const float MinRunAroundSavingsMeters = 500f;
+        public const float MinLightFlipSavingsMeters = 1.0f;
         private const int MaxPocketHops = 4;
         private const float MaxPocketSearchMeters = 350f;
         private const float MaxRunAroundLoopMeters = 2500f;
         private const float RunAroundPocketSafetyMarginMeters = 24f;
         private const int MaxPocketsPerSide = 3;
         private const int MaxRunAroundLoopPairs = 4;
+
+        /// <summary>
+        /// Returns true when a Run-Around replaces a valid forward route (saves &gt;= 500m and departure + loop &lt; forward),
+        /// or unconditionally when no valid forward route exists.
+        /// </summary>
+        public static bool ShouldPreferRunAroundOverForward(RailPath forwardPath, RunAroundPlan raPlan)
+        {
+            if (raPlan == null || !IsPathContiguous(raPlan.DeparturePath) || raPlan.LoopPath == null)
+                return false;
+            if (!IsPathContiguous(forwardPath))
+                return true;
+            float fwdDist = forwardPath.TotalDistance;
+            float revDist = raPlan.DeparturePath.TotalDistance;
+            float loopDist = raPlan.LoopPath.TotalDistance;
+            return (fwdDist - revDist >= MinRunAroundSavingsMeters) && (revDist + loopDist < fwdDist);
+        }
+
+        /// <summary>
+        /// Returns true when a Light-Engine direction flip is shorter than a valid forward route,
+        /// or unconditionally when no valid forward route exists.
+        /// </summary>
+        public static bool ShouldPreferLightFlipOverForward(RailPath forwardPath, RailPath flipPath)
+        {
+            if (!IsPathContiguous(flipPath))
+                return false;
+            if (!IsPathContiguous(forwardPath))
+                return true;
+            return flipPath.TotalDistance + MinLightFlipSavingsMeters < forwardPath.TotalDistance;
+        }
 
         private struct PocketCandidate
         {
@@ -1298,7 +1329,8 @@ namespace AITraffic.Navigation
             PathfinderOptions baseOptions,
             out RunAroundPlan plan,
             HashSet<Junction> fouledJunctions = null,
-            int maxLoopPairs = MaxRunAroundLoopPairs)
+            int maxLoopPairs = MaxRunAroundLoopPairs,
+            RailPath existingForwardPath = null)
         {
             plan = null;
             if (_graph == null || !_graph.IsInitialized || consistFrontTrack == null || destTrack == null)
@@ -1385,6 +1417,11 @@ namespace AITraffic.Navigation
             {
                 return false;
             }
+            bool hasForwardFallback = IsPathContiguous(existingForwardPath);
+            if (hasForwardFallback && existingForwardPath.TotalDistance - departurePath.TotalDistance < MinRunAroundSavingsMeters)
+            {
+                return false;
+            }
 
             var occupiedSet = consistOccupiedTracks != null
                 ? new HashSet<RailTrack>(consistOccupiedTracks)
@@ -1431,6 +1468,8 @@ namespace AITraffic.Navigation
                     if (!IsPathContiguous(loopPath) || loopPath.Tracks.Count < 3)
                         continue;
                     if (loopPath.TotalDistance > MaxRunAroundLoopMeters)
+                        continue;
+                    if (hasForwardFallback && departurePath.TotalDistance + loopPath.TotalDistance >= existingForwardPath.TotalDistance)
                         continue;
 
                     // Verify loop enters rp.PocketEdge heading AWAY from consistRearTrack (into the rear pocket)
@@ -1861,7 +1900,10 @@ namespace AITraffic.Navigation
             RailTrack destTrack,
             PathfinderOptions baseOptions,
             HashSet<Junction> fouledJunctions = null,
-            bool allowOriginRunAround = true)
+            bool allowOriginRunAround = true,
+            RailPath existingForwardPath = null,
+            RailTrack originTrackForForward = null,
+            bool pullingForwardOnOriginTrack = true)
         {
             var graph = RailGraph.Instance;
             if (graph == null || consistFrontTrack == null || destTrack == null)
@@ -1884,18 +1926,20 @@ namespace AITraffic.Navigation
             var fouledCopy = (fouledJunctions != null && fouledJunctions.Count > 0)
                 ? new HashSet<Junction>(fouledJunctions)
                 : null;
+            RailTrack fwdOrigin = originTrackForForward ?? consistFrontTrack;
 
             return Task.Run(() =>
             {
                 try
                 {
                     var pf = new Pathfinder(graph);
+                    bool hasForwardFallback = IsPathContiguous(existingForwardPath);
 
                     // 1. Light-engine / MU-only consist: flip direction directly without uncoupling
                     if (!hasAnyWagon)
                     {
                         var flipPath = pf.FindPath(consistFrontTrack, destTrack, !pullingForwardOnFrontTrack, opts);
-                        if (IsPathContiguous(flipPath))
+                        if (ShouldPreferLightFlipOverForward(existingForwardPath, flipPath))
                         {
                             return new TurnaroundPlan
                             {
@@ -1905,6 +1949,16 @@ namespace AITraffic.Navigation
                                 DirectPath = flipPath
                             };
                         }
+                        if (hasForwardFallback)
+                        {
+                            return new TurnaroundPlan
+                            {
+                                Kind = TurnaroundKind.None,
+                                OriginTrack = fwdOrigin,
+                                PullingForwardOnOrigin = pullingForwardOnOriginTrack,
+                                DirectPath = existingForwardPath
+                            };
+                        }
                         return null;
                     }
 
@@ -1912,7 +1966,8 @@ namespace AITraffic.Navigation
                     if (canRunAround && allowOriginRunAround)
                     {
                         RunAroundPlan raPlan;
-                        if (pf.TryFindRunAroundPlan(consistFrontTrack, consistRearTrack, pullingForwardOnFrontTrack, consistTracksCopy, locoSetLength, destTrack, opts, out raPlan, fouledCopy))
+                        if (pf.TryFindRunAroundPlan(consistFrontTrack, consistRearTrack, pullingForwardOnFrontTrack, consistTracksCopy, locoSetLength, destTrack, opts, out raPlan, fouledCopy, MaxRunAroundLoopPairs, existingForwardPath)
+                            && ShouldPreferRunAroundOverForward(existingForwardPath, raPlan))
                         {
                             return new TurnaroundPlan
                             {
@@ -1924,7 +1979,19 @@ namespace AITraffic.Navigation
                         }
                     }
 
-                    // 3. Fallback Choice: Bounded Slow Shunting Reverse Shove (Option A Switchback or Option B Shove-to-Loop)
+                    // When pulling forward is open, never fall back to Reverse Shove; retain the forward route.
+                    if (hasForwardFallback)
+                    {
+                        return new TurnaroundPlan
+                        {
+                            Kind = TurnaroundKind.None,
+                            OriginTrack = fwdOrigin,
+                            PullingForwardOnOrigin = pullingForwardOnOriginTrack,
+                            DirectPath = existingForwardPath
+                        };
+                    }
+
+                    // 3. Fallback Choice (only when forward is blocked): Bounded Slow Shunting Reverse Shove (Option A Switchback or Option B Shove-to-Loop)
                     ReverseShovePlan rsPlan;
                     if (pf.TryFindReverseShovePlan(consistFrontTrack, pullingForwardOnFrontTrack, consistTracksCopy, consistLength, locoSetLength, canRunAround, destTrack, opts, out rsPlan))
                     {
