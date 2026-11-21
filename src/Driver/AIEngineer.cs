@@ -6677,7 +6677,6 @@ namespace AITraffic.Driver
 			{
 				return;
 			}
-			TrainCar occupyingCar;
 			switch (_reverseProtocolStage)
 			{
 			// CRITICAL INVARIANT [AIE-13]: SingleTrackReverse HaltAndYield
@@ -9029,7 +9028,10 @@ namespace AITraffic.Driver
 						// [AIE-01] slip-grip ping-pong; removing this guard re-introduces the L-020 false stall.
 						if (dm3GearboxBusy || !flag17)
 						{
-							_hillStagnationTimer = _hillStagnationTimer;
+							// CRITICAL INVARIANT [AIE-21]: FROZEN - neither incremented nor decayed while the
+							// gearbox is busy or the brakes are still venting. Do NOT delete this branch: the
+							// trailing `else` would then decay the clock inside the freeze window ([AIE-01]
+							// slip-grip ping-pong / L-020 false stall).
 						}
 						else if (flag17 && flag18 && flag19)
 						{
