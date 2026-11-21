@@ -7553,6 +7553,41 @@ namespace AITraffic.Driver
 			return false;
 		}
 
+		// Active rain only. Damp rail (wetness > 0.1 persists long after rain) no longer promotes the hill ladder
+		// into Stage2_Sanded — that promotion was the root cause of the DM3 sander over-use.
+		private bool IsSanderWetConditionMet()
+		{
+			try
+			{
+				WeatherDriver weather = SingletonBehaviour<WeatherDriver>.Instance;
+				if (weather != null)
+				{
+					if (weather.IsRaining) return true;
+					if (weather.RainValue != null && weather.RainValue.CurrentValue > 0.05f) return true;
+				}
+			}
+			catch
+			{
+			}
+			return false;
+		}
+
+		// CRITICAL INVARIANT [AIE-01] (amended): Stage2_Sanded / MomentumRunUp still mandate sanding, but the
+		// actuator sands CONTINUOUSLY only while the launch is failing — actual slip, actual slide, an armed sand
+		// hold, the aggressive MomentumRunUp escalation, or a Stage2 retry with NO measured progress while
+		// stagnating for longer than 0.5 s. A Stage2 retry that is measurably moving gets the existing
+		// 3 s-on / 1 s-off duty cycle instead of a permanently open sand valve.
+		private bool IsSandingWarranted()
+		{
+			if (_isWheelSlipping || _isWheelSliding || _sandHoldTimer > 0f) return true;
+			if (HillStage == HillLaunchStage.MomentumRunUp) return true;
+			if (HillStage == HillLaunchStage.Stage2_Sanded)
+			{
+				return !_hasMadeProgressSinceStageEntry && _hillStagnationTimer > 0.5f;
+			}
+			return false;
+		}
+
 		private void UpdateWheelTractionAndSlideProtection(float dt)
 		{
 			_isWheelSlipping = false;
@@ -7628,7 +7663,7 @@ namespace AITraffic.Driver
 			{
 				return;
 			}
-			if (HillStage == HillLaunchStage.Stage1_Clean && IsPrecipitationActive())
+			if (HillStage == HillLaunchStage.Stage1_Clean && IsSanderWetConditionMet())
 			{
 				HillStage = HillLaunchStage.Stage2_Sanded;
 				_sanderRequested = true;
@@ -7652,7 +7687,7 @@ namespace AITraffic.Driver
 			}
 			if (_sanderRequested)
 			{
-				if (HillStage == HillLaunchStage.Stage2_Sanded || HillStage == HillLaunchStage.MomentumRunUp || _isWheelSliding || _sandHoldTimer > 0f)
+				if (IsSandingWarranted())
 				{
 					_controlsOverrider.Sander.Set(1f);
 					_sanderActiveTimer += dt;
@@ -8423,7 +8458,11 @@ namespace AITraffic.Driver
 			}
 			else if (CurrentSpeedKmh < 6f)
 			{
-				num4 = ((!flag) ? (isLocoDM ? 0.85f : 0.28f) : (isLocoDM ? 1f : ((!flag3) ? ((num3 > 0.015f) ? 0.85f : 0.7f) : 0.4f)));
+				// CRITICAL INVARIANT [AIE-25]: 0.40 x 120 kN = 48 kN is below the grade resistance of a normal
+				// 3-4 car worker consist, which is why a DE2 could never hold the band and pumped power/brake.
+				// Only the DE2 / LocoShunter "on a grade" branch moves (0.40 -> 0.55 = 66 kN); the flat-ground
+				// ceilings, the flag3 shortcut and every other locomotive are untouched.
+				num4 = ((!flag) ? (isLocoDM ? 0.85f : 0.28f) : (isLocoDM ? 1f : ((!flag3) ? ((num3 > 0.015f) ? 0.85f : 0.7f) : 0.55f)));
 			}
 			else if (!(CurrentSpeedKmh < 15f))
 			{
@@ -8510,7 +8549,18 @@ namespace AITraffic.Driver
 		{
 			float num = TargetSpeedKmh - CurrentSpeedKmh;
 			float target = ThrottlePID.Update(TargetSpeedKmh, CurrentSpeedKmh, dt);
-			_rampThrottle = Mathf.MoveTowards(_rampThrottle, target, 0.06f * dt);
+			// CRITICAL INVARIANT [AIE-25]: cruise regulation carries a grade feed-forward term. A pure PID cannot
+			// hold target speed on a grade with a DE2 (120 kN) or DH4 (220 kN), so `num` crossed the bands and the
+			// FSM pumped Cruise->Coast->Brake->Accelerate. gradeSin * 20f mirrors the proven equilibrium model
+			// already used by ApplyTurnaroundDriveControl and ComputeAcceleratingThrottle. Slew 0.06 -> 0.10/s
+			// (full travel 10 s instead of 16.7 s) still smooth, ~40 % faster recovery. No brake authority added.
+			float fleetDir = ((_commandedReverser != 0f) ? _commandedReverser : ((_desiredReverser != 0f) ? _desiredReverser : TargetDirection));
+			float gradeSin = ((_trainCar != null) ? Vector3.Dot(_trainCar.transform.forward * fleetDir, Vector3.up) : 0f);
+			if (gradeSin > 0.002f)
+			{
+				target = Mathf.Max(target, Mathf.Clamp(gradeSin * 20f, 0f, 0.55f));
+			}
+			_rampThrottle = Mathf.MoveTowards(_rampThrottle, Mathf.Clamp01(target), 0.10f * dt);
 			return _rampThrottle * GetTractionAuthorityMultiplier();
 		}
 
@@ -8708,7 +8758,7 @@ namespace AITraffic.Driver
 				{
 					if (HillStage == HillLaunchStage.None)
 					{
-						HillStage = ((!IsPrecipitationActive()) ? HillLaunchStage.Stage1_Clean : HillLaunchStage.Stage2_Sanded);
+						HillStage = ((!IsSanderWetConditionMet()) ? HillLaunchStage.Stage1_Clean : HillLaunchStage.Stage2_Sanded);
 						_hillStagnationTimer = 0f;
 						_stage2ContinuousSandingTimer = 0f;
 						_hillGroundProgressWindowTimer = 0f;
@@ -8801,7 +8851,7 @@ namespace AITraffic.Driver
 							}
 							break;
 						}
-						if (HillStage == HillLaunchStage.Stage1_Clean && IsPrecipitationActive())
+						if (HillStage == HillLaunchStage.Stage1_Clean && IsSanderWetConditionMet())
 						{
 							HillStage = HillLaunchStage.Stage2_Sanded;
 							_hillStagnationTimer = 0f;
@@ -8811,7 +8861,11 @@ namespace AITraffic.Driver
 						}
 						if (HillStage == HillLaunchStage.Stage2_Sanded)
 						{
-							bool canClockStage2 = !dm3GearboxBusy && _commandedTrainBrake <= 0.15f && _currentTrainBrake <= 0.15f;
+							// CRITICAL INVARIANT [AIE-21] preserved: dm3GearboxBusy still freezes the STAGNATION clock and
+							// its 6 s ground-progress window everywhere else. It is dropped ONLY here, because freezing
+							// _stage2ContinuousSandingTimer during low-gear shifting is what made continuous sanding
+							// impossible to time out during DM3 run-around work.
+							bool canClockStage2 = _commandedTrainBrake <= 0.15f && _currentTrainBrake <= 0.15f;
 							if (canClockStage2)
 							{
 								_stage2ContinuousSandingTimer += dt;
@@ -8860,7 +8914,12 @@ namespace AITraffic.Driver
 						else
 						{
 							_sanderRequested = true;
-							if (_controlsOverrider != null && _controlsOverrider.Sander != null)
+							// CRITICAL INVARIANT [AIE-25]: this ladder runs at :2213, i.e. AFTER UpdateSanderActuation
+							// at :2209, so it is the last sander write of the frame. It may therefore only force the
+							// valve OPEN while the launch is genuinely failing; writing 0f here would overwrite the
+							// 3 s-on / 1 s-off duty cycle that the progressing Stage2_Sanded retry must get. The
+							// OFF half of the duty cycle is owned by UpdateSanderActuation (7653-7686).
+							if (_controlsOverrider != null && _controlsOverrider.Sander != null && IsSandingWarranted())
 							{
 								_controlsOverrider.Sander.Set(1f);
 							}
@@ -9092,11 +9151,15 @@ namespace AITraffic.Driver
 					_brakeHoldTimer = 3f;
 					State = EngineState.Braking;
 				}
-				else if (num < -1f)
+				// CRITICAL INVARIANT [AIE-25]: split enter/exit bands. With SpeedToleranceKmh = 1f the FSM now
+				// tolerates +-2.5 km/h inside Cruising and leaving it, so a 1 km/h wobble is no longer a state
+				// change that wipes _rampThrottle. The Accelerating->Cruising |num| <= 1 test (9074) and every
+				// Braking entry (+-3.5 / -4 km/h and _brakeHoldTimer = 3f) are deliberately unchanged.
+				else if (num < -SpeedToleranceKmh * 2.5f)
 				{
 					State = EngineState.Coasting;
 				}
-				else if (num > SpeedToleranceKmh * 1.5f)
+				else if (num > SpeedToleranceKmh * 2.5f)
 				{
 					State = EngineState.Accelerating;
 				}
@@ -9110,7 +9173,11 @@ namespace AITraffic.Driver
 			{
 				_commandedReverser = _desiredReverser;
 				_commandedThrottle = 0f;
-				_rampThrottle = 0f;
+				// CRITICAL INVARIANT [AIE-25]: the COMMAND still goes to zero, only the stored ramp is retained and
+				// bled off at 0.25/s, so leaving a coast no longer restarts the throttle from absolute zero (that
+				// restart, at 0.08-0.10/s build-up against a 3.5/s brake, was the audible pump). No other state
+				// may inherit this treatment without re-deriving the [AIE-01] hill-ladder timing.
+				_rampThrottle = Mathf.MoveTowards(_rampThrottle, 0f, 0.25f * dt);
 				bool canUseDynamicBrake = _hasDynamicBrake && !_isDynamicBrakeThermalCut && !_isOverheated;
 				if (canUseDynamicBrake && num < 0f)
 				{
@@ -9133,7 +9200,7 @@ namespace AITraffic.Driver
 					_brakeHoldTimer = 3f;
 					State = EngineState.Braking;
 				}
-				else if (num > SpeedToleranceKmh)
+				else if (num > SpeedToleranceKmh * 0.5f)
 				{
 					_commandedDynamicBrake = 0f;
 					_commandedTrainBrake = 0f;
@@ -12460,8 +12527,13 @@ namespace AITraffic.Driver
 				State = EngineState.Braking;
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
-				float rawBrk = Mathf.Clamp01((-speedErr) * 0.15f + 0.25f);
-				_commandedTrainBrake = rawBrk * Mathf.Clamp(_wspBrakeAuthority, 0.55f, 1.0f); // [AIE-02]
+				// CRITICAL INVARIANT [AIE-25]: a small overspeed gets a small, slewed brake. The pipe may never step
+				// 0 -> 0.40 in one frame (ExecuteControlOutputs applies at 3.5/s and releases at only 0.45/s, while
+				// the throttle builds at 0.08/s). A real overspeed still reaches a full application in well under a
+				// second, so [WRK-13]'s <= 15 km/h shunting cap / coupling <= 5 km/h behaviour is unchanged.
+				float rawBrk = Mathf.Clamp01((-speedErr - 1f) * 0.10f + 0.12f);
+				float brkSlew = Mathf.Max(0.35f, (-speedErr) * 0.60f);
+				_commandedTrainBrake = Mathf.MoveTowards(_commandedTrainBrake, rawBrk * Mathf.Clamp(_wspBrakeAuthority, 0.55f, 1.0f), brkSlew * dt); // [AIE-02]
 				_commandedIndependentBrake = 0f; // [AIE-03]
 				return;
 			}
@@ -12491,7 +12563,17 @@ namespace AITraffic.Driver
 			_commandedIndependentBrake = 0f; // [AIE-03]
 
 			float gradeSin = (_trainCar != null) ? Vector3.Dot(_trainCar.transform.forward * _desiredReverser, Vector3.up) : 0f;
-			if (gradeSin > 0.008f || GetTrackWetness() > 0.1f)
+			// CRITICAL INVARIANT [AIE-25]: one equilibrium model per method. The graded throttle ceiling and the
+			// grade equilibrium throttle are derived ONCE here and reused by the near-target branch and by the
+			// grade-aware brake bleed below, so the two branches can no longer disagree about "enough power"
+			// (the old code recomputed maxThrot after an early return had already bypassed it).
+			float maxThrot = allowGradeBoost ? 0.80f : 0.48f;
+			if (targetSpeedKmh <= 5.5f) maxThrot = Mathf.Min(maxThrot, (gradeSin > 0.005f) ? 0.42f : 0.25f);
+			float eqThrottleHold = Mathf.Clamp(0.18f + gradeSin * 20f * (allowGradeBoost ? 1.4f : 1.0f), 0.18f, maxThrot);
+			// CRITICAL INVARIANT [AIE-25]: grade or damp rail ALONE never buys sand. A hold is armed only while the
+			// locomotive is not measurably moving (signedSpeedMs < 0.15 m/s). A steady 3-5 km/h creep has ~0
+			// acceleration, so an acceleration test would keep the sander armed in exactly the case to be silenced.
+			if ((gradeSin > 0.008f || GetTrackWetness() > 0.1f) && signedSpeedMs < 0.15f)
 			{
 				_sandHoldTimer = Mathf.Max(_sandHoldTimer, 1.5f);
 			}
@@ -12499,13 +12581,13 @@ namespace AITraffic.Driver
 			if (speedErr <= 0.4f)
 			{
 				_commandedTrainBrake = Mathf.MoveTowards(_commandedTrainBrake, 0f, 0.8f * dt);
-				_commandedThrottle = Mathf.MoveTowards(_commandedThrottle, 0.08f, 0.6f * dt);
+				// CRITICAL INVARIANT [AIE-25]: 0.08 throttle cannot hold even a 0.5 % grade under a DE2, which is
+				// why this branch used to decay into the anti-drift brake arrest. Hold the same equilibrium the
+				// grade-aware branch below uses instead of starving the launch.
+				_commandedThrottle = Mathf.MoveTowards(_commandedThrottle, Mathf.Max(0.08f, eqThrottleHold), 0.6f * dt);
 				_rampThrottle = _commandedThrottle;
 				return;
 			}
-
-			float maxThrot = allowGradeBoost ? 0.80f : 0.48f;
-			if (targetSpeedKmh <= 5.5f) maxThrot = Mathf.Min(maxThrot, (gradeSin > 0.005f) ? 0.42f : 0.25f);
 
 			float desiredThrot = Mathf.Clamp(speedErr * 0.08f + 0.16f + Mathf.Max(0f, gradeSin * 18f), 0.14f, maxThrot) * GetTractionAuthorityMultiplier();
 			_commandedThrottle = Mathf.MoveTowards(_commandedThrottle, desiredThrot, 0.35f * dt);
@@ -12516,18 +12598,22 @@ namespace AITraffic.Driver
 			{
 				float antiDrift = Mathf.Clamp01((-signedSpeedMs - 0.04f) * 4.5f);
 				_commandedTrainBrake = Mathf.Max(_commandedTrainBrake, antiDrift);
-				_sandHoldTimer = Mathf.Max(_sandHoldTimer, 2.0f);
 			}
+			// CRITICAL INVARIANT [AIE-25]: never test a brake release against the read-back _currentThrottle (it is
+			// zeroed by ExecuteControlOutputs whenever a brake of >= 0.5 is applied, and during every DM3 shift), and
+			// never write a full 1.0 pipe application for a sub-1 km/h standstill. The commanded throttle plus a
+			// slewed 0.55 hold is the whole fix; 0.55 also stays below ExecuteControlOutputs' 0.85 instant-snap gate,
+			// so the hold reaches the lever through the normal slew. Genuine rollback/runaway is still a hard 1.0
+			// from the branches above ([AIE-03] Tiers 2-3).
 			else if (gradeSin > 0.002f && signedSpeedKmh < 1.0f)
 			{
-				float eqThrottle = Mathf.Clamp(0.18f + gradeSin * 20f * (allowGradeBoost ? 1.4f : 1.0f), 0.18f, maxThrot);
-				if (_currentThrottle >= eqThrottle * 0.80f)
+				if (Mathf.Max(_currentThrottle, _commandedThrottle) >= eqThrottleHold * 0.80f)
 				{
 					_commandedTrainBrake = Mathf.MoveTowards(_commandedTrainBrake, 0f, 0.40f * dt);
 				}
 				else
 				{
-					_commandedTrainBrake = 1f;
+					_commandedTrainBrake = Mathf.MoveTowards(_commandedTrainBrake, 0.55f, 0.60f * dt);
 				}
 			}
 			else
