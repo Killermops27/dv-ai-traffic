@@ -1064,6 +1064,7 @@ namespace AITraffic.Navigation
         public const float MaxReverseShoveMeters = 1200f;
         public const int MaxReverseShoveTracks = 8;
         public const float MinRunAroundSavingsMeters = 500f;
+        public const float MinReverseShoveSavingsMeters = 500f;
         public const float MinLightFlipSavingsMeters = 1.0f;
         private const int MaxPocketHops = 4;
         private const float MaxPocketSearchMeters = 350f;
@@ -1086,6 +1087,27 @@ namespace AITraffic.Navigation
             float revDist = raPlan.DeparturePath.TotalDistance;
             float loopDist = raPlan.LoopPath.TotalDistance;
             return (fwdDist - revDist >= MinRunAroundSavingsMeters) && (revDist + loopDist < fwdDist);
+        }
+
+        /// <summary>
+        /// Returns true when a Reverse Shove (Switchback or Shove-to-Loop) saves at least MinReverseShoveSavingsMeters
+        /// net after accounting for shove distance (and loop distance for ReverseShoveToLoop),
+        /// or unconditionally when no valid forward route exists.
+        /// </summary>
+        public static bool ShouldPreferReverseShoveOverForward(RailPath forwardPath, ReverseShovePlan rsPlan)
+        {
+            if (rsPlan == null || !IsPathContiguous(rsPlan.ForwardDeparturePath))
+                return false;
+            if (!IsPathContiguous(forwardPath))
+                return true;
+            float maneuverOverhead = Mathf.Max(0f, rsPlan.ShoveDistance);
+            if (rsPlan.EndsInRunAround)
+            {
+                if (rsPlan.PostShoveRunAround == null || rsPlan.PostShoveRunAround.LoopPath == null)
+                    return false;
+                maneuverOverhead += Mathf.Max(0f, rsPlan.PostShoveRunAround.LoopPath.TotalDistance);
+            }
+            return (forwardPath.TotalDistance - (rsPlan.ForwardDeparturePath.TotalDistance + maneuverOverhead)) >= MinReverseShoveSavingsMeters;
         }
 
         /// <summary>
@@ -1330,7 +1352,8 @@ namespace AITraffic.Navigation
             out RunAroundPlan plan,
             HashSet<Junction> fouledJunctions = null,
             int maxLoopPairs = MaxRunAroundLoopPairs,
-            RailPath existingForwardPath = null)
+            RailPath existingForwardPath = null,
+            float extraManeuverOverheadMeters = 0f)
         {
             plan = null;
             if (_graph == null || !_graph.IsInitialized || consistFrontTrack == null || destTrack == null)
@@ -1418,7 +1441,9 @@ namespace AITraffic.Navigation
                 return false;
             }
             bool hasForwardFallback = IsPathContiguous(existingForwardPath);
-            if (hasForwardFallback && existingForwardPath.TotalDistance - departurePath.TotalDistance < MinRunAroundSavingsMeters)
+            float safeOverhead = Mathf.Max(0f, extraManeuverOverheadMeters);
+            float minSavings = (safeOverhead > 0f) ? MinReverseShoveSavingsMeters : MinRunAroundSavingsMeters;
+            if (hasForwardFallback && existingForwardPath.TotalDistance - (departurePath.TotalDistance + safeOverhead) < minSavings)
             {
                 return false;
             }
@@ -1469,8 +1494,18 @@ namespace AITraffic.Navigation
                         continue;
                     if (loopPath.TotalDistance > MaxRunAroundLoopMeters)
                         continue;
-                    if (hasForwardFallback && departurePath.TotalDistance + loopPath.TotalDistance >= existingForwardPath.TotalDistance)
-                        continue;
+                    if (hasForwardFallback)
+                    {
+                        if (safeOverhead > 0f)
+                        {
+                            if (existingForwardPath.TotalDistance - (departurePath.TotalDistance + safeOverhead + loopPath.TotalDistance) < MinReverseShoveSavingsMeters)
+                                continue;
+                        }
+                        else if (departurePath.TotalDistance + loopPath.TotalDistance >= existingForwardPath.TotalDistance)
+                        {
+                            continue;
+                        }
+                    }
 
                     // Verify loop enters rp.PocketEdge heading AWAY from consistRearTrack (into the rear pocket)
                     if (loopPath.Nodes[loopPath.Nodes.Count - 1] != rp.ReversalNode)
@@ -1632,14 +1667,19 @@ namespace AITraffic.Navigation
             PathfinderOptions baseOptions,
             out ReverseShovePlan plan,
             int maxCandidateEvaluations = 6,
-            int maxShoveToLoopEvaluations = 2,
-            int maxLoopPairsForOptionB = 2)
+            int maxShoveToLoopEvaluations = 3,
+            int maxLoopPairsForOptionB = 2,
+            RailPath existingForwardPath = null)
         {
             plan = null;
             if (_graph == null || !_graph.IsInitialized || originTrack == null || destTrack == null)
                 return false;
 
             if (_graph.GetEdge(destTrack) == null) return false;
+
+            bool hasForwardFallback = IsPathContiguous(existingForwardPath);
+            if (hasForwardFallback && existingForwardPath.TotalDistance <= MinReverseShoveSavingsMeters)
+                return false;
 
             RailEdge startRearEdge;
             RailNode rearExitNode;
@@ -1670,6 +1710,7 @@ namespace AITraffic.Navigation
 
             float requiredTailClearance = Mathf.Max(26f, consistLength + 24f);
             float requiredOptionBTrackLen = Mathf.Max(55f, consistLength + 50f);
+            float minPossibleShoveDist = Mathf.Min(requiredTailClearance, consistLength + 25f);
 
             var firstOut = _graph.GetTraversableEdges(rearExitNode, startRearEdge);
             if (firstOut == null || firstOut.Length == 0) return false;
@@ -1678,7 +1719,8 @@ namespace AITraffic.Navigation
             {
                 var nextEdge = firstOut[i];
                 if (nextEdge == null || IsTrackBlockedForTurnaround(nextEdge, opts, consistSelfSet)) continue;
-                if (requiredTailClearance > MaxReverseShoveMeters) continue;
+                if (minPossibleShoveDist > MaxReverseShoveMeters) continue;
+                if (hasForwardFallback && existingForwardPath.TotalDistance - minPossibleShoveDist < MinReverseShoveSavingsMeters) continue;
                 var farNode = nextEdge.GetOtherNode(rearExitNode);
                 if (farNode == null) continue;
 
@@ -1699,11 +1741,13 @@ namespace AITraffic.Navigation
                 }
             }
 
-            int evaluations = 0;
+            // CRITICAL INVARIANT [WRK-13]: Keep Option A (switchback) and Option B (shove-to-loop) evaluation budgets
+            // separate so yard-throat Option A rejections never starve Option B loop discovery.
+            int switchbackEvaluations = 0;
             int shoveToLoopEvaluations = 0;
             int prefixLen = initialPrefix.Count;
 
-            while (queue.Count > 0 && evaluations < maxCandidateEvaluations)
+            while (queue.Count > 0 && (switchbackEvaluations < maxCandidateEvaluations || (canRunAround && shoveToLoopEvaluations < maxShoveToLoopEvaluations)))
             {
                 var cur = queue.Dequeue();
                 int shoveHops = cur.Tracks.Count - prefixLen;
@@ -1712,8 +1756,12 @@ namespace AITraffic.Navigation
                 RailTrack prevTrack = cur.Tracks[cur.Tracks.Count - 2];
                 RailEdge prevEdge = _graph.GetEdge(prevTrack);
 
-                // Option A: Check if pulling forward back across cur.EntryNode opens a valid forward pulling route to destTrack
-                if (cur.EntryNode != null && cur.PriorDistance + requiredTailClearance <= MaxReverseShoveMeters)
+                // Option A: Check if pulling forward back across cur.EntryNode opens a valid (and shorter if forward open) pulling route to destTrack
+                float optionAShoveDist = cur.PriorDistance + requiredTailClearance;
+                if (switchbackEvaluations < maxCandidateEvaluations
+                    && cur.EntryNode != null
+                    && optionAShoveDist <= MaxReverseShoveMeters
+                    && (!hasForwardFallback || existingForwardPath.TotalDistance - optionAShoveDist >= MinReverseShoveSavingsMeters))
                 {
                     Junction turnJunc = FindConnectingJunction(cur.EntryNode, prevEdge, cur.CurrentEdge);
                     if (turnJunc != null)
@@ -1757,7 +1805,7 @@ namespace AITraffic.Navigation
 
                             if (availRoom >= requiredTailClearance)
                             {
-                                evaluations++;
+                                switchbackEvaluations++;
                                 bool forwardTowardEntry = (cur.EntryNode == cur.CurrentEdge.ToNode);
                                 var sbOpts = opts.Clone();
                                 sbOpts.StrictlyAvoidOccupied = true; // [RGR-06]
@@ -1766,7 +1814,8 @@ namespace AITraffic.Navigation
                                 sbOpts.ExcludedTracks.Add(prevTrack);
 
                                 var fwdPath = FindPath(cur.CurrentEdge.Track, destTrack, forwardTowardEntry, sbOpts);
-                                if (IsPathContiguous(fwdPath))
+                                if (IsPathContiguous(fwdPath)
+                                    && (!hasForwardFallback || existingForwardPath.TotalDistance - (fwdPath.TotalDistance + optionAShoveDist) >= MinReverseShoveSavingsMeters))
                                 {
                                     byte fwdBr;
                                     if (TryGetRequiredBranchForJunction(turnJunc, cur.CurrentEdge.Track, fwdPath.Tracks[1], out fwdBr))
@@ -1779,7 +1828,7 @@ namespace AITraffic.Navigation
                                         var shovePath = BuildPathFromTracks(shoveTracks);
                                         if (IsPathContiguous(shovePath))
                                         {
-                                            plan = new ReverseShovePlan
+                                            var candidatePlan = new ReverseShovePlan
                                             {
                                                 EndsInRunAround = false,
                                                 ShovePath = shovePath,
@@ -1788,9 +1837,13 @@ namespace AITraffic.Navigation
                                                 ForwardBranch = fwdBr,
                                                 PostShoveRunAround = null,
                                                 ForwardDeparturePath = fwdPath,
-                                                ShoveDistance = cur.PriorDistance + requiredTailClearance
+                                                ShoveDistance = optionAShoveDist
                                             };
-                                            return true;
+                                            if (ShouldPreferReverseShoveOverForward(existingForwardPath, candidatePlan))
+                                            {
+                                                plan = candidatePlan;
+                                                return true;
+                                            }
                                         }
                                     }
                                 }
@@ -1800,15 +1853,16 @@ namespace AITraffic.Navigation
                 }
 
                 // Option B: Check if cur.CurrentEdge is a clear double-ended track long enough to hold the consist with braking margin
-                // and perform a Run-Around loop
+                // and perform a Run-Around loop (both when forward is blocked and when net savings >= MinReverseShoveSavingsMeters)
+                float optionBShoveDist = cur.PriorDistance + consistLength + 25f;
                 if (canRunAround
                     && shoveToLoopEvaluations < maxShoveToLoopEvaluations
-                    && cur.PriorDistance + consistLength + 25f <= MaxReverseShoveMeters
+                    && optionBShoveDist <= MaxReverseShoveMeters
+                    && (!hasForwardFallback || existingForwardPath.TotalDistance - optionBShoveDist >= MinReverseShoveSavingsMeters)
                     && cur.CurrentEdge.Length >= requiredOptionBTrackLen
                     && cur.EntryNode != null && !cur.EntryNode.IsDeadEnd
                     && cur.LeadingNode != null && !cur.LeadingNode.IsDeadEnd)
                 {
-                    evaluations++;
                     shoveToLoopEvaluations++;
                     bool pullingFwdAfterShove = (cur.EntryNode == cur.CurrentEdge.ToNode);
                     var postConsistSet = new HashSet<RailTrack> { cur.CurrentEdge.Track };
@@ -1823,14 +1877,16 @@ namespace AITraffic.Navigation
                         opts,
                         out postRunAround,
                         null,
-                        maxLoopPairsForOptionB)
+                        maxLoopPairsForOptionB,
+                        existingForwardPath,
+                        optionBShoveDist)
                         && postRunAround != null && postRunAround.FrontJunction != null && postRunAround.RearJunction != null)
                     {
                         var shovePath = BuildPathFromTracks(cur.Tracks);
                         Junction entryJunc = FindConnectingJunction(cur.EntryNode, prevEdge, cur.CurrentEdge) ?? postRunAround.FrontJunction;
                         if (IsPathContiguous(shovePath) && entryJunc != null)
                         {
-                            plan = new ReverseShovePlan
+                            var candidatePlan = new ReverseShovePlan
                             {
                                 EndsInRunAround = true,
                                 ShovePath = shovePath,
@@ -1839,9 +1895,13 @@ namespace AITraffic.Navigation
                                 ForwardBranch = 0,
                                 PostShoveRunAround = postRunAround,
                                 ForwardDeparturePath = postRunAround.DeparturePath,
-                                ShoveDistance = cur.PriorDistance + consistLength + 25f
+                                ShoveDistance = optionBShoveDist
                             };
-                            return true;
+                            if (ShouldPreferReverseShoveOverForward(existingForwardPath, candidatePlan))
+                            {
+                                plan = candidatePlan;
+                                return true;
+                            }
                         }
                     }
                 }
@@ -1859,7 +1919,8 @@ namespace AITraffic.Navigation
                     var nextEdge = outgoing[i];
                     if (nextEdge == null || IsTrackBlockedForTurnaround(nextEdge, opts, consistSelfSet)) continue;
                     if (cur.Tracks.Contains(nextEdge.Track)) continue;
-                    if (nextPriorDist + requiredTailClearance > MaxReverseShoveMeters) continue;
+                    if (nextPriorDist + minPossibleShoveDist > MaxReverseShoveMeters) continue;
+                    if (hasForwardFallback && existingForwardPath.TotalDistance - (nextPriorDist + minPossibleShoveDist) < MinReverseShoveSavingsMeters) continue;
 
                     var farNode = nextEdge.GetOtherNode(cur.LeadingNode);
                     if (farNode == null) continue;
@@ -1979,7 +2040,24 @@ namespace AITraffic.Navigation
                         }
                     }
 
-                    // When pulling forward is open, never fall back to Reverse Shove; retain the forward route.
+                    // 3. Secondary Choice (both when forward is blocked AND as a shorter-route optimization when net savings >= MinReverseShoveSavingsMeters):
+                    // Bounded Slow Shunting Reverse Shove (Option A Switchback or Option B Shove-to-Loop)
+                    ReverseShovePlan rsPlan;
+                    if (pf.TryFindReverseShovePlan(
+                        consistFrontTrack, pullingForwardOnFrontTrack, consistTracksCopy, consistLength, locoSetLength, canRunAround, destTrack, opts, out rsPlan,
+                        maxCandidateEvaluations: 6, maxShoveToLoopEvaluations: 3, maxLoopPairsForOptionB: 2, existingForwardPath: existingForwardPath)
+                        && ShouldPreferReverseShoveOverForward(existingForwardPath, rsPlan))
+                    {
+                        return new TurnaroundPlan
+                        {
+                            Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
+                            OriginTrack = consistFrontTrack,
+                            PullingForwardOnOrigin = pullingForwardOnFrontTrack,
+                            ReverseShove = rsPlan
+                        };
+                    }
+
+                    // When pulling forward is open and no turnaround beats the savings threshold, retain the forward route.
                     if (hasForwardFallback)
                     {
                         return new TurnaroundPlan
@@ -1988,19 +2066,6 @@ namespace AITraffic.Navigation
                             OriginTrack = fwdOrigin,
                             PullingForwardOnOrigin = pullingForwardOnOriginTrack,
                             DirectPath = existingForwardPath
-                        };
-                    }
-
-                    // 3. Fallback Choice (only when forward is blocked): Bounded Slow Shunting Reverse Shove (Option A Switchback or Option B Shove-to-Loop)
-                    ReverseShovePlan rsPlan;
-                    if (pf.TryFindReverseShovePlan(consistFrontTrack, pullingForwardOnFrontTrack, consistTracksCopy, consistLength, locoSetLength, canRunAround, destTrack, opts, out rsPlan))
-                    {
-                        return new TurnaroundPlan
-                        {
-                            Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
-                            OriginTrack = consistFrontTrack,
-                            PullingForwardOnOrigin = pullingForwardOnFrontTrack,
-                            ReverseShove = rsPlan
                         };
                     }
 

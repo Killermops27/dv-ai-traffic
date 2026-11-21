@@ -532,7 +532,8 @@ namespace AITraffic.Workers
 
         /// <summary>
         /// Fast main-thread topological pre-check for whether a valid forward route could potentially be beaten by a
-        /// LightEngineFlip (zero wagons) or RunAround (head-end MU traction set with non-dead-end throats and &gt; 500m route).
+        /// LightEngineFlip (zero wagons), in-place RunAround, or bounded ReverseShove (Switchback / Shove-to-Loop)
+        /// when the rear exit is open and the forward route exceeds the minimum savings threshold.
         /// </summary>
         public bool CanAttemptShorterTurnaround(TrainCar leadLoco, RailTrack originTrack, RailPath forwardPath)
         {
@@ -570,16 +571,17 @@ namespace AITraffic.Workers
                 return rearNode != null && !rearNode.IsDeadEnd;
             }
 
-            if (!canRunAround || forwardPath.TotalDistance <= Pathfinder.MinRunAroundSavingsMeters)
+            float minThreshold = canRunAround
+                ? Mathf.Min(Pathfinder.MinRunAroundSavingsMeters, Pathfinder.MinReverseShoveSavingsMeters)
+                : Pathfinder.MinReverseShoveSavingsMeters;
+            if (forwardPath.TotalDistance <= minThreshold)
                 return false;
 
             var frontEdge = RailGraph.Instance.GetEdge(consistFrontTrack);
             var rearEdge = RailGraph.Instance.GetEdge(consistRearTrack);
             if (frontEdge == null || rearEdge == null) return false;
 
-            RailNode frontExitNode = pullingFwdOnFront ? frontEdge.ToNode : frontEdge.FromNode;
-            if (frontExitNode == null || frontExitNode.IsDeadEnd) return false;
-
+            // Both RunAround and ReverseShove* require a non-dead-end rear exit (frontExitNode is checked by TryFindRunAroundPlan directly).
             if (consistFrontTrack == consistRearTrack)
             {
                 RailNode rearExitNode = pullingFwdOnFront ? frontEdge.FromNode : frontEdge.ToNode;
@@ -646,24 +648,48 @@ namespace AITraffic.Workers
                 return false;
             }
 
-            if (!canRunAround || plan.DirectPath.TotalDistance <= Pathfinder.MinRunAroundSavingsMeters)
+            float minSavings = canRunAround
+                ? Mathf.Min(Pathfinder.MinRunAroundSavingsMeters, Pathfinder.MinReverseShoveSavingsMeters)
+                : Pathfinder.MinReverseShoveSavingsMeters;
+            if (plan.DirectPath.TotalDistance <= minSavings)
                 return false;
 
             HashSet<Junction> fouledJunctions = BuildFouledJunctionsForConsist(consist, consistTracks);
             int maxLoopPairs = useSyncTightBudget ? 2 : 4;
-            RunAroundPlan raPlan;
-            if (pathfinder.TryFindRunAroundPlan(
-                consistFrontTrack, consistRearTrack, pullingFwdOnFront, consistTracks, locoSetLen, destTrack, evalOpts,
-                out raPlan, fouledJunctions, maxLoopPairs, plan.DirectPath)
-                && Pathfinder.ShouldPreferRunAroundOverForward(plan.DirectPath, raPlan)
-                && AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, raPlan))
+            if (canRunAround)
+            {
+                RunAroundPlan raPlan;
+                if (pathfinder.TryFindRunAroundPlan(
+                    consistFrontTrack, consistRearTrack, pullingFwdOnFront, consistTracks, locoSetLen, destTrack, evalOpts,
+                    out raPlan, fouledJunctions, maxLoopPairs, plan.DirectPath)
+                    && Pathfinder.ShouldPreferRunAroundOverForward(plan.DirectPath, raPlan)
+                    && AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, raPlan))
+                {
+                    plan = new TurnaroundPlan
+                    {
+                        Kind = TurnaroundKind.RunAround,
+                        OriginTrack = consistFrontTrack,
+                        PullingForwardOnOrigin = pullingFwdOnFront,
+                        RunAround = raPlan
+                    };
+                    return true;
+                }
+            }
+
+            int maxShoveEvals = useSyncTightBudget ? 3 : 6;
+            int maxShoveToLoop = useSyncTightBudget ? 2 : 3;
+            ReverseShovePlan rsPlan;
+            if (pathfinder.TryFindReverseShovePlan(
+                consistFrontTrack, pullingFwdOnFront, consistTracks, totalLen, locoSetLen, canRunAround, destTrack, evalOpts, out rsPlan,
+                maxShoveEvals, maxShoveToLoop, maxLoopPairs, plan.DirectPath)
+                && Pathfinder.ShouldPreferReverseShoveOverForward(plan.DirectPath, rsPlan))
             {
                 plan = new TurnaroundPlan
                 {
-                    Kind = TurnaroundKind.RunAround,
+                    Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
                     OriginTrack = consistFrontTrack,
                     PullingForwardOnOrigin = pullingFwdOnFront,
-                    RunAround = raPlan
+                    ReverseShove = rsPlan
                 };
                 return true;
             }
@@ -784,7 +810,7 @@ namespace AITraffic.Workers
             HashSet<Junction> fouledJunctions = BuildFouledJunctionsForConsist(consist, consistTracks);
             int maxLoopPairs = useSyncTightBudget ? 2 : 4;
             int maxShoveEvals = useSyncTightBudget ? 3 : 6;
-            int maxShoveToLoop = useSyncTightBudget ? 1 : 2;
+            int maxShoveToLoop = useSyncTightBudget ? 2 : 3;
 
             // 4. Primary Choice: Locomotive Run-Around via Clear Parallel Loop
             if (canRunAround)
@@ -2849,28 +2875,23 @@ namespace AITraffic.Workers
             bool hasValidPendingFwd = (pendingFwd != null && pendingFwd.IsValid && pendingFwd.Tracks != null && pendingFwd.Tracks.Count >= 2
                 && pendingFwd.Tracks[pendingFwd.Tracks.Count - 1] == target);
 
-            // Main-thread bogie switch-clearance safety gate for Run-Around (falls back to open forward path if present, else ReverseShove!)
+            // Main-thread bogie switch-clearance safety gate for Run-Around: re-launch with allowOriginRunAround: false
+            // so ReverseShoveSwitchback / ReverseShoveToLoop can still optimize (retaining pendingFwd fallback if no shove qualifies).
             if (planOk && plan.Kind == TurnaroundKind.RunAround && plan.RunAround != null)
             {
                 if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(liveConsist, plan.RunAround))
                 {
                     if (hasValidPendingFwd)
                     {
-                        plan = new TurnaroundPlan
-                        {
-                            Kind = TurnaroundKind.None,
-                            OriginTrack = task.AdvanceOriginTrack,
-                            PullingForwardOnOrigin = task.AdvanceForward,
-                            DirectPath = pendingFwd
-                        };
-                        effPath = pendingFwd;
+                        task.AdvancePendingForwardPath = pendingFwd;
+                        LaunchIntermediateTurnaroundSearch(task, allowOriginRunAround: false, existingForwardPath: pendingFwd);
                     }
                     else
                     {
                         LaunchIntermediateTurnaroundSearch(task, allowOriginRunAround: false);
-                        isPending = true;
-                        return false;
                     }
+                    isPending = true;
+                    return false;
                 }
             }
 

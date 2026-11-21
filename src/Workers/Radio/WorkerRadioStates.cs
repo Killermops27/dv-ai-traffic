@@ -608,7 +608,7 @@ namespace AITraffic.Workers.Radio
             }
 
             // CRITICAL INVARIANT [WRK-02, WRK-13]: Fast forward/spur pass first (zero sync turnaround freeze);
-            // if direct succeeds and a shorter RunAround / LightEngineFlip is possible, OR if direct/spur fails,
+            // if direct succeeds and a shorter RunAround / ReverseShove / LightEngineFlip is possible, OR if direct/spur fails,
             // dispatch non-blocking async turnaround search across Pass-1 + Pass-2 [WRK-05] candidates and poll in OnUpdate.
             TurnaroundPlan plan = null;
             RailTrack destTrack = specificTrack;
@@ -748,8 +748,45 @@ namespace AITraffic.Workers.Radio
                     List<TrainCar> liveConsist;
                     float liveLen, liveMass;
                     WorkerManager.Instance.GetConsistMetrics(_loco, out liveConsist, out liveLen, out liveMass);
-                    if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(liveConsist, asyncPlan.RunAround) && _fallbackForwardPlan != null)
+                    if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(liveConsist, asyncPlan.RunAround))
                     {
+                        RailTrack liveOrigin = WorkerManager.Instance.GetCurrentTrack(_loco) ?? _originTrack;
+                        if (liveOrigin != null && _resolvedTrack != null && _resolvedTrack != liveOrigin)
+                        {
+                            var retryOpts = new PathfinderOptions
+                            {
+                                Requester = _loco,
+                                RequesterTrainset = _loco.trainset,
+                                ConsistLength = Mathf.Max(12f, liveLen),
+                                PreferSpeedOverDistance = true,
+                                AvoidOccupiedTracks = true,
+                                StrictlyAvoidOccupied = true,
+                                PreventPlayerOvertake = false,
+                                MaxSearchDistance = 5000000f
+                            };
+                            int totalCands = (_autoCandidates != null && _autoCandidates.Count > 0) ? _autoCandidates.Count : 1;
+                            int candNum = (_autoCandidates != null && _autoCandidates.Count > 0) ? (_autoCandidateIndex + 1) : 1;
+                            var retryRes = new EvaluationResult
+                            {
+                                IsValid = false,
+                                ResolvedTrack = _resolvedTrack,
+                                FallbackForwardPlan = _fallbackForwardPlan,
+                                TotalMass = liveMass,
+                                TotalLength = liveLen,
+                                OriginTrack = liveOrigin,
+                                AutoCandidates = _autoCandidates,
+                                AutoCandidateIndex = _autoCandidateIndex,
+                                PendingTurnaroundTask = WorkerManager.Instance.BeginAsyncWorkerTurnaroundSearch(
+                                    _loco,
+                                    liveOrigin,
+                                    _resolvedTrack,
+                                    retryOpts,
+                                    allowOriginRunAround: false,
+                                    existingForwardPath: _fallbackForwardPlan != null ? _fallbackForwardPlan.DirectPath : null),
+                                State = BuildPlanningCommsState(_loco, _station, _resolvedTrack, candNum, totalCands)
+                            };
+                            return new WorkerRadioConfirmState(_loco, _station, _specificTrack, retryRes);
+                        }
                         asyncPlan = _fallbackForwardPlan;
                     }
                 }
