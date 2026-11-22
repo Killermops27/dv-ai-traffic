@@ -208,6 +208,24 @@ namespace AITraffic.Navigation
         public Dictionary<RailTrack, int> SameDirectionMovingReservedTracksSnapshot { get; set; }
 
         /// <summary>
+        /// When true (default), healthy en-route AI trains on single-track corridors and station throats
+        /// incur a small soft penalty rather than acting as permanent [RGR-06] hard obstacles ([RGR-13]).
+        /// Disabled for local yard turnaround loops where immediate physical clearance is required.
+        /// </summary>
+        public bool AllowTransientAIPassThrough { get; set; }
+
+        /// <summary>
+        /// Main-thread snapshot ([RGR-03]) of tracks physically occupied exclusively by healthy en-route AI trains.
+        /// </summary>
+        public HashSet<RailTrack> TransientMovingAITracksSnapshot { get; set; }
+
+        /// <summary>
+        /// Main-thread snapshot ([RGR-03]) of tracks reserved in RailGraph by healthy en-route AI trains
+        /// and untainted by any non-transient rolling stock.
+        /// </summary>
+        public HashSet<RailTrack> TransientMovingAIReservedTracksSnapshot { get; set; }
+
+        /// <summary>
         /// Snapshot of player position in world space for proximity checks during A*.
         /// </summary>
         public Vector3 PlayerPosition { get; set; }
@@ -248,6 +266,9 @@ namespace AITraffic.Navigation
             PlayerOccupiedTracksSnapshot = null;
             SameDirectionMovingAITracksSnapshot = null;
             SameDirectionMovingReservedTracksSnapshot = null;
+            AllowTransientAIPassThrough = true;
+            TransientMovingAITracksSnapshot = null;
+            TransientMovingAIReservedTracksSnapshot = null;
             PlayerPosition = Vector3.zero;
             HasMilitaryLicenseSnapshot = null;
             RequesterTracksSnapshot = null;
@@ -281,6 +302,9 @@ namespace AITraffic.Navigation
                 PlayerOccupiedTracksSnapshot = this.PlayerOccupiedTracksSnapshot != null ? new HashSet<RailTrack>(this.PlayerOccupiedTracksSnapshot) : null,
                 SameDirectionMovingAITracksSnapshot = this.SameDirectionMovingAITracksSnapshot,
                 SameDirectionMovingReservedTracksSnapshot = this.SameDirectionMovingReservedTracksSnapshot,
+                AllowTransientAIPassThrough = this.AllowTransientAIPassThrough,
+                TransientMovingAITracksSnapshot = this.TransientMovingAITracksSnapshot,
+                TransientMovingAIReservedTracksSnapshot = this.TransientMovingAIReservedTracksSnapshot,
                 PlayerPosition = this.PlayerPosition,
                 HasMilitaryLicenseSnapshot = this.HasMilitaryLicenseSnapshot,
                 RequesterTracksSnapshot = this.RequesterTracksSnapshot,
@@ -572,6 +596,19 @@ namespace AITraffic.Navigation
                     options.SameDirectionMovingAITracksSnapshot = occDirs;
                 if (options.SameDirectionMovingReservedTracksSnapshot == null)
                     options.SameDirectionMovingReservedTracksSnapshot = resDirs;
+            }
+            // CRITICAL INVARIANT [RGR-13] & [RGR-03]: Snapshot transient healthy en-route AI occupancy & reservations on Main Thread.
+            if (options.AllowTransientAIPassThrough &&
+                (options.AvoidOccupiedTracks || options.AvoidReservedTracks) &&
+                (options.TransientMovingAITracksSnapshot == null || options.TransientMovingAIReservedTracksSnapshot == null))
+            {
+                HashSet<RailTrack> transientOcc;
+                HashSet<RailTrack> transientRes;
+                RailGraph.BuildTransientMovingAISnapshots(options.RequesterTrainset, options.Requester, options.ExcludedTracks, out transientOcc, out transientRes);
+                if (options.TransientMovingAITracksSnapshot == null)
+                    options.TransientMovingAITracksSnapshot = transientOcc;
+                if (options.TransientMovingAIReservedTracksSnapshot == null)
+                    options.TransientMovingAIReservedTracksSnapshot = transientRes;
             }
             if (options.PlayerOccupiedTracksSnapshot == null)
             {
@@ -1477,6 +1514,7 @@ namespace AITraffic.Navigation
                     pairsTested++;
                     var loopOpts = opts.Clone();
                     loopOpts.StrictlyAvoidOccupied = true; // [RGR-06]
+                    loopOpts.AllowTransientAIPassThrough = false; // [RGR-13]: Local uncoupled run-around loop must be 100% physically clear
                     loopOpts.AllowShuntingDetour = true;
                     loopOpts.AllowWrongDirection = true;
                     loopOpts.PreferSpeedOverDistance = false;
@@ -2412,6 +2450,9 @@ namespace AITraffic.Navigation
             // CRITICAL INVARIANT [RGR-12]: On verified paired right-hand double-track corridors, allow following
             // same-direction healthy AI traffic and red-signal-waiting/moving player traffic (+150f bias) instead of crossing
             // onto wrong-way left track, while preserving [RGR-06] hard avoidance for stalled AI, parked cars, and stopped non-signal player trains.
+            // CRITICAL INVARIANT [RGR-13]: On single-track corridors, crossovers, junction switches, and station throats,
+            // moving/oncoming healthy en-route AI trains incur a small soft penalty (+250f occupied / +50f reserved-only)
+            // instead of permanent hard blocks or +25,000f reservation walls; runtime corridor tokens, passing loops, and signals handle meets safely.
             bool edgeForwardDir = (edge != null && edge.IsForward(fromNode, toNode));
             bool isRightHandCorridorFollow = (edge != null &&
                                               edge.IsDoubleTrackMainline &&
@@ -2420,9 +2461,11 @@ namespace AITraffic.Navigation
                                               edge.IsRightHandInDirection(edgeForwardDir));
             int traversalDirSign = edgeForwardDir ? 1 : -1;
             bool followedSameDirectionAI = false;
+            bool allowTransientAIZone = options.AllowTransientAIPassThrough && IsTransientAIPassThroughZone(edge, initialEdge, destEdge);
+            bool passedTransientAI = false;
 
             // Occupancy checks:
-            // Intermediate tracks that are physically occupied MUST NEVER be chosen (except verified right-hand corridor following).
+            // Intermediate tracks that are physically occupied MUST NEVER be chosen (except verified [RGR-12] right-hand following or [RGR-13] transient AI on single track / throats).
             if (options.AvoidOccupiedTracks && !isStartOrDest && !isOccupiedByRequester)
             {
                 bool isOccupied = (occupiedSnapshot != null)
@@ -2436,10 +2479,19 @@ namespace AITraffic.Navigation
                                           options.SameDirectionMovingAITracksSnapshot != null &&
                                           options.SameDirectionMovingAITracksSnapshot.TryGetValue(edge.Track, out occDir) &&
                                           occDir == traversalDirSign;
+                    bool allowTransientOccupied = !allowFollowing &&
+                                                  allowTransientAIZone &&
+                                                  options.TransientMovingAITracksSnapshot != null &&
+                                                  options.TransientMovingAITracksSnapshot.Contains(edge.Track);
                     if (allowFollowing)
                     {
                         followedSameDirectionAI = true;
                         cost += 150f;
+                    }
+                    else if (allowTransientOccupied)
+                    {
+                        passedTransientAI = true;
+                        cost += 250f;
                     }
                     else
                     {
@@ -2464,10 +2516,19 @@ namespace AITraffic.Navigation
                                                   options.SameDirectionMovingReservedTracksSnapshot != null &&
                                                   options.SameDirectionMovingReservedTracksSnapshot.TryGetValue(edge.Track, out resDir) &&
                                                   resDir == traversalDirSign;
+                    bool allowTransientReserved = !allowReservedFollowing &&
+                                                  allowTransientAIZone &&
+                                                  options.TransientMovingAIReservedTracksSnapshot != null &&
+                                                  options.TransientMovingAIReservedTracksSnapshot.Contains(edge.Track);
                     if (allowReservedFollowing)
                     {
                         if (!followedSameDirectionAI)
                             cost += 150f;
+                    }
+                    else if (allowTransientReserved)
+                    {
+                        if (!passedTransientAI)
+                            cost += 50f;
                     }
                     else
                     {
@@ -2838,6 +2899,36 @@ namespace AITraffic.Navigation
             }
 
             return true;
+        }
+
+        // CRITICAL INVARIANT [RGR-13] & [RGR-03]: Single-source-of-truth thread-safe predicate identifying single-track
+        // corridors, crossovers, junction switches, and station throats where healthy en-route AI trains are treated as
+        // transient traffic instead of permanent [RGR-06] obstacles. Open-country paired double-track mainlines retain
+        // strict [RGR-12] same-direction-only queueing, and industrial yard/storage/loading tracks remain hard-blocked.
+        internal static bool IsTransientAIPassThroughZone(RailEdge edge, RailEdge initialEdge, RailEdge destEdge)
+        {
+            if (edge == null || edge.IsIndustrialYardOrStorageTrack || edge.IsStrictlyAvoidedThroughTrack)
+                return false;
+
+            bool isPairedDoubleTrack = edge.IsDoubleTrackMainline && edge.ParallelEdge != null;
+            if (!isPairedDoubleTrack)
+                return true;
+
+            if (IsShortSwitchEdge(edge) || IsCrossoverName(edge.TrackName))
+                return true;
+
+            if (edge.FromNode != null && edge.FromNode.IsJunction &&
+                edge.ToNode != null && edge.ToNode.IsJunction &&
+                edge.Length <= 200f)
+                return true;
+
+            Vector3 edgeMid = edge.GetMidPoint();
+            if (destEdge != null && Vector3.Distance(edgeMid, destEdge.GetMidPoint()) < 600f)
+                return true;
+            if (initialEdge != null && Vector3.Distance(edgeMid, initialEdge.GetMidPoint()) < 600f)
+                return true;
+
+            return false;
         }
 
         private static bool IsShortSwitchEdge(RailEdge edge)

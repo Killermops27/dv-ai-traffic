@@ -876,8 +876,74 @@ namespace AITraffic.Workers
             return true;
         }
 
+        // CRITICAL INVARIANT [RGR-13]: Validate cached cross-valley departure paths with exact [RGR-06]/[RGR-12]/[RGR-13]
+        // parity so healthy transient AI traffic on single track, station throats, or same-direction right-hand double track
+        // does not falsely invalidate Comms Radio precomputed plans, while permanent/tainted obstacles still invalidate immediately.
+        private static bool IsDeparturePathClearForDispatch(RailPath depPath, TrainCar leadLoco)
+        {
+            if (depPath == null || !depPath.IsValid || depPath.Tracks == null || depPath.Tracks.Count < 2)
+                return false;
+            if (RailGraph.Instance == null || !RailGraph.Instance.IsInitialized)
+                return true;
+
+            Trainset reqTs = (leadLoco != null) ? leadLoco.trainset : null;
+            HashSet<RailTrack> occupiedSnapshot = RailGraph.BuildOccupiedTracksSnapshot(reqTs);
+            Dictionary<RailTrack, int> sameDirOcc;
+            Dictionary<RailTrack, int> sameDirRes;
+            RailGraph.BuildSameDirectionMovingAISnapshots(reqTs, leadLoco, out sameDirOcc, out sameDirRes);
+            HashSet<RailTrack> transientOcc;
+            HashSet<RailTrack> transientRes;
+            RailGraph.BuildTransientMovingAISnapshots(reqTs, leadLoco, null, out transientOcc, out transientRes);
+
+            bool hasEdgesAndNodes = (depPath.Edges != null && depPath.Nodes != null &&
+                                     depPath.Edges.Count == depPath.Tracks.Count &&
+                                     depPath.Nodes.Count == depPath.Edges.Count + 1);
+            RailEdge initialEdge = (hasEdgesAndNodes && depPath.Edges.Count > 0) ? depPath.Edges[0] : null;
+            RailEdge destEdge = (hasEdgesAndNodes && depPath.Edges.Count > 0) ? depPath.Edges[depPath.Edges.Count - 1] : null;
+
+            for (int i = 1; i < depPath.Tracks.Count - 1; i++)
+            {
+                RailTrack trk = depPath.Tracks[i];
+                if (trk == null) return false;
+
+                RailEdge edge = hasEdgesAndNodes ? depPath.Edges[i] : RailGraph.Instance.GetEdge(trk);
+                bool isRightHandFollow = false;
+                int traversalDirSign = 0;
+                if (edge != null && hasEdgesAndNodes)
+                {
+                    bool fwd = edge.IsForward(depPath.Nodes[i], depPath.Nodes[i + 1]);
+                    isRightHandFollow = edge.IsDoubleTrackMainline && edge.ParallelEdge != null &&
+                                        !edge.IsIndustrialYardOrStorageTrack && edge.IsRightHandInDirection(fwd);
+                    traversalDirSign = fwd ? 1 : -1;
+                }
+                bool isTransientZone = (edge != null && Pathfinder.IsTransientAIPassThroughZone(edge, initialEdge, destEdge));
+
+                if (occupiedSnapshot.Contains(trk))
+                {
+                    int occDir;
+                    bool allowSameDir = isRightHandFollow && sameDirOcc != null &&
+                                        sameDirOcc.TryGetValue(trk, out occDir) && occDir == traversalDirSign;
+                    bool allowTransient = isTransientZone && transientOcc != null && transientOcc.Contains(trk);
+                    if (!allowSameDir && !allowTransient)
+                        return false;
+                }
+
+                if (RailGraph.Instance.IsTrackReservedByOther(trk, leadLoco))
+                {
+                    int resDir;
+                    bool allowSameDirRes = isRightHandFollow && sameDirRes != null &&
+                                           sameDirRes.TryGetValue(trk, out resDir) && resDir == traversalDirSign;
+                    bool allowTransientRes = isTransientZone && transientRes != null && transientRes.Contains(trk);
+                    if (!allowSameDirRes && !allowTransientRes)
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
         // CRITICAL INVARIANT [WRK-02, RGR-06, WRK-13]: Validate cached Comms Radio turnaround plans against live consist,
-        // heading, origin track, capability parity, and 100% zero occupancy across all maneuver & departure tracks before dispatch.
+        // heading, origin track, capability parity, 100% zero occupancy across all local maneuver tracks, and [RGR-13] departure parity.
         private bool IsPrecomputedTurnaroundPlanValid(
             TurnaroundPlan plan,
             TrainCar leadLoco,
@@ -917,7 +983,7 @@ namespace AITraffic.Workers
                     if (effPath.Tracks[0] != originTrack) return false;
                     if (plan.OriginTrack != null && (plan.OriginTrack != originTrack || plan.PullingForwardOnOrigin != forwardOnOrigin))
                         return false;
-                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                    return IsDeparturePathClearForDispatch(effPath, leadLoco);
                 }
 
                 case TurnaroundKind.LightEngineFlip:
@@ -926,7 +992,7 @@ namespace AITraffic.Workers
                     if (effPath.Tracks[0] != originTrack) return false;
                     if (plan.OriginTrack != null && (plan.OriginTrack != originTrack || plan.PullingForwardOnOrigin != forwardOnOrigin))
                         return false;
-                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                    return IsDeparturePathClearForDispatch(effPath, leadLoco);
                 }
 
                 case TurnaroundKind.SpurEscape:
@@ -937,7 +1003,7 @@ namespace AITraffic.Workers
                     if (plan.OriginTrack != null && (plan.OriginTrack != originTrack || plan.PullingForwardOnOrigin != forwardOnOrigin))
                         return false;
                     if (IsTrackOccupiedForTurnaroundValidation(plan.SpurStemTrack, leadLoco)) return false;
-                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                    return IsDeparturePathClearForDispatch(effPath, leadLoco);
                 }
 
                 case TurnaroundKind.RunAround:
@@ -952,7 +1018,7 @@ namespace AITraffic.Workers
                     if (!IsTurnaroundSubPathClear(ra.AdvancePath, leadLoco)) return false;
                     if (!IsTurnaroundSubPathClear(ra.LoopPath, leadLoco, consistTracks)) return false;
                     if (!IsTurnaroundSubPathClear(ra.SwitchBackPath, leadLoco)) return false;
-                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                    return IsDeparturePathClearForDispatch(effPath, leadLoco);
                 }
 
                 case TurnaroundKind.ReverseShoveSwitchback:
@@ -986,7 +1052,7 @@ namespace AITraffic.Workers
                         }
                         if (tailRoom < Mathf.Max(26f, totalLength + 24f)) return false;
                     }
-                    return IsTurnaroundSubPathClear(effPath, leadLoco);
+                    return IsDeparturePathClearForDispatch(effPath, leadLoco);
                 }
             }
             return false;

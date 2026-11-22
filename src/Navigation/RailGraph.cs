@@ -2495,25 +2495,15 @@ namespace AITraffic.Navigation
                         if (eng == null || eng.TrainCar == null || eng.TrainCar.trainset == null)
                             continue;
 
+                        if (!IsHealthyTransientAIEngineer(eng))
+                            continue;
+
                         Trainset ts = eng.TrainCar.trainset;
                         if (ignoreTrainset != null && ts == ignoreTrainset)
                             continue;
                         if (ignoreRequester != null && object.ReferenceEquals(eng, ignoreRequester))
                             continue;
                         if (playerTrainset != null && ts == playerTrainset)
-                            continue;
-
-                        // Exclude permanently stalled, E-stopped, arrived/holding, actively reversing, or turnaround-maneuvering AI so they remain bypassable [RGR-06] obstacles.
-                        if (eng.IsPermanentlyStalled ||
-                            eng.IsEmergencyStopped ||
-                            eng.HasArrivedAtDestination ||
-                            eng.IsIntentionalReverseActive ||
-                            eng.IsTurnaroundActive)
-                            continue;
-
-                        var st = eng.State;
-                        if (st == AITraffic.Driver.EngineState.TerminusStop ||
-                            st == AITraffic.Driver.EngineState.StationHold)
                             continue;
 
                         var path = eng.CurrentPath;
@@ -2676,6 +2666,186 @@ namespace AITraffic.Navigation
                                 resDir != 0)
                             {
                                 reservedDirs[trk] = resDir;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // CRITICAL INVARIANT [RGR-13]: Healthy en-route AI eligibility predicate for transient traffic snapshots.
+        // Excludes derailed, stalled, E-stopped, arrived, reversing, turnaround ([WRK-13]), throat-waiting, staging,
+        // blocked-alerting, loop-holding, parked/dwelling, Co-Pilot standby, and >90s stationary AI trains so real
+        // obstructions stay [RGR-06] hard-blocked.
+        internal static bool IsHealthyTransientAIEngineer(AITraffic.Driver.AIEngineer eng)
+        {
+            if (eng == null || eng.TrainCar == null || eng.TrainCar.trainset == null)
+                return false;
+
+            if (eng.HasConsistDerailed ||
+                eng.IsPermanentlyStalled ||
+                eng.IsEmergencyStopped ||
+                eng.HasArrivedAtDestination ||
+                eng.IsIntentionalReverseActive ||
+                eng.IsTurnaroundActive ||
+                eng.IsWaitingOutsideStationThroat ||
+                eng.IsWorkerApproachStaging ||
+                eng.HasPendingWorkerBlockedAlert ||
+                eng.IsHoldingAtLoop)
+                return false;
+
+            var st = eng.State;
+            if (st == AITraffic.Driver.EngineState.TerminusStop ||
+                st == AITraffic.Driver.EngineState.StationHold ||
+                st == AITraffic.Driver.EngineState.PlayerCoPilotStandby)
+                return false;
+
+            if (eng.CurrentSpeedKmh < 1.5f && eng.StationaryTimer > 90.0f)
+                return false;
+
+            return true;
+        }
+
+        /// <summary>
+        /// Main-thread only ([RGR-03]). Snapshots tracks occupied exclusively by, or reserved by, healthy en-route
+        /// AI consists (ambient AI and active hauling workers, moving or briefly waiting at signals/loops &lt;= 90s).
+        /// Any track containing parked cars, manual player cars, FarCarOpt suspended cars ([RGR-04]), ineligible AI,
+        /// or a multi-track consist touching excludedTracks is tainted and excluded so [RGR-06] hard avoidance holds.
+        /// </summary>
+        // CRITICAL INVARIANT [RGR-13]: Main-thread-only transient active AI occupancy & reservation snapshot for single track & station throats.
+        public static void BuildTransientMovingAISnapshots(
+            Trainset ignoreTrainset,
+            object ignoreRequester,
+            HashSet<RailTrack> excludedTracks,
+            out HashSet<RailTrack> transientOccupiedTracks,
+            out HashSet<RailTrack> transientReservedTracks)
+        {
+            transientOccupiedTracks = new HashSet<RailTrack>();
+            transientReservedTracks = new HashSet<RailTrack>();
+
+            try
+            {
+                var tm = AITraffic.Core.TrafficManager.Instance;
+                var engineers = (tm != null) ? tm.ActiveEngineers : null;
+                if (engineers == null || engineers.Count == 0)
+                    return;
+
+                Trainset pTs;
+                Vector3 pPos;
+                float pSpeedKmh;
+                Trainset playerTrainset = SignalRegistry.TryGetPlayerTrainInfo(out pTs, out pPos, out pSpeedKmh) ? pTs : null;
+                if (playerTrainset != null && AITraffic.Compat.ModCompatManager.IsAITrain(playerTrainset))
+                    playerTrainset = null;
+
+                var eligibleTrainsets = new HashSet<Trainset>();
+                var eligibleEngineers = new HashSet<object>();
+
+                for (int i = 0; i < engineers.Count; i++)
+                {
+                    var eng = engineers[i];
+                    if (!IsHealthyTransientAIEngineer(eng))
+                        continue;
+
+                    var path = eng.CurrentPath;
+                    if (path == null || !path.IsValid)
+                        continue;
+
+                    Trainset ts = eng.TrainCar.trainset;
+                    if (ignoreTrainset != null && ts == ignoreTrainset)
+                        continue;
+                    if (ignoreRequester != null && object.ReferenceEquals(eng, ignoreRequester))
+                        continue;
+                    if (playerTrainset != null && ts == playerTrainset)
+                        continue;
+
+                    // If caller is bypassing an explicit ExcludedTracks obstacle (e.g. OBS/SHU/WRK_OBS/WRK_SHU),
+                    // exclude any multi-track AI consist physically touching ExcludedTracks so all of its cars stay hard-blocked.
+                    if (excludedTracks != null && excludedTracks.Count > 0 && ts.cars != null)
+                    {
+                        bool touchesExcluded = false;
+                        for (int c = 0; c < ts.cars.Count; c++)
+                        {
+                            var car = ts.cars[c];
+                            if (car == null) continue;
+                            if ((car.FrontBogie != null && car.FrontBogie.track != null && excludedTracks.Contains(car.FrontBogie.track)) ||
+                                (car.RearBogie != null && car.RearBogie.track != null && excludedTracks.Contains(car.RearBogie.track)))
+                            {
+                                touchesExcluded = true;
+                                break;
+                            }
+                        }
+                        if (touchesExcluded)
+                            continue;
+                    }
+
+                    eligibleTrainsets.Add(ts);
+                    eligibleEngineers.Add(eng);
+                }
+
+                if (eligibleTrainsets.Count == 0)
+                    return;
+
+                var tainted = new HashSet<RailTrack>();
+                // CRITICAL INVARIANT [RGR-04]: Suspended FarCarOpt cars always taint tracks as permanent [RGR-06] obstacles.
+                AITraffic.Compat.PersistentJobsPatches.AddSuspendedOccupiedTracks(tainted);
+                if (excludedTracks != null)
+                {
+                    foreach (var exTrk in excludedTracks)
+                    {
+                        if (exTrk != null) tainted.Add(exTrk);
+                    }
+                }
+
+                if (CarSpawner.Instance != null && CarSpawner.Instance.AllCars != null)
+                {
+                    var allCars = CarSpawner.Instance.AllCars;
+                    int carCount = allCars.Count;
+                    for (int c = 0; c < carCount; c++)
+                    {
+                        var car = allCars[c];
+                        if (car == null) continue;
+                        if (ignoreTrainset != null && (car.trainset == ignoreTrainset || (ignoreTrainset.cars != null && ignoreTrainset.cars.Contains(car))))
+                            continue;
+
+                        bool isEligibleAI = (car.trainset != null && eligibleTrainsets.Contains(car.trainset));
+                        for (int bIdx = 0; bIdx < 2; bIdx++)
+                        {
+                            Bogie bogie = (bIdx == 0) ? car.FrontBogie : car.RearBogie;
+                            RailTrack trk = (bogie != null) ? bogie.track : null;
+                            if (trk == null || tainted.Contains(trk))
+                                continue;
+
+                            if (!isEligibleAI)
+                            {
+                                tainted.Add(trk);
+                                transientOccupiedTracks.Remove(trk);
+                            }
+                            else
+                            {
+                                transientOccupiedTracks.Add(trk);
+                            }
+                        }
+                    }
+                }
+
+                RailGraph graph = s_instance;
+                if (graph != null)
+                {
+                    lock (graph._lock)
+                    {
+                        foreach (var kvp in graph._trackReservations)
+                        {
+                            RailTrack trk = kvp.Key;
+                            object holder = kvp.Value;
+                            if (trk == null || holder == null || tainted.Contains(trk))
+                                continue;
+                            if (ignoreRequester != null && object.ReferenceEquals(holder, ignoreRequester))
+                                continue;
+
+                            if (eligibleEngineers.Contains(holder))
+                            {
+                                transientReservedTracks.Add(trk);
                             }
                         }
                     }

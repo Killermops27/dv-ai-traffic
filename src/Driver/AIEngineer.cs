@@ -572,6 +572,14 @@ namespace AITraffic.Driver
 			}
 		}
 
+		public bool IsWaitingOutsideStationThroat
+		{
+			get
+			{
+				return _isWaitingOutsideStationThroat;
+			}
+		}
+
 		public TrainCar TrainCar
 		{
 			get

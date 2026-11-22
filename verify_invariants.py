@@ -372,6 +372,17 @@ MANDATORY_INVARIANTS = [
         ],
         "min_count": 14,
         "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-13]"
+    },
+    {
+        "tag": "RGR-13",
+        "description": "Transient Active AI Pass-Through on Single-Track Corridors & Station Throats",
+        "expected_files": [
+            "Navigation/RailGraph.cs",
+            "Navigation/Pathfinder.cs",
+            "Workers/WorkerManager.cs"
+        ],
+        "min_count": 4,
+        "graveyard_ref": "GRAVEYARD.md Section 3 [RGR-13]"
     }
 ]
 
@@ -1489,6 +1500,28 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "\"SHOVING\"",
                 "!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerBypass"],
                [], "WRK-13")
+
+    # RGR-13: Transient Active AI Pass-Through on Single-Track Corridors & Station Throats
+    check_file("Driver/AIEngineer.cs",
+               ["public bool IsWaitingOutsideStationThroat"],
+               [], "RGR-13")
+    check_file("Navigation/RailGraph.cs",
+               ["IsHealthyTransientAIEngineer(",
+                "BuildTransientMovingAISnapshots(",
+                "eng.HasConsistDerailed",
+                "eng.IsWaitingOutsideStationThroat",
+                "eng.StationaryTimer > 90.0f"],
+               [], "RGR-13")
+    check_file("Navigation/Pathfinder.cs",
+               ["AllowTransientAIPassThrough",
+                "TransientMovingAITracksSnapshot",
+                "TransientMovingAIReservedTracksSnapshot",
+                "IsTransientAIPassThroughZone(",
+                "loopOpts.AllowTransientAIPassThrough = false;"],
+               [], "RGR-13")
+    check_file("Workers/WorkerManager.cs",
+               ["IsDeparturePathClearForDispatch("],
+               [], "RGR-13")
 
     return len(errors) == 0, errors
 
