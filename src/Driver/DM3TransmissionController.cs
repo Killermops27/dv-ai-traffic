@@ -16,33 +16,42 @@ namespace AITraffic.Driver
     {
         public struct DM3Gear
         {
-            public int GearNumber;    // 1 to 9
-            public int GearA;         // 1, 2, or 3
-            public int GearB;         // 1, 2, or 3
-            public float DownshiftKmh; // Speed below which to downshift
-            public float UpshiftKmh;   // Speed at or above which to upshift
+            public int GearNumber;     // 1 to 8
+            public int GearA;          // 1, 2, or 3
+            public int GearB;          // 1, 2, or 3
+            public float MaxSpeedKmh;  // Physical speed at 1000 RPM redline in DV
+            public float DownshiftKmh; // Heavy-load baseline speed below which to downshift
+            public float UpshiftKmh;   // Heavy-load baseline speed at or above which to upshift
 
-            public DM3Gear(int num, int a, int b, float downshift, float upshift)
+            public DM3Gear(int num, int a, int b, float maxSpeedKmh, float downshift, float upshift)
             {
                 GearNumber = num;
                 GearA = a;
                 GearB = b;
+                MaxSpeedKmh = maxSpeedKmh;
                 DownshiftKmh = downshift;
                 UpshiftKmh = upshift;
             }
         }
 
+        // Physical DM3 speeds at 1000 RPM redline in Derail Valley:
+        // 1-1: 10.0, 1-2: 13.3, 2-1: 16.7, 2-2: 22.2, 3-1: 25.0, 3-2: 33.3, 2-3: 44.4, 3-3: 66.7 km/h.
+        // (1-3 = 26.7 km/h overlaps 3-1 and requires a dual-lever swap, so the 8-gear progression omits it.)
         private static readonly DM3Gear[] s_gearTable = new DM3Gear[]
         {
-            new DM3Gear(1, 1, 1,  0.0f,  8.0f),
-            new DM3Gear(2, 1, 2,  4.5f, 13.0f),
-            new DM3Gear(3, 2, 1,  7.0f, 16.5f),
-            new DM3Gear(4, 2, 2, 11.0f, 22.0f),
-            new DM3Gear(5, 3, 1, 15.0f, 26.5f),
-            new DM3Gear(6, 3, 2, 19.5f, 32.5f),
-            new DM3Gear(7, 2, 3, 24.5f, 43.0f),
-            new DM3Gear(8, 3, 3, 35.0f, 75.0f)
+            new DM3Gear(1, 1, 1, 10.0f,  0.0f,  8.6f),
+            new DM3Gear(2, 1, 2, 13.3f,  6.4f, 11.4f),
+            new DM3Gear(3, 2, 1, 16.7f,  8.0f, 14.4f),
+            new DM3Gear(4, 2, 2, 22.2f, 10.7f, 19.1f),
+            new DM3Gear(5, 3, 1, 25.0f, 12.0f, 21.5f),
+            new DM3Gear(6, 3, 2, 33.3f, 16.0f, 28.6f),
+            new DM3Gear(7, 2, 3, 44.4f, 21.3f, 38.2f),
+            new DM3Gear(8, 3, 3, 66.7f, 32.0f, 66.7f)
         };
+
+        private const float HighRpmSafetyUpshift = 930.0f;
+        private const float MaxDownshiftTargetRpmFrac = 0.80f;
+        private const float LightSkipLoadThreshold = 0.30f;
 
         private readonly AIEngineer _engineer;
         private readonly TrainCar _trainCar;
@@ -56,6 +65,7 @@ namespace AITraffic.Driver
 
         private Port _portGearboxA;
         private Port _portGearboxB;
+        private Port _portEngineRpm;
         private bool _initialized = false;
 
         private float _shiftCooldown = 0.0f;
@@ -103,25 +113,29 @@ namespace AITraffic.Driver
                     simFlow.TryGetPort("gearInputA.CONTROL_EXT_IN", out _portGearboxA);
                     simFlow.TryGetPort("gearInputB.CONTROL_EXT_IN", out _portGearboxB);
 
-                    if (_portGearboxA == null || _portGearboxB == null)
+                    var allPorts = simFlow.AllPorts;
+                    if (allPorts != null)
                     {
-                        var allPorts = simFlow.AllPorts;
-                        if (allPorts != null)
+                        for (int i = 0; i < allPorts.Count; i++)
                         {
-                            for (int i = 0; i < allPorts.Count; i++)
-                            {
-                                var port = allPorts[i];
-                                if (port == null || string.IsNullOrEmpty(port.id)) continue;
+                            var port = allPorts[i];
+                            if (port == null || string.IsNullOrEmpty(port.id)) continue;
 
-                                string lower = port.id.ToLowerInvariant();
-                                if (_portGearboxA == null && (lower.Contains("gearinputa") || lower.Contains("gearboxa")) && lower.Contains("ext_in"))
-                                {
-                                    _portGearboxA = port;
-                                }
-                                else if (_portGearboxB == null && (lower.Contains("gearinputb") || lower.Contains("gearboxb")) && lower.Contains("ext_in"))
-                                {
-                                    _portGearboxB = port;
-                                }
+                            string lower = port.id.ToLowerInvariant();
+                            if (_portGearboxA == null && (lower.Contains("gearinputa") || lower.Contains("gearboxa")) && lower.Contains("ext_in"))
+                            {
+                                _portGearboxA = port;
+                            }
+                            else if (_portGearboxB == null && (lower.Contains("gearinputb") || lower.Contains("gearboxb")) && lower.Contains("ext_in"))
+                            {
+                                _portGearboxB = port;
+                            }
+                            else if (_portEngineRpm == null
+                                && (lower.Contains("engine_rpm") || lower.Contains("enginerpm") || lower.EndsWith(".rpm"))
+                                && !lower.Contains("max") && !lower.Contains("min") && !lower.Contains("limit")
+                                && !lower.Contains("normalized") && !lower.Contains("ext_in"))
+                            {
+                                _portEngineRpm = port;
                             }
                         }
                     }
@@ -209,8 +223,8 @@ namespace AITraffic.Driver
             float targetKmh = _engineer != null ? _engineer.TargetSpeedKmh : 0.0f;
             float brakeAmt = _engineer != null ? _engineer.CurrentTrainBrake : 0.0f;
 
-            // 4. Rest Gear (A1-B1) Management at Standstill / Braking (no dummy 0->1 shift needed on launch)
-            if (targetKmh <= 0.5f || (targetKmh <= 1.0f && speedKmh < 1.5f && brakeAmt > 0.15f))
+            // 4. Rest Gear (A1-B1) Management at Standstill / Low-Speed Braking (never snap to 1-1 while rolling >= 1.5 km/h)
+            if (speedKmh < 1.5f && (targetKmh <= 0.5f || (targetKmh <= 1.0f && brakeAmt > 0.15f)))
             {
                 if ((IsInNeutral || CurrentGearIndex != 1 || CurrentGearA != 1 || CurrentGearB != 1) && _shiftCooldown <= 0.0f)
                 {
@@ -232,6 +246,42 @@ namespace AITraffic.Driver
             }
         }
 
+        private float ComputeLoadFactor(float speedKmh, float targetKmh)
+        {
+            if (_engineer == null || _trainCar == null)
+            {
+                return 0.5f;
+            }
+
+            // Active hill-launch escalation or wheel slip holds heavy-load sequential shifting ([AIE-21]).
+            if (_engineer.IsHillStarting || _engineer.HillStage != AIEngineer.HillLaunchStage.None || _engineer.IsWheelSlipping)
+            {
+                return 1.0f;
+            }
+
+            float travelDir = (_engineer.CommandedReverser != 0f) ? _engineer.CommandedReverser
+                : ((_engineer.DesiredReverser != 0f) ? _engineer.DesiredReverser : _engineer.TargetDirection);
+            travelDir = (Mathf.Abs(travelDir) < 0.1f) ? 1.0f : Mathf.Sign(travelDir);
+
+            float gradeSin = Vector3.Dot(_trainCar.transform.forward * travelDir, Vector3.up);
+            float massTons = Mathf.Max(40.0f, _engineer.ConsistTotalMassTons);
+            float massKg = massTons * 1000.0f;
+
+            float speedDeficit = Mathf.Max(0.0f, targetKmh - speedKmh);
+            float accelReserve = Mathf.Clamp01(speedDeficit / 5.0f) * 0.15f;
+            float reqForceN = Mathf.Max(0.0f, massKg * (9.81f * (gradeSin + 0.002f) + accelReserve));
+
+            // 110 kN mid-gear continuous effort reference (160 kN is stall tractive effort in 1-1)
+            float tractiveLoad = Mathf.Clamp01(reqForceN / 110000.0f);
+            float massBaseline = Mathf.Clamp01((massTons - 65.0f) / 400.0f) * 0.35f;
+            float gradePenalty = Mathf.Clamp01(Mathf.Max(0.0f, gradeSin) / 0.025f) * 0.35f;
+            float downhillRelief = (gradeSin < -0.003f)
+                ? Mathf.Clamp01((-gradeSin - 0.003f) / 0.015f) * 0.35f
+                : 0.0f;
+
+            return Mathf.Clamp01(Mathf.Max(tractiveLoad, massBaseline + gradePenalty) - downhillRelief);
+        }
+
         private int DetermineIdealGear(float speedKmh, float targetKmh)
         {
             if (targetKmh <= 0.1f && speedKmh < 3.0f)
@@ -241,44 +291,99 @@ namespace AITraffic.Driver
 
             int current = CurrentGearIndex;
             if (current <= 0) current = 1;
+            if (current > s_gearTable.Length) current = s_gearTable.Length;
 
-            // CRITICAL INVARIANT [AIE-21]: no gear change at a standstill. Gear 1 has UpshiftKmh == 0.0f, so
-            // `speedKmh >= curDef.UpshiftKmh` is trivially true at 0 km/h and the controller upshifts the moment the
-            // train stops — the mechanical half of the Issue 3 loop. Downshifting is likewise pointless while the
-            // wheels are not turning; the neutral-management branch above already covers a genuine stop.
+            // CRITICAL INVARIANT [AIE-21]: no gear change at a standstill. Gear 1 must not upshift while
+            // stationary or creeping below 0.5 km/h, and downshifting while wheels are stopped is pointless.
             if (speedKmh < 0.5f)
             {
                 return current;
             }
 
-            // Cap maximum gear so the DM3 does not upshift beyond target line speed
-            int maxAllowedGear = s_gearTable.Length;
-            for (int i = 0; i < s_gearTable.Length; i++)
+            float loadFactor = ComputeLoadFactor(speedKmh, targetKmh);
+            float upshiftFrac = Mathf.Lerp(0.62f, 0.86f, loadFactor);
+            float downshiftFrac = Mathf.Lerp(0.30f, 0.48f, loadFactor);
+            float minCruiseFrac = Mathf.Lerp(0.42f, 0.58f, loadFactor);
+
+            // Cap maximum gear so the DM3 does not upshift into a gear that would lug at targetKmh
+            int maxAllowedGear = 1;
+            for (int i = s_gearTable.Length - 1; i >= 0; i--)
             {
-                if (targetKmh <= s_gearTable[i].UpshiftKmh + 2.0f)
+                var g = s_gearTable[i];
+                float minTargetForGear = Mathf.Max(g.MaxSpeedKmh * minCruiseFrac, g.MaxSpeedKmh * downshiftFrac + 2.0f);
+                if (targetKmh >= minTargetForGear)
                 {
-                    maxAllowedGear = s_gearTable[i].GearNumber;
+                    maxAllowedGear = g.GearNumber;
                     break;
                 }
             }
 
-            // Check for upshift
-            if (current < maxAllowedGear)
+            var curDef = s_gearTable[current - 1];
+
+            bool isBraking = _engineer != null &&
+                (_engineer.State == EngineState.Braking || _engineer.CurrentTrainBrake > 0.10f || _engineer.CommandedTrainBrake > 0.10f);
+            bool canUpshift = !isBraking && targetKmh > 1.5f;
+
+            // 1. Check for upshift (load-scaled speed threshold OR high-RPM fluid-coupling safety ceiling)
+            if (canUpshift && current < maxAllowedGear)
             {
-                var curDef = s_gearTable[current - 1];
-                if (speedKmh >= curDef.UpshiftKmh)
+                float upshiftKmh = curDef.MaxSpeedKmh * upshiftFrac;
+                bool liveHighRpm = _portEngineRpm != null
+                    && _portEngineRpm.Value >= HighRpmSafetyUpshift
+                    && speedKmh >= curDef.MaxSpeedKmh * 0.72f
+                    && (_engineer == null || (!_engineer.IsHillStarting && _engineer.HillStage == AIEngineer.HillLaunchStage.None));
+
+                if (speedKmh >= upshiftKmh || liveHighRpm)
                 {
+                    // Skip redundant intermediate gears under light load / flat / downhill
+                    if (loadFactor < LightSkipLoadThreshold)
+                    {
+                        float minLandingFrac = Mathf.Lerp(0.37f, 0.50f, loadFactor / LightSkipLoadThreshold);
+                        int bestSkipGear = current + 1;
+                        for (int i = current; i < maxAllowedGear; i++)
+                        {
+                            var cand = s_gearTable[i];
+                            if (speedKmh / cand.MaxSpeedKmh >= minLandingFrac)
+                            {
+                                bestSkipGear = cand.GearNumber;
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                        return bestSkipGear;
+                    }
                     return current + 1;
                 }
             }
 
-            // Check for downshift (wide hysteresis prevents hunting when speed drops during shifts)
+            // 2. Check for downshift (load-dependent minimum RPM + strict 80% target-gear overspeed guard)
             if (current > 1)
             {
-                var curDef = s_gearTable[current - 1];
-                if (speedKmh < curDef.DownshiftKmh)
+                float downshiftKmh = curDef.MaxSpeedKmh * downshiftFrac;
+                bool belowTargetFloor = current > maxAllowedGear
+                    && targetKmh <= 1.0f
+                    && speedKmh <= s_gearTable[current - 2].MaxSpeedKmh * MaxDownshiftTargetRpmFrac;
+
+                if (speedKmh < downshiftKmh || belowTargetFloor)
                 {
-                    return current - 1;
+                    for (int i = current - 2; i >= 0; i--)
+                    {
+                        var cand = s_gearTable[i];
+                        bool safeNoOverrev = speedKmh <= cand.MaxSpeedKmh * MaxDownshiftTargetRpmFrac;
+                        bool aboveFloor = (i == 0) || (speedKmh >= cand.MaxSpeedKmh * downshiftFrac);
+                        if (safeNoOverrev && aboveFloor)
+                        {
+                            return cand.GearNumber;
+                        }
+                    }
+
+                    var prevDef = s_gearTable[current - 2];
+                    if (speedKmh <= prevDef.MaxSpeedKmh * 0.90f)
+                    {
+                        return current - 1;
+                    }
                 }
             }
 
@@ -298,6 +403,14 @@ namespace AITraffic.Driver
             if (_engineer != null && _engineer.ThrottlePID != null)
             {
                 _engineer.ThrottlePID.Reset();
+            }
+
+            if (Main.IsDebugLoggingEnabled && _engineer != null)
+            {
+                var targetDef = s_gearTable[targetGear - 1];
+                Main.LogDebug(string.Format("[DM3Transmission] '{0}' shifting {1} -> {2} (A{3}-B{4}) at {5:F1} km/h (target {6:F1} km/h).",
+                    _engineer.LocoId, CurrentGearIndex, targetGear, targetDef.GearA, targetDef.GearB,
+                    _engineer.CurrentSpeedKmh, _engineer.TargetSpeedKmh));
             }
         }
 
