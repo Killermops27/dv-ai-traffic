@@ -1207,13 +1207,29 @@ namespace AITraffic.Workers
         /// Automatically selects the best available arrival track at the destination station
         /// that has sufficient physical length to clear the entire consist and is currently unoccupied.
         /// </summary>
-        public RailTrack SelectBestArrivalTrack(StationController station, float requiredLength, RailTrack originTrack, TrainCar leadLoco = null)
+        // CRITICAL INVARIANT [WRK-14]: Intermediate set-out stops require double-ended (through) sidings
+        // so the lead locomotive + retained cut can depart forward without being trapped behind the dropped cars.
+        public static bool IsDoubleEndedTrack(RailTrack track)
         {
-            TurnaroundPlan unusedPlan;
-            return SelectBestArrivalTrack(station, requiredLength, originTrack, leadLoco, out unusedPlan, true);
+            if (track == null) return false;
+            if (RailGraph.Instance != null && RailGraph.Instance.IsInitialized)
+            {
+                RailEdge edge = RailGraph.Instance.GetEdge(track);
+                if (edge != null && edge.FromNode != null && edge.ToNode != null)
+                {
+                    return !edge.FromNode.IsDeadEnd && !edge.ToNode.IsDeadEnd;
+                }
+            }
+            return track.inJunction != null && track.outJunction != null;
         }
 
-        public RailTrack SelectBestArrivalTrack(StationController station, float requiredLength, RailTrack originTrack, TrainCar leadLoco, out TurnaroundPlan resolvedPlan, bool allowSyncTurnaroundFallback = true)
+        public RailTrack SelectBestArrivalTrack(StationController station, float requiredLength, RailTrack originTrack, TrainCar leadLoco = null, bool requireDoubleEnded = false)
+        {
+            TurnaroundPlan unusedPlan;
+            return SelectBestArrivalTrack(station, requiredLength, originTrack, leadLoco, out unusedPlan, true, requireDoubleEnded);
+        }
+
+        public RailTrack SelectBestArrivalTrack(StationController station, float requiredLength, RailTrack originTrack, TrainCar leadLoco, out TurnaroundPlan resolvedPlan, bool allowSyncTurnaroundFallback = true, bool requireDoubleEnded = false)
         {
             resolvedPlan = null;
             if (station == null || station.AllStationTracks == null || station.AllStationTracks.Count == 0)
@@ -1287,6 +1303,7 @@ namespace AITraffic.Workers
             {
                 var track = candidates[i];
                 if (track == null || track.curve == null) continue;
+                if (requireDoubleEnded && !IsDoubleEndedTrack(track)) continue;
 
                 if (track.curve.length >= bufferLength && !TrafficScheduler.IsTrackOccupied(track))
                 {
@@ -1340,6 +1357,7 @@ namespace AITraffic.Workers
                 {
                     var track = candidates[i];
                     if (track == null || track.curve == null) continue;
+                    if (requireDoubleEnded && !IsDoubleEndedTrack(track)) continue;
 
                     if (!TrafficScheduler.IsTrackOccupied(track))
                     {
@@ -1516,6 +1534,8 @@ namespace AITraffic.Workers
                 if (t != null && (t.Engineer == engineer || t.LeadLocomotive == engineer.TrainCar))
                 {
                     if (!t.HasRemainingLegs) return false;
+                    // CRITICAL INVARIANT [WRK-14]: Keep prime mover running while an intermediate set-out is pending/active so compressor can recharge retained brake pipe even on DwellSeconds < 0f holds.
+                    if (t.CurrentLeg != null && t.CurrentLeg.SetOutCutCount > 0 && !t.CurrentLeg.SetOutCompleted) return true;
                     // Infinite hold at intermediate waypoint (DwellSeconds < 0f) shuts down the prime mover until Radio Resume
                     if (t.CurrentLeg != null && t.CurrentLeg.DwellSeconds < 0f) return false;
                     return true;
@@ -1839,6 +1859,11 @@ namespace AITraffic.Workers
             if (requestedLegs.Count == 1)
             {
                 var single = requestedLegs[0];
+                if (single != null && single.SetOutCutCount > 0)
+                {
+                    statusMessage = "Set-outs are only supported on intermediate stops in multi-leg itineraries!";
+                    return false;
+                }
                 return HireDriverForAtoB(
                     leadLoco,
                     single != null ? single.DestinationStation : null,
@@ -1865,6 +1890,46 @@ namespace AITraffic.Workers
             float totalLength;
             float totalMass;
             GetConsistMetrics(leadLoco, out consist, out totalLength, out totalMass);
+
+            // CRITICAL INVARIANT [WRK-14]: Validate cumulative intermediate set-out counts against physical trailing wagon count
+            // via coupler-chain walk (never assuming trainset.cars index order, and rejecting final-leg or mid-train set-outs).
+            int totalRequestedSetOuts = 0;
+            for (int i = 0; i < requestedLegs.Count; i++)
+            {
+                var req = requestedLegs[i];
+                if (req == null) continue;
+                if (req.SetOutCutCount < 0)
+                {
+                    statusMessage = string.Format("Leg {0}: Invalid negative set-out car count!", i + 1);
+                    return false;
+                }
+                if (i == requestedLegs.Count - 1 && req.SetOutCutCount > 0)
+                {
+                    statusMessage = "Set-outs are only supported on intermediate stops, not the final destination!";
+                    return false;
+                }
+                totalRequestedSetOuts += req.SetOutCutCount;
+            }
+
+            var projectedRemainingWagons = new List<TrainCar>();
+            if (totalRequestedSetOuts > 0)
+            {
+                var locoSetCheck = new List<TrainCar>();
+                Coupler unusedLocoC, unusedFirstWagonC, unusedTailFreeC;
+                TrainCar unusedTailCar;
+                if (!AIEngineer.TryExtractHeadEndLocoSet(leadLoco, locoSetCheck, projectedRemainingWagons,
+                    out unusedLocoC, out unusedFirstWagonC, out unusedTailCar, out unusedTailFreeC))
+                {
+                    statusMessage = "Intermediate set-outs require the lead locomotive(s) at the head end of the consist!";
+                    return false;
+                }
+                if (totalRequestedSetOuts > projectedRemainingWagons.Count)
+                {
+                    statusMessage = string.Format("Cannot set out {0} cars: consist only has {1} trailing wagon(s) behind the locomotive(s)!",
+                        totalRequestedSetOuts, projectedRemainingWagons.Count);
+                    return false;
+                }
+            }
 
             RailTrack initialOriginTrack = GetCurrentTrack(leadLoco);
             if (initialOriginTrack == null)
@@ -1897,6 +1962,8 @@ namespace AITraffic.Workers
 
             RailTrack currentLegOriginTrack = initialOriginTrack;
             StationController currentLegOriginStation = initialOriginStation;
+            float projectedLength = totalLength;
+            float projectedMass = totalMass;
 
             for (int i = 0; i < requestedLegs.Count; i++)
             {
@@ -1907,26 +1974,43 @@ namespace AITraffic.Workers
                     return false;
                 }
 
+                bool isIntermediateSetOut = (i < requestedLegs.Count - 1 && req.SetOutCutCount > 0);
                 RailTrack legDestTrack = req.IsAutoSelectedTrack ? null : req.DestinationTrack;
                 bool isAuto = (legDestTrack == null);
                 if (isAuto)
                 {
-                    legDestTrack = SelectBestArrivalTrack(req.DestinationStation, totalLength, currentLegOriginTrack, i == 0 ? leadLoco : null);
+                    legDestTrack = SelectBestArrivalTrack(req.DestinationStation, projectedLength, currentLegOriginTrack, i == 0 ? leadLoco : null, isIntermediateSetOut);
+                }
+                else if (isIntermediateSetOut && !IsDoubleEndedTrack(legDestTrack))
+                {
+                    statusMessage = string.Format("Leg {0}: Intermediate set-out requires a double-ended (through) siding — dead-end track '{1}' would trap the locomotive!",
+                        i + 1, legDestTrack.name);
+                    return false;
                 }
 
                 if (legDestTrack == null)
                 {
-                    statusMessage = string.Format("Leg {0}: No suitable arrival track found at {1}!",
-                        i + 1, req.DestinationStation.stationInfo != null ? req.DestinationStation.stationInfo.Name : "destination");
+                    statusMessage = isIntermediateSetOut
+                        ? string.Format("Leg {0}: No suitable double-ended set-out siding found at {1}!",
+                            i + 1, req.DestinationStation.stationInfo != null ? req.DestinationStation.stationInfo.Name : "destination")
+                        : string.Format("Leg {0}: No suitable arrival track found at {1}!",
+                            i + 1, req.DestinationStation.stationInfo != null ? req.DestinationStation.stationInfo.Name : "destination");
                     return false;
                 }
 
+                pathOptions.ConsistLength = Mathf.Max(12f, projectedLength);
                 RailPath legPath;
                 if (i == 0)
                 {
                     FindWorkerRouteWithTurnaround(pathfinder, currentLegOriginTrack, legDestTrack, leadLoco, pathOptions, out firstTurnaroundPlan, true);
                     legPath = (firstTurnaroundPlan != null) ? firstTurnaroundPlan.EffectiveDeparturePath : null;
                     firstLegPath = legPath;
+                    // If Leg 0 runs around, locomotive couples to the opposite end, reversing which wagons sit at the tail on arrival
+                    if (projectedRemainingWagons.Count > 1 && firstTurnaroundPlan != null
+                        && (firstTurnaroundPlan.Kind == TurnaroundKind.RunAround || firstTurnaroundPlan.Kind == TurnaroundKind.ReverseShoveToLoop))
+                    {
+                        projectedRemainingWagons.Reverse();
+                    }
                 }
                 else
                 {
@@ -1942,11 +2026,12 @@ namespace AITraffic.Workers
                 }
 
                 double legFee = (i == 0)
-                    ? CalculateHiringFee(legPath.TotalDistance, totalMass)
-                    : CalculateLegVariableFee(legPath.TotalDistance, totalMass);
+                    ? CalculateHiringFee(legPath.TotalDistance, projectedMass)
+                    : CalculateLegVariableFee(legPath.TotalDistance, projectedMass);
 
                 totalFee += legFee;
 
+                float legDwell = (req.DwellSeconds < 0f || req.DwellSeconds > 0f) ? req.DwellSeconds : 5.0f;
                 validatedLegs.Add(new ItineraryLeg(
                     i,
                     currentLegOriginStation,
@@ -1956,8 +2041,27 @@ namespace AITraffic.Workers
                     isAuto,
                     legPath.TotalDistance,
                     legFee,
-                    req.DwellSeconds > 0f ? req.DwellSeconds : 5.0f,
-                    i == 0 ? ItineraryLegStatus.EnRoute : ItineraryLegStatus.Pending));
+                    legDwell,
+                    i == 0 ? ItineraryLegStatus.EnRoute : ItineraryLegStatus.Pending,
+                    req.SetOutCutCount));
+
+                // Subtract trailing set-out cut length & mass for subsequent legs' pricing and arrival track sizing
+                if (isIntermediateSetOut && projectedRemainingWagons.Count >= req.SetOutCutCount)
+                {
+                    for (int dropIdx = 0; dropIdx < req.SetOutCutCount; dropIdx++)
+                    {
+                        int tailIdx = projectedRemainingWagons.Count - 1;
+                        var dropCar = projectedRemainingWagons[tailIdx];
+                        projectedRemainingWagons.RemoveAt(tailIdx);
+                        if (dropCar != null)
+                        {
+                            float carLen = dropCar.InterCouplerDistance > 0f ? dropCar.InterCouplerDistance : 15f;
+                            float carMassTons = ((dropCar.massController != null && dropCar.massController.TotalMass > 0f) ? dropCar.massController.TotalMass : 40000f) / 1000f;
+                            projectedLength = Mathf.Max(12f, projectedLength - carLen);
+                            projectedMass = Mathf.Max(10f, projectedMass - carMassTons);
+                        }
+                    }
+                }
 
                 currentLegOriginStation = req.DestinationStation;
                 currentLegOriginTrack = legDestTrack;
@@ -2215,6 +2319,107 @@ namespace AITraffic.Workers
             }
         }
 
+        // CRITICAL INVARIANT [WRK-03, WRK-04, WRK-14]: Immediate per-car teardown for cars set out at intermediate sidings.
+        // Removes EOT/lighting, restores damage vulnerability, drops active-task membership (freeing switch interlocking),
+        // and records cars in DroppedCars so IsTrainCarInAnyWorkerTask preserves despawn/yard safety.
+        public void CompleteConsistSetOutTeardown(AIEngineer engineer, List<TrainCar> keptConsist, List<TrainCar> droppedCars)
+        {
+            if (droppedCars != null)
+            {
+                for (int i = 0; i < droppedCars.Count; i++)
+                {
+                    var c = droppedCars[i];
+                    if (c == null) continue;
+                    AILocomotiveLighting.CleanupDetachedCarLighting(c);
+                    TrainSpawner.ApplyAIDamageImmunity(c, false);
+                    AITraffic.Compat.AIDamageImmunityPatches.UnregisterAISimComponents(c);
+                }
+            }
+
+            AtoBHaulTask task = FindActiveTaskForEngineer(engineer);
+            if (task == null) return;
+
+            task.UpdateConsistList(keptConsist);
+            task.RecordDroppedCars(droppedCars);
+            if (task.CurrentLeg != null)
+            {
+                task.CurrentLeg.SetOutCompleted = true;
+            }
+            if (Main.Settings != null && Main.Settings.AIDamageImmunity && keptConsist != null)
+            {
+                for (int i = 0; i < keptConsist.Count; i++)
+                {
+                    if (keptConsist[i] != null) TrainSpawner.ApplyAIDamageImmunity(keptConsist[i], true);
+                }
+            }
+
+            int dropCount = (droppedCars != null) ? droppedCars.Count : 0;
+            task.StatusMessage = string.Format("Set out {0} car(s) — verifying brake pipe...", dropCount);
+
+            if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+            {
+                string locoId = task.LeadLocomotive != null ? ModCompatManager.GetCarId(task.LeadLocomotive) : "Consist";
+                Main.ModEntry.Logger.Log(string.Format("[WorkerManager] Set-out teardown on '{0}': dropped {1} car(s), retained {2} car(s).",
+                    locoId, dropCount, keptConsist != null ? keptConsist.Count : 0));
+            }
+        }
+
+        public void OnConsistSetOutFinished(AIEngineer engineer, int droppedCount, int keptCount)
+        {
+            AtoBHaulTask task = FindActiveTaskForEngineer(engineer);
+            if (task == null) return;
+
+            bool isInfiniteHold = task.CurrentLeg != null && task.CurrentLeg.DwellSeconds < 0f;
+            float dwell = (task.CurrentLeg != null && task.CurrentLeg.DwellSeconds > 0f)
+                ? task.CurrentLeg.DwellSeconds
+                : 5.0f;
+
+            task.Status = HaulTaskStatus.WaitingAtIntermediate;
+            task.IntermediateDwellExpireTime = isInfiniteHold ? float.PositiveInfinity : (Time.time + dwell);
+            task.HasBroadcastBlockedAlert = false;
+
+            string stopName = (task.DestinationStation != null && task.DestinationStation.stationInfo != null)
+                ? task.DestinationStation.stationInfo.Name
+                : "Waypoint";
+            string locoName = task.LeadLocomotive != null ? ModCompatManager.GetCarId(task.LeadLocomotive) : "Consist";
+
+            if (isInfiniteHold)
+            {
+                task.StatusMessage = string.Format("Set out {0}c at {1} ({2}c left) - Engine Off (Radio Resume)",
+                    droppedCount, stopName, keptCount);
+                ShowToast(string.Format("AI Worker ({0}) set out {1} car(s) at {2} ({3} remaining). Engine shut down; awaiting Comms Radio Resume.",
+                    locoName, droppedCount, stopName, keptCount), "[AI Worker Dispatcher]", 10f);
+            }
+            else
+            {
+                task.StatusMessage = string.Format("Set out {0}c at {1} ({2}c left, departing in {3:F0}s)",
+                    droppedCount, stopName, keptCount, dwell);
+                ShowToast(string.Format("AI Worker ({0}) set out {1} car(s) at {2} — proceeding with {3} car(s) in {4:F0}s.",
+                    locoName, droppedCount, stopName, keptCount, dwell));
+            }
+        }
+
+        public void NotifyWorkerSetOutClearanceBlocked(AIEngineer engineer, string reason)
+        {
+            AtoBHaulTask task = FindActiveTaskForEngineer(engineer);
+            if (task == null) return;
+
+            task.HasBroadcastBlockedAlert = true;
+            string stopName = (task.DestinationStation != null && task.DestinationStation.stationInfo != null)
+                ? task.DestinationStation.stationInfo.Name
+                : "Waypoint";
+            string locoId = task.LeadLocomotive != null ? ModCompatManager.GetCarId(task.LeadLocomotive) : "Consist";
+            string msgReason = !string.IsNullOrEmpty(reason) ? reason : "Set-out cut fouls siding switch";
+
+            task.StatusMessage = "Set-out hold: " + msgReason;
+            ShowToast(
+                string.Format("Worker {0} at {1} cannot uncouple: {2}. Nudge forward in Co-Pilot or open Comms Radio [AI WORKER].",
+                    locoId, stopName, msgReason),
+                "[AI Worker Alert]",
+                12f,
+                playWarningSound: true);
+        }
+
         public void CancelTask(AtoBHaulTask task)
         {
             if (task == null) return;
@@ -2252,8 +2457,18 @@ namespace AITraffic.Workers
                     {
                         parkedSnapshot = new List<TrainCar>(task.Engineer.RunAroundParkedCars);
                     }
+                    if (task.Engineer.SetOutDroppedCars != null && task.Engineer.SetOutDroppedCars.Count > 0)
+                    {
+                        if (parkedSnapshot == null) parkedSnapshot = new List<TrainCar>();
+                        for (int s = 0; s < task.Engineer.SetOutDroppedCars.Count; s++)
+                        {
+                            var sc = task.Engineer.SetOutDroppedCars[s];
+                            if (sc != null && !parkedSnapshot.Contains(sc)) parkedSnapshot.Add(sc);
+                        }
+                    }
                     task.Engineer.OnTerminusArrival -= HandleTaskTerminusArrival;
                     leftUncoupledWagons = task.Engineer.AbortTurnaroundForCancel();
+                    if (task.Engineer.AbortSetOutForCancel()) leftUncoupledWagons = true;
                     task.Engineer.EmergencyStop();
                     TrafficManager.Instance.UnregisterEngineer(task.Engineer);
                     UnityEngine.Object.Destroy(task.Engineer);
@@ -2268,7 +2483,17 @@ namespace AITraffic.Workers
                         {
                             parkedSnapshot = new List<TrainCar>(remEng.RunAroundParkedCars);
                         }
+                        if (remEng.SetOutDroppedCars != null && remEng.SetOutDroppedCars.Count > 0)
+                        {
+                            if (parkedSnapshot == null) parkedSnapshot = new List<TrainCar>();
+                            for (int s = 0; s < remEng.SetOutDroppedCars.Count; s++)
+                            {
+                                var sc = remEng.SetOutDroppedCars[s];
+                                if (sc != null && !parkedSnapshot.Contains(sc)) parkedSnapshot.Add(sc);
+                            }
+                        }
                         leftUncoupledWagons = remEng.AbortTurnaroundForCancel();
+                        if (remEng.AbortSetOutForCancel()) leftUncoupledWagons = true;
                         TrafficManager.Instance.UnregisterEngineer(remEng);
                         UnityEngine.Object.Destroy(remEng);
                     }
@@ -2368,6 +2593,7 @@ namespace AITraffic.Workers
                     if (task == null) continue;
                     if (task.LeadLocomotive == car) return true;
                     if (task.Consist != null && task.Consist.Contains(car)) return true;
+                    if (task.DroppedCars != null && task.DroppedCars.Contains(car)) return true;
                     if (task.Engineer != null && task.Engineer.RunAroundParkedCars != null)
                     {
                         var parked = task.Engineer.RunAroundParkedCars;
@@ -2387,6 +2613,7 @@ namespace AITraffic.Workers
                     if (task == null) continue;
                     if (task.LeadLocomotive == car) return true;
                     if (task.Consist != null && task.Consist.Contains(car)) return true;
+                    if (task.DroppedCars != null && task.DroppedCars.Contains(car)) return true;
                 }
             }
 
@@ -2432,17 +2659,40 @@ namespace AITraffic.Workers
                 // CRITICAL INVARIANT [WRK-07]: Intermediate leg completion transitions to WaitingAtIntermediate without destroying AIEngineer or shutting down engine (unless DwellSeconds < 0f infinite hold)
                 if (matchedTask.HasRemainingLegs && matchedTask.Status != HaulTaskStatus.WaitingAtIntermediate)
                 {
+                    string stopName = matchedTask.DestinationStation != null && matchedTask.DestinationStation.stationInfo != null
+                        ? matchedTask.DestinationStation.stationInfo.Name
+                        : "Waypoint";
+                    string locoName = matchedTask.LeadLocomotive != null ? ModCompatManager.GetCarId(matchedTask.LeadLocomotive) : "Consist";
+
+                    // CRITICAL INVARIANT [WRK-14]: Execute intermediate rear-cut set-out before starting leg dwell timer
+                    int setOutCount = (matchedTask.CurrentLeg != null && !matchedTask.CurrentLeg.SetOutCompleted)
+                        ? matchedTask.CurrentLeg.SetOutCutCount
+                        : 0;
+                    if (setOutCount > 0 && engineer != null)
+                    {
+                        matchedTask.Status = HaulTaskStatus.WaitingAtIntermediate;
+                        matchedTask.IntermediateDwellExpireTime = float.PositiveInfinity;
+                        if (engineer.InitiateConsistSetOut(setOutCount, matchedTask.DestinationTrack))
+                        {
+                            matchedTask.StatusMessage = string.Format("Setting out rear {0} car(s) at {1}...", setOutCount, stopName);
+                            ShowToast(string.Format("AI Worker ({0}) arrived at {1} (Leg {2}/{3}) — setting out rear {4} car(s)...",
+                                locoName, stopName, matchedTask.CurrentLegIndex + 1, matchedTask.Legs.Count, setOutCount));
+                            return;
+                        }
+                        if (matchedTask.CurrentLeg != null)
+                        {
+                            matchedTask.CurrentLeg.SetOutCompleted = true;
+                        }
+                        ShowToast(string.Format("AI Worker ({0}) could not set out {1} car(s) at {2} (consist mismatch) — continuing dwell.",
+                            locoName, setOutCount, stopName), "[AI Worker Alert]", 10f, playWarningSound: true);
+                    }
+
                     bool isInfiniteHold = matchedTask.CurrentLeg != null && matchedTask.CurrentLeg.DwellSeconds < 0f;
                     float dwell = (matchedTask.CurrentLeg != null && matchedTask.CurrentLeg.DwellSeconds > 0f)
                         ? matchedTask.CurrentLeg.DwellSeconds
                         : 5.0f;
                     matchedTask.Status = HaulTaskStatus.WaitingAtIntermediate;
                     matchedTask.IntermediateDwellExpireTime = isInfiniteHold ? float.PositiveInfinity : (Time.time + dwell);
-
-                    string stopName = matchedTask.DestinationStation != null && matchedTask.DestinationStation.stationInfo != null
-                        ? matchedTask.DestinationStation.stationInfo.Name
-                        : "Waypoint";
-                    string locoName = matchedTask.LeadLocomotive != null ? ModCompatManager.GetCarId(matchedTask.LeadLocomotive) : "Consist";
 
                     if (isInfiniteHold)
                     {
@@ -2668,9 +2918,10 @@ namespace AITraffic.Workers
             }
             if (storedTrack == null || nextLeg.IsAutoSelectedTrack)
             {
-                // [WRK-05] tiered/proximity-sorted, zero pathfinding; the output list MUST be allocated here (Collect returns early on null).
+                // [WRK-05, WRK-14] tiered/proximity-sorted, zero pathfinding; require double-ended tracks when nextLeg is an intermediate set-out stop.
+                bool nextRequiresDoubleEnded = (nextIdx < task.Legs.Count - 1 && nextLeg.SetOutCutCount > 0);
                 var alternates = new List<RailTrack>();
-                CollectWorkerArrivalCandidates(nextLeg.DestinationStation, totalLen, storedTrack, alternates);
+                CollectWorkerArrivalCandidates(nextLeg.DestinationStation, totalLen, storedTrack, alternates, nextRequiresDoubleEnded);
                 candidates.AddRange(alternates);
             }
             candidates.RemoveAll(c => c == null || c == originTrack);
@@ -3214,6 +3465,22 @@ namespace AITraffic.Workers
 
             if (task.Status == HaulTaskStatus.WaitingAtIntermediate)
             {
+                // CRITICAL INVARIANT [WRK-14]: While an intermediate set-out is active, radio Resume re-engages set-out clearance/Co-Pilot instead of skipping the drop.
+                if (task.Engineer != null && task.Engineer.IsSetOutActive)
+                {
+                    task.HasBroadcastBlockedAlert = false;
+                    if (task.Engineer.State == EngineState.PlayerCoPilotStandby)
+                    {
+                        task.Engineer.ResumeAIDriving(true);
+                    }
+                    else
+                    {
+                        task.Engineer.Resume();
+                        ShowToast(string.Format("AI Worker ({0}) resuming intermediate set-out.", locoId));
+                    }
+                    return true;
+                }
+
                 // CRITICAL INVARIANT [WRK-11]: Manual resume failure keeps the task alive in a 15s exit retry hold
                 if (IsIntermediateAdvanceStructurallyImpossible(task))
                 {
@@ -3336,9 +3603,16 @@ namespace AITraffic.Workers
             return station != null;
         }
 
-        // [WRK-05] tiering (transferIn -> storage -> all only if both empty), nearest-first to station office; Pass-1 filter only (length >= consist + 25m, unoccupied).
+        public static bool DoesCurrentLegRequireDoubleEndedTrack(AIEngineer engineer)
+        {
+            var task = FindActiveTaskForEngineer(engineer);
+            return task != null && task.HasRemainingLegs && task.CurrentLeg != null
+                && task.CurrentLeg.SetOutCutCount > 0 && !task.CurrentLeg.SetOutCompleted;
+        }
+
+        // [WRK-05, WRK-14] tiering (transferIn -> storage -> all only if both empty), nearest-first to station office; Pass-1 filter only (length >= consist + 25m, unoccupied, double-ended if required).
         // Pure candidate listing: performs NO pathfinding (routing is async in AIEngineer, [AIE-16]).
-        public static void CollectWorkerArrivalCandidates(StationController station, float requiredLength, RailTrack excludeTrack, List<RailTrack> output)
+        public static void CollectWorkerArrivalCandidates(StationController station, float requiredLength, RailTrack excludeTrack, List<RailTrack> output, bool requireDoubleEnded = false)
         {
             if (output == null) return;
             output.Clear();
@@ -3369,7 +3643,8 @@ namespace AITraffic.Workers
             for (int i = output.Count - 1; i >= 0; i--)
             {
                 var t = output[i];
-                if (t == null || t.curve == null || t == excludeTrack || t.curve.length < bufferLength || TrafficScheduler.IsTrackOccupied(t))
+                if (t == null || t.curve == null || t == excludeTrack || t.curve.length < bufferLength || TrafficScheduler.IsTrackOccupied(t)
+                    || (requireDoubleEnded && !IsDoubleEndedTrack(t)))
                     output.RemoveAt(i);
             }
         }
@@ -3429,7 +3704,7 @@ namespace AITraffic.Workers
 
         public bool RerouteBlockedTask(AtoBHaulTask task)
         {
-            if (task == null || task.Engineer == null || task.LeadLocomotive == null || task.Engineer.IsTurnaroundActive) return false;
+            if (task == null || task.Engineer == null || task.LeadLocomotive == null || task.Engineer.IsTurnaroundActive || task.Engineer.IsSetOutActive) return false;
             if (!task.Engineer.ExecutePrecalculatedWorkerBypass()) return false;
             task.HasBroadcastBlockedAlert = false;
             string locoId = ModCompatManager.GetCarId(task.LeadLocomotive);
@@ -3440,7 +3715,7 @@ namespace AITraffic.Workers
 
         public bool BackupBlockedTaskToSiding(AtoBHaulTask task)
         {
-            if (task == null || task.Engineer == null || task.LeadLocomotive == null || task.Engineer.IsTurnaroundActive) return false;
+            if (task == null || task.Engineer == null || task.LeadLocomotive == null || task.Engineer.IsTurnaroundActive || task.Engineer.IsSetOutActive) return false;
             if (!task.Engineer.ExecuteWorkerTrailingSidingBackup()) return false;
             task.HasBroadcastBlockedAlert = false;
             string locoId = ModCompatManager.GetCarId(task.LeadLocomotive);
@@ -3470,6 +3745,16 @@ namespace AITraffic.Workers
 
                 if (task.Status == HaulTaskStatus.WaitingAtIntermediate)
                 {
+                    // CRITICAL INVARIANT [WRK-14]: Do not advance to the next itinerary leg while an intermediate set-out is executing.
+                    if (task.Engineer != null && task.Engineer.IsSetOutActive)
+                    {
+                        if (!task.Engineer.HasPendingWorkerBlockedAlert)
+                        {
+                            task.HasBroadcastBlockedAlert = false;
+                        }
+                        continue;
+                    }
+
                     // [WRK-12, WRK-13]: an in-flight background search (direct or turnaround) is polled every frame regardless of the dwell timer.
                     if (task.AdvancePathTask != null || task.AdvanceTurnaroundTask != null || Time.time >= task.IntermediateDwellExpireTime)
                     {

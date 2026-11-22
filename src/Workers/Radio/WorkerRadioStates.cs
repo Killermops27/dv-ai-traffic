@@ -951,6 +951,8 @@ namespace AITraffic.Workers.Radio
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsEmergencyStopped) stateTag = "E-STOP";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsRunAroundActive) stateTag = "RUN-AROUND";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsReverseShoveActive) stateTag = "SHOVING";
+                // CRITICAL INVARIANT [WRK-14]: Surface live SET-OUT state in the valley-wide active fleet carousel
+                else if (selectedTask.Engineer != null && selectedTask.Engineer.IsSetOutActive) stateTag = "SET-OUT";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsHoldingAtLoop) stateTag = "HOLD-LOOP";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsWorkerApproachStaging) stateTag = "STAGING";
                 else if (selectedTask.IsInfiniteIntermediateHold) stateTag = "HOLD-WPT";
@@ -960,11 +962,14 @@ namespace AITraffic.Workers.Radio
 
             float speed = selectedTask != null ? selectedTask.CurrentSpeedKmh : 0f;
             float remKm = selectedTask != null ? (selectedTask.RemainingDistance / 1000f) : 0f;
+            string legBadge = (selectedTask != null && selectedTask.IsMultiLeg)
+                ? string.Format(" [L{0}/{1}]", selectedTask.CurrentLegIndex + 1, selectedTask.Legs.Count)
+                : string.Empty;
 
             return new CommsRadioState(
                 string.Format("TRAIN {0}/{1} [{2}]", idx + 1, tasks.Count, stateTag),
-                string.Format("{0}: {1} -> {2}\nSpd: {3:F0} km/h | Rem: {4:F1} km\n{5}",
-                    locoId, origName, destName, speed, remKm,
+                string.Format("{0}: {1} -> {2}{3}\nSpd: {4:F0} km/h | Rem: {5:F1} km\n{6}",
+                    locoId, origName, destName, legBadge, speed, remKm,
                     selectedTask != null ? selectedTask.StatusMessage : ""),
                 selectedTask != null && selectedTask.HasPendingBlockedAlert ? "RESOLVE ALERT" : "INSPECT / CMD",
                 LCDArrowState.Right,
@@ -1066,7 +1071,8 @@ namespace AITraffic.Workers.Radio
             }
 
             string stateInfo = task.Engineer != null ? task.Engineer.State.ToString() : task.Status.ToString();
-            if (task.HasPendingBlockedAlert) stateInfo = "BLOCKED >30s";
+            if (task.Engineer != null && task.Engineer.IsSetOutActive) stateInfo = task.Engineer.SetOutStatusText;
+            else if (task.HasPendingBlockedAlert) stateInfo = "BLOCKED >30s";
             else if (task.Engineer != null && task.Engineer.State == EngineState.PlayerCoPilotStandby) stateInfo = "CO-PILOT STANDBY";
             else if (task.Engineer != null && task.Engineer.IsEmergencyStopped) stateInfo = "E-STOP (MAX BRK)";
             else if (task.Engineer != null && task.Engineer.IsTurnaroundActive) stateInfo = task.Engineer.TurnaroundStatusText;
@@ -1074,10 +1080,16 @@ namespace AITraffic.Workers.Radio
             else if (task.Engineer != null && task.Engineer.IsWorkerApproachStaging) stateInfo = "STAGING (TRACK OCCUPIED)";
             else if (task.IsInfiniteIntermediateHold) stateInfo = "HOLD AT WAYPOINT";
 
+            int dropCount = task.CurrentLegSetOutCount;
+            string detailTitle = task.IsMultiLeg
+                ? string.Format("{0} ({1}c) L{2}/{3}->{4}", locoId, carCount, task.CurrentLegIndex + 1, task.Legs.Count, destName)
+                : string.Format("{0} ({1}c) -> {2}", locoId, carCount, destName);
+            string dropSuffix = (dropCount > 0) ? string.Format(" | Drop:{0}c", dropCount) : string.Empty;
+
             return new CommsRadioState(
-                string.Format("{0} ({1}c) -> {2}", locoId, carCount, destName),
-                string.Format("Trk: {0}\n{1:F0} km/h | {2:F1}km | Sig:{3}\nState: {4}",
-                    trackName, task.CurrentSpeedKmh, task.RemainingDistance / 1000f, sigInfo, stateInfo),
+                detailTitle,
+                string.Format("Trk: {0}{1}\n{2:F0} km/h | {3:F1}km | Sig:{4}\nState: {5}",
+                    trackName, dropSuffix, task.CurrentSpeedKmh, task.RemainingDistance / 1000f, sigInfo, stateInfo),
                 "COMMANDS",
                 LCDArrowState.Right,
                 LEDState.On,
@@ -1173,6 +1185,7 @@ namespace AITraffic.Workers.Radio
             }
 
             bool isCoPilotStandby = task.Engineer != null && task.Engineer.State == EngineState.PlayerCoPilotStandby;
+            bool isSetOutActive = task.Engineer != null && task.Engineer.IsSetOutActive;
             bool needsResume = isCoPilotStandby
                 || task.Status == HaulTaskStatus.WaitingAtIntermediate
                 || (task.Engineer != null && (task.Engineer.IsEmergencyStopped || task.Engineer.IsHoldingAtLoop || task.Engineer.HoldAtNextLoopRequested));
@@ -1185,7 +1198,10 @@ namespace AITraffic.Workers.Radio
             {
                 options.Add(CommandOption.BlockedMenu);
             }
-            options.Add(CommandOption.HoldAtNextLoop);
+            if (!isSetOutActive)
+            {
+                options.Add(CommandOption.HoldAtNextLoop);
+            }
             options.Add(CommandOption.EmergencyStop);
             if (!needsResume)
             {
@@ -1350,11 +1366,11 @@ namespace AITraffic.Workers.Radio
                 return actions;
             }
 
-            if (!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerBypass)
+            if (!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerBypass && !task.Engineer.IsSetOutActive)
             {
                 actions.Add(BlockedAction.RerouteBypass);
             }
-            if (!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerTrailingSiding)
+            if (!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerTrailingSiding && !task.Engineer.IsSetOutActive)
             {
                 actions.Add(BlockedAction.BackupIntoSiding);
             }

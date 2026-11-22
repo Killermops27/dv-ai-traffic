@@ -782,6 +782,49 @@ namespace AITraffic.Driver
 
         #endregion
 
+        // CRITICAL INVARIANT [WRK-03, WRK-14]: Immediate per-car lighting & EOT cleanup for cars detached during an intermediate set-out.
+        // Only invoked on cars already physically uncoupled and MU-disconnected from the retained consist (safe under [FLT-14]).
+        public static void CleanupDetachedCarLighting(TrainCar car)
+        {
+            if (car == null) return;
+
+            var attachedLighting = car.GetComponent<AILocomotiveLighting>();
+            if (attachedLighting != null)
+            {
+                attachedLighting.Shutdown();
+                UnityEngine.Object.Destroy(attachedLighting);
+            }
+
+            ConsistEOTMarker.RemoveFromCar(car);
+
+            if (car.IsLoco && car.SimController != null && car.SimController.controlsOverrider != null)
+            {
+                var overrider = car.SimController.controlsOverrider;
+                if (overrider.HeadlightsFront != null) overrider.HeadlightsFront.Set(GetOffControlValue(car, true));
+                if (overrider.HeadlightsRear != null) overrider.HeadlightsRear.Set(GetOffControlValue(car, false));
+                if (overrider.CabLight != null) overrider.CabLight.Set(0.0f);
+                if (overrider.IndCabLight != null) overrider.IndCabLight.Set(0.0f);
+            }
+
+            try
+            {
+                var coachLight = car.GetComponent("CoachLightController");
+                if (coachLight != null)
+                {
+                    Type t = coachLight.GetType();
+                    if (t != s_cachedCoachLightType)
+                    {
+                        s_cachedCoachLightType = t;
+                        s_cachedChangeRearLights = t.GetMethod("ChangeRearLights", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                        s_cachedChangeFrontLights = t.GetMethod("ChangeFrontLights", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    }
+                    if (s_cachedChangeRearLights != null) s_cachedChangeRearLights.Invoke(coachLight, s_boxedFalse);
+                    if (s_cachedChangeFrontLights != null) s_cachedChangeFrontLights.Invoke(coachLight, s_boxedFalse);
+                }
+            }
+            catch { }
+        }
+
         /// <summary>
         /// Gracefully shuts down all headlights, cab lighting, and removes consist EOT markers.
         /// </summary>

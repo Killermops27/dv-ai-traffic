@@ -383,6 +383,19 @@ MANDATORY_INVARIANTS = [
         ],
         "min_count": 4,
         "graveyard_ref": "GRAVEYARD.md Section 3 [RGR-13]"
+    },
+    {
+        "tag": "WRK-14",
+        "description": "Intermediate Consist Set-Outs: Double-Ended Sidings, Precision Clearance Hold, Pneumatic Isolation & Immediate Detached-Cut Teardown",
+        "expected_files": [
+            "Workers/AtoBHaulTask.cs",
+            "Driver/AILocomotiveLighting.cs",
+            "Driver/AIEngineer.cs",
+            "Workers/WorkerManager.cs",
+            "Workers/Radio/WorkerRadioStates.cs"
+        ],
+        "min_count": 10,
+        "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-14]"
     }
 ]
 
@@ -1522,6 +1535,44 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
     check_file("Workers/WorkerManager.cs",
                ["IsDeparturePathClearForDispatch("],
                [], "RGR-13")
+
+    # WRK-14: Package 6 Intermediate Consist Set-Outs
+    check_file("Workers/AtoBHaulTask.cs",
+               ["public int SetOutCutCount",
+                "public bool SetOutCompleted",
+                "public List<TrainCar> DroppedCars",
+                "internal void RecordDroppedCars(",
+                "public bool IsSetOutActive"],
+               [], "WRK-14")
+
+    check_file("Driver/AILocomotiveLighting.cs",
+               ["public static void CleanupDetachedCarLighting("],
+               [], "WRK-14")
+
+    check_file("Driver/AIEngineer.cs",
+               ["public enum SetOutStage",
+                "public bool IsSetOutActive",
+                "public bool InitiateConsistSetOut(",
+                "AreSetOutCarsClearOfSidingSwitches(",
+                "UpdateConsistSetOutProtocol(",
+                "public bool AbortSetOutForCancel()",
+                "if (State == EngineState.TerminusStop || IsSetOutActive)"],
+               [], "WRK-14")
+
+    check_file("Workers/WorkerManager.cs",
+               ["public static bool IsDoubleEndedTrack(",
+                "public static bool DoesCurrentLegRequireDoubleEndedTrack(",
+                "public void CompleteConsistSetOutTeardown(",
+                "public void OnConsistSetOutFinished(",
+                "public void NotifyWorkerSetOutClearanceBlocked(",
+                "if (task.Engineer.AbortSetOutForCancel()) leftUncoupledWagons = true;"],
+               [], "WRK-14")
+
+    check_file("Workers/Radio/WorkerRadioStates.cs",
+               ["\"SET-OUT\"",
+                "task.Engineer.SetOutStatusText",
+                "!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerBypass && !task.Engineer.IsSetOutActive"],
+               [], "WRK-14")
 
     return len(errors) == 0, errors
 

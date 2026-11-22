@@ -94,6 +94,15 @@ namespace AITraffic.Driver
 			AligningAndResuming
 		}
 
+		// CRITICAL INVARIANT [WRK-14]: Package 6 3-stage Intermediate Consist Set-Out state machine
+		public enum SetOutStage
+		{
+			None,
+			SecuringCut,
+			UncouplingCut,
+			VerifyingRetainedPipe
+		}
+
 		private const float RerouteConsumedTtlSeconds = 10f;
 
 		private const float DestinationSignalStopOffsetMeters = 10.0f;
@@ -360,6 +369,31 @@ namespace AITraffic.Driver
 		private int _reverseShovePathIndex = 0;
 
 		private readonly Dictionary<Junction, float> _turnaroundSwitchCooldowns = new Dictionary<Junction, float>();
+
+		// CRITICAL INVARIANT [WRK-14]: Intermediate Consist Set-Out runtime state
+		private SetOutStage _setOutStage = SetOutStage.None;
+
+		private int _setOutRequestedCount = 0;
+
+		private float _setOutStageTimer = 0f;
+
+		private float _setOutPipeVerifyTimer = 0f;
+
+		private bool _setOutUncoupled = false;
+
+		private bool _setOutClearanceBlockedNotified = false;
+
+		private RailTrack _setOutDestTrack = null;
+
+		private bool _setOutDestForward = true;
+
+		private readonly List<TrainCar> _setOutKeptCars = new List<TrainCar>();
+
+		private readonly List<TrainCar> _setOutDroppedCars = new List<TrainCar>();
+
+		private Coupler _setOutKeepCoupler = null;
+
+		private Coupler _setOutDropCoupler = null;
 
 		private bool _isWaitingOutsideStationThroat;
 
@@ -1297,6 +1331,34 @@ namespace AITraffic.Driver
 			}
 		}
 
+		public SetOutStage CurrentSetOutStage { get { return _setOutStage; } }
+
+		public bool IsSetOutActive { get { return _setOutStage != SetOutStage.None; } }
+
+		public int SetOutRequestedCount { get { return _setOutRequestedCount; } }
+
+		public IReadOnlyList<TrainCar> SetOutDroppedCars { get { return _setOutDroppedCars; } }
+
+		public string SetOutStatusText
+		{
+			get
+			{
+				switch (_setOutStage)
+				{
+					case SetOutStage.SecuringCut:
+						return _hasPendingWorkerBlockedAlert
+							? "SET-OUT: CLEARANCE HOLD"
+							: string.Format("SET-OUT: SECURING {0}c", _setOutRequestedCount);
+					case SetOutStage.UncouplingCut:
+						return string.Format("SET-OUT: UNCOUPLING {0}c", _setOutRequestedCount);
+					case SetOutStage.VerifyingRetainedPipe:
+						return "SET-OUT: VERIFYING AIR";
+					default:
+						return string.Empty;
+				}
+			}
+		}
+
 		public float DistToCorridorStart { get; private set; }
 
 		public event Action<EngineState, EngineState> OnStateChanged;
@@ -1358,7 +1420,7 @@ namespace AITraffic.Driver
 				return false;
 			}
 			// CRITICAL INVARIANT [AIE-20]: Once in TerminusStop, the parked train must immediately release and never re-lock any junctions or track reservations.
-			if (State == EngineState.TerminusStop)
+			if (State == EngineState.TerminusStop || IsSetOutActive)
 			{
 				return false;
 			}
@@ -1800,6 +1862,7 @@ namespace AITraffic.Driver
 			RailTrack actualOriginTrack = null)
 		{
 			ClearTurnaroundState();
+			ClearSetOutState();
 			CurrentPath = nextPath;
 			CurrentPathTrackIndex = 0;
 			DistanceToDestination = ((nextPath != null) ? nextPath.TotalDistance : 0f);
@@ -1937,6 +2000,14 @@ namespace AITraffic.Driver
 						ConsistEOTMarker.RemoveFromCar(parkedCar);
 					}
 				}
+				for (int i = 0; i < _setOutDroppedCars.Count; i++)
+				{
+					TrainCar droppedCar = _setOutDroppedCars[i];
+					if (droppedCar != null)
+					{
+						AILocomotiveLighting.CleanupDetachedCarLighting(droppedCar);
+					}
+				}
 				if (IsWorkerDriven)
 				{
 					if (_trainCar != null)
@@ -1957,6 +2028,14 @@ namespace AITraffic.Driver
 						if (parkedCar != null)
 						{
 							AIDamageImmunityPatches.UnregisterAISimComponents(parkedCar);
+						}
+					}
+					for (int i = 0; i < _setOutDroppedCars.Count; i++)
+					{
+						TrainCar droppedCar = _setOutDroppedCars[i];
+						if (droppedCar != null)
+						{
+							AIDamageImmunityPatches.UnregisterAISimComponents(droppedCar);
 						}
 					}
 				}
@@ -1982,6 +2061,7 @@ namespace AITraffic.Driver
 			_lastRequestedJunctionTime.Clear();
 			ClearRightHandRealignState();
 			ClearTurnaroundState();
+			ClearSetOutState();
 			ReleaseAllSignalReservations();
 			ClearShuntingState();
 			if (TrafficManager.IsRunning && TrafficManager.Instance != null)
@@ -2180,6 +2260,49 @@ namespace AITraffic.Driver
 				}
 				return;
 			}
+			// CRITICAL INVARIANT [WRK-14]: Package 6 Intermediate Consist Set-Out execution loop.
+			// Keeps Co-Pilot handover ([WRK-09], allowing player nudge-forward on clearance holds), powertrain protection, and zero-drain capping active
+			// while bypassing mainline path/switch lookahead and speed profile overrides.
+			if (IsSetOutActive)
+			{
+				if (_workerBlockedAlertCooldown > 0f)
+				{
+					_workerBlockedAlertCooldown = Mathf.Max(0f, _workerBlockedAlertCooldown - deltaTime);
+				}
+				if (!(_trainCar == null))
+				{
+					UpdateSensors(deltaTime);
+					UpdatePlayerCoPilotHandover(deltaTime);
+					if (State == EngineState.PlayerCoPilotStandby)
+					{
+						if (IsWorkerDriven)
+						{
+							UpdateResourceConsumptionStallCapping(deltaTime);
+						}
+						return;
+					}
+					UpdateWheelTractionAndSlideProtection(deltaTime);
+					UpdatePowertrainProtection(deltaTime);
+					if (_isEmergencyStop)
+					{
+						TargetSpeedKmh = 0f;
+						TargetSpeedMs = 0f;
+						State = ((CurrentSpeedKmh < 0.2f) ? EngineState.Idle : EngineState.Braking);
+						_commandedThrottle = 0f;
+						_rampThrottle = 0f;
+						_currentThrottle = 0f;
+						_commandedDynamicBrake = 0f;
+						_commandedTrainBrake = 1f;
+						_commandedIndependentBrake = ((CurrentSpeedKmh < 0.2f) ? 1f : 0f);
+					}
+					else
+					{
+						UpdateConsistSetOutProtocol(deltaTime);
+					}
+					ExecuteControlOutputs(deltaTime);
+				}
+				return;
+			}
 			if (_reverseProtocolStage != 0 || _offRouteReverseStage != 0)
 			{
 				if (_offRouteReverseStage == OffRouteReverseStage.None)
@@ -2289,9 +2412,9 @@ namespace AITraffic.Driver
 					_hasDynamicBrake = _controlsOverrider.DynamicBrake != null;
 				}
 			}
-			// CRITICAL INVARIANT [WRK-13]: During turnaround maneuvers, keep kinematics & _controlsOverrider fresh
+			// CRITICAL INVARIANT [WRK-13, WRK-14]: During turnaround or set-out maneuvers, keep kinematics & _controlsOverrider fresh
 			// while skipping forward DistanceToDestination decrement, _ambientLockedReverser overwrites, and UpdateShuntingHandover.
-			if (IsTurnaroundActive)
+			if (IsTurnaroundActive || IsSetOutActive)
 			{
 				return;
 			}
@@ -9425,6 +9548,7 @@ namespace AITraffic.Driver
 				}
 			}
 			ClearTurnaroundState();
+			ClearSetOutState();
 			EnterTerminusStop();
 		}
 
@@ -9572,7 +9696,7 @@ namespace AITraffic.Driver
 			{
 				return;
 			}
-			if (!IsIntentionalReverseActive && !IsTurnaroundActive && (DistanceToObstacle < 45f || (DistanceToRedSignal < 12f && !_isSelfBlockedShunting)))
+			if (!IsIntentionalReverseActive && !IsTurnaroundActive && !IsSetOutActive && (DistanceToObstacle < 45f || (DistanceToRedSignal < 12f && !_isSelfBlockedShunting)))
 			{
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
@@ -9580,7 +9704,7 @@ namespace AITraffic.Driver
 				_commandedTrainBrake = 1f;
 				_currentTrainBrake = 1f;
 			}
-			if (_isRollbackDetected && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive)
+			if (_isRollbackDetected && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive && !IsSetOutActive)
 			{
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
@@ -9678,7 +9802,7 @@ namespace AITraffic.Driver
 						RecordCoPilotPostWrite(ref _copilotReverserState, _controlsOverrider.Reverser.Value, revCtrl);
 					}
 				}
-				if (_controlsOverrider.Handbrake != null && !_isEmergencyStop && State != EngineState.TerminusStop && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
+				if (_controlsOverrider.Handbrake != null && !_isEmergencyStop && State != EngineState.TerminusStop && !IsSetOutActive && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
 				{
 					_controlsOverrider.Handbrake.Set(0f);
 				}
@@ -9829,7 +9953,7 @@ namespace AITraffic.Driver
 					_trainCar.brakeSystem.SetHandbrakePosition(1f, true);
 				}
 			}
-			else if (_controlsOverrider.Handbrake != null && State != EngineState.TerminusStop && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
+			else if (_controlsOverrider.Handbrake != null && State != EngineState.TerminusStop && !IsSetOutActive && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
 			{
 				_controlsOverrider.Handbrake.Set(0f);
 			}
@@ -9871,6 +9995,7 @@ namespace AITraffic.Driver
 			if (_controlsOverrider != null)
 			{
 				bool holdTurnaroundBrakes = _isEmergencyStop
+					|| IsSetOutActive
 					|| _runAroundStage == RunAroundStage.SecureConsist
 					|| _runAroundStage == RunAroundStage.UncoupleLocomotive
 					|| _runAroundStage == RunAroundStage.ConsistRecommission
@@ -9893,7 +10018,7 @@ namespace AITraffic.Driver
 				float dir = IsTurnaroundActive
 					? ((_desiredReverser != 0f) ? _desiredReverser : ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : 1f))
 					: ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : ((_desiredReverser != 0f) ? _desiredReverser : 1f));
-				if (_controlsOverrider.Reverser != null && (!IsTurnaroundActive || CurrentSpeedMs < 0.15f))
+				if (_controlsOverrider.Reverser != null && !IsSetOutActive && (!IsTurnaroundActive || CurrentSpeedMs < 0.15f))
 				{
 					_currentReverser = dir;
 					_controlsOverrider.Reverser.Set(MapDirectionToReverserControl(dir));
@@ -9902,7 +10027,7 @@ namespace AITraffic.Driver
 				{
 					_controlsOverrider.BrakeCutout.Set(1f);
 				}
-				if (_controlsOverrider.HeadlightsFront != null && !IsTurnaroundActive)
+				if (_controlsOverrider.HeadlightsFront != null && !IsTurnaroundActive && !IsSetOutActive)
 				{
 					_controlsOverrider.HeadlightsFront.Set(1f);
 				}
@@ -10167,7 +10292,10 @@ namespace AITraffic.Driver
 			_isEmergencyStop = false;
 			_holdAtNextLoopRequested = false;
 			_isHoldingAtLoop = false;
-			HasArrivedAtDestination = false;
+			if (!IsSetOutActive)
+			{
+				HasArrivedAtDestination = false;
+			}
 			// CRITICAL INVARIANT [AIE-22]: Resume() must clear the ENTIRE hill/stall/parked lifecycle, otherwise
 			// IsPermanentlyStalled + HillStage + the parked latch keep the locomotive inert forever and every radio
 			// resume is a silent no-op (this was the "resume does nothing" half of Issue 3).
@@ -10181,7 +10309,7 @@ namespace AITraffic.Driver
 			_hillGroundProgressWindowTimer = 0f;
 			_stalledNotificationCooldown = 0f;
 			_parkedStateLatched = false;
-			if (!IsTurnaroundActive)
+			if (!IsTurnaroundActive && !IsSetOutActive)
 			{
 				_ambientLockedReverser = ((_desiredReverser != 0f) ? _desiredReverser : TargetDirection);
 			}
@@ -10191,9 +10319,10 @@ namespace AITraffic.Driver
 			}
 			// CRITICAL INVARIANT [WRK-13]: Clear any pending turnaround blocked alert so switch protection and Comms Radio recover on Resume,
 			// preserve parked-wagon handbrakes during Run-Around, and jump straight to ConsistRecommission if already coupled to the target rear coupler.
-			if (IsTurnaroundActive)
+			if (IsTurnaroundActive || IsSetOutActive)
 			{
 				ResetWorkerBlockedAlertState(0f);
+				_setOutClearanceBlockedNotified = false;
 			}
 			if (_runAroundStage != RunAroundStage.None)
 			{
@@ -10204,6 +10333,11 @@ namespace AITraffic.Driver
 					_runAroundStageTimer = 0f;
 					_runAroundRecommissionTimer = 0f;
 				}
+			}
+			else if (IsSetOutActive)
+			{
+				// CRITICAL INVARIANT [WRK-14]: Keep retained/dropped consist brakes governed by UpdateConsistSetOutProtocol; stay stationary Idle.
+				State = EngineState.Idle;
 			}
 			else
 			{
@@ -10217,7 +10351,7 @@ namespace AITraffic.Driver
 					_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
 				}
 			}
-			if (State == EngineState.TerminusStop || State == EngineState.Idle || State == EngineState.Braking)
+			if (!IsSetOutActive && (State == EngineState.TerminusStop || State == EngineState.Idle || State == EngineState.Braking))
 			{
 				State = EngineState.Starting;
 			}
@@ -10240,7 +10374,10 @@ namespace AITraffic.Driver
 			_isEmergencyStop = false;
 			_holdAtNextLoopRequested = false;
 			_isHoldingAtLoop = false;
-			HasArrivedAtDestination = false;
+			if (!IsSetOutActive)
+			{
+				HasArrivedAtDestination = false;
+			}
 			if (ThrottlePID != null)
 			{
 				ThrottlePID.Reset();
@@ -10251,9 +10388,10 @@ namespace AITraffic.Driver
 			}
 			// CRITICAL INVARIANT [WRK-13]: On Co-Pilot resume during Run-Around, clear blocked alerts, never release handbrakes on
 			// parked wagons, and jump straight to ConsistRecommission if the player already coupled onto the target rear coupler.
-			if (IsTurnaroundActive)
+			if (IsTurnaroundActive || IsSetOutActive)
 			{
 				ResetWorkerBlockedAlertState(0f);
+				_setOutClearanceBlockedNotified = false;
 			}
 			if (_runAroundStage != RunAroundStage.None)
 			{
@@ -10264,6 +10402,11 @@ namespace AITraffic.Driver
 					_runAroundStageTimer = 0f;
 					_runAroundRecommissionTimer = 0f;
 				}
+			}
+			else if (IsSetOutActive)
+			{
+				// CRITICAL INVARIANT [WRK-14]: After Co-Pilot nudge-forward during set-out, re-enter Idle so UpdateConsistSetOutProtocol re-checks switch clearance and completes the drop.
+				_setOutStageTimer = 0f;
 			}
 			else
 			{
@@ -10277,7 +10420,7 @@ namespace AITraffic.Driver
 					_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
 				}
 			}
-			State = ((CurrentSpeedKmh > 1.0f) ? EngineState.Cruising : EngineState.Starting);
+			State = IsSetOutActive ? EngineState.Idle : ((CurrentSpeedKmh > 1.0f) ? EngineState.Cruising : EngineState.Starting);
 			EnsureEngineRunning();
 			if (showToast && WorkerManager.Instance != null)
 			{
@@ -10737,7 +10880,8 @@ namespace AITraffic.Driver
 				|| _runAroundStage == RunAroundStage.SecureConsist
 				|| _runAroundStage == RunAroundStage.UncoupleLocomotive
 				|| _runAroundStage == RunAroundStage.ConsistRecommission
-				|| _reverseShoveStage == ReverseShoveStage.HaltingForShove;
+				|| _reverseShoveStage == ReverseShoveStage.HaltingForShove
+				|| IsSetOutActive;
 
 			bool isSlipOrHillCap = _isWheelSlipping
 				|| _isWheelSliding
@@ -10784,6 +10928,7 @@ namespace AITraffic.Driver
 			_workerBlockedEvalInProgress = false;
 			_workerBlockedEvalStep = 0;
 			_hasPendingWorkerBlockedAlert = false;
+			_setOutClearanceBlockedNotified = false;
 			_workerBlockedReason = string.Empty;
 			_precalculatedWorkerBypassPath = null;
 			_precalculatedWorkerBypassIsShunting = false;
@@ -10802,7 +10947,7 @@ namespace AITraffic.Driver
 
 		public bool ExecutePrecalculatedWorkerBypass()
 		{
-			if (IsTurnaroundActive || !HasPrecalculatedWorkerBypass)
+			if (IsTurnaroundActive || IsSetOutActive || !HasPrecalculatedWorkerBypass)
 			{
 				return false;
 			}
@@ -10839,7 +10984,7 @@ namespace AITraffic.Driver
 
 		public bool ExecuteWorkerTrailingSidingBackup()
 		{
-			if (IsTurnaroundActive)
+			if (IsTurnaroundActive || IsSetOutActive)
 			{
 				return false;
 			}
@@ -11148,7 +11293,8 @@ namespace AITraffic.Driver
 			}
 			if (!_workerAltCandidatesReady)
 			{
-				WorkerManager.CollectWorkerArrivalCandidates(_workerStagingStation, ConsistLengthMeters, blockedDestTrack, _workerCandidateTracksScratch);
+				bool requireDoubleEnded = WorkerManager.DoesCurrentLegRequireDoubleEndedTrack(this);
+				WorkerManager.CollectWorkerArrivalCandidates(_workerStagingStation, ConsistLengthMeters, blockedDestTrack, _workerCandidateTracksScratch, requireDoubleEnded);
 				_workerAltCandidatesReady = true;
 			}
 			List<RailTrack> workerCandidateTracksScratch = _workerCandidateTracksScratch;
@@ -13532,6 +13678,500 @@ namespace AITraffic.Driver
 					break;
 				}
 			}
+		}
+
+		// =========================================================================
+		// Package 6 [WRK-14]: Intermediate Consist Set-Outs (Rear Cut Drop-Offs)
+		// =========================================================================
+
+		/// <summary>
+		/// Initiates an autonomous rear-cut consist set-out of <paramref name="cutCount"/> trailing cars
+		/// on the arrived intermediate siding. Validates head-end traction topology via coupler-chain walk.
+		/// </summary>
+		public bool InitiateConsistSetOut(int cutCount, RailTrack destTrack)
+		{
+			if (cutCount <= 0 || _trainCar == null)
+			{
+				return false;
+			}
+
+			RailTrack resolvedTrack;
+			bool destFwd;
+			bool twoOpen;
+			GetDestinationTrackOrientation(out resolvedTrack, out destFwd, out twoOpen);
+			RailTrack targetTrack = destTrack ?? resolvedTrack;
+
+			var locoSet = new List<TrainCar>();
+			var orderedWagons = new List<TrainCar>();
+			Coupler locoUncoupleCoupler;
+			Coupler firstWagonCoupler;
+			TrainCar tailWagon;
+			Coupler tailFreeCoupler;
+			if (!TryExtractHeadEndLocoSet(_trainCar, locoSet, orderedWagons, out locoUncoupleCoupler, out firstWagonCoupler, out tailWagon, out tailFreeCoupler))
+			{
+				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+				{
+					Main.ModEntry.Logger.Warning(string.Format("[AIEngineer] Set-out aborted on '{0}': could not isolate contiguous head-end traction set and trailing wagons.", LocoId));
+				}
+				return false;
+			}
+
+			if (orderedWagons.Count < cutCount)
+			{
+				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+				{
+					Main.ModEntry.Logger.Warning(string.Format("[AIEngineer] Set-out aborted on '{0}': requested {1} cars, only {2} trailing wagons available.",
+						LocoId, cutCount, orderedWagons.Count));
+				}
+				return false;
+			}
+
+			int keptWagonCount = orderedWagons.Count - cutCount;
+			var keptCars = new List<TrainCar>(locoSet.Count + keptWagonCount);
+			keptCars.AddRange(locoSet);
+			for (int i = 0; i < keptWagonCount; i++)
+			{
+				keptCars.Add(orderedWagons[i]);
+			}
+
+			var droppedCars = new List<TrainCar>(cutCount);
+			for (int i = keptWagonCount; i < orderedWagons.Count; i++)
+			{
+				droppedCars.Add(orderedWagons[i]);
+			}
+
+			Coupler keepCoupler = null;
+			Coupler dropCoupler = null;
+			if (keptWagonCount == 0)
+			{
+				keepCoupler = locoUncoupleCoupler;
+				dropCoupler = firstWagonCoupler;
+			}
+			else
+			{
+				TrainCar lastKeptCar = orderedWagons[keptWagonCount - 1];
+				TrainCar firstDropCar = orderedWagons[keptWagonCount];
+				if (lastKeptCar != null && firstDropCar != null)
+				{
+					if (lastKeptCar.frontCoupler != null && lastKeptCar.frontCoupler.IsCoupled()
+						&& lastKeptCar.frontCoupler.GetCoupled() != null && lastKeptCar.frontCoupler.GetCoupled().train == firstDropCar)
+					{
+						keepCoupler = lastKeptCar.frontCoupler;
+						dropCoupler = lastKeptCar.frontCoupler.GetCoupled();
+					}
+					else if (lastKeptCar.rearCoupler != null && lastKeptCar.rearCoupler.IsCoupled()
+						&& lastKeptCar.rearCoupler.GetCoupled() != null && lastKeptCar.rearCoupler.GetCoupled().train == firstDropCar)
+					{
+						keepCoupler = lastKeptCar.rearCoupler;
+						dropCoupler = lastKeptCar.rearCoupler.GetCoupled();
+					}
+				}
+			}
+
+			if (keepCoupler == null || dropCoupler == null)
+			{
+				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+				{
+					Main.ModEntry.Logger.Warning(string.Format("[AIEngineer] Set-out aborted on '{0}': could not resolve coupler boundary for {1}-car cut.", LocoId, cutCount));
+				}
+				return false;
+			}
+
+			ClearSetOutState();
+			_setOutStage = SetOutStage.SecuringCut;
+			_setOutRequestedCount = cutCount;
+			_setOutStageTimer = 0f;
+			_setOutPipeVerifyTimer = 0f;
+			_setOutUncoupled = false;
+			_setOutClearanceBlockedNotified = false;
+			_setOutDestTrack = targetTrack;
+			_setOutDestForward = destFwd;
+			_setOutKeptCars.AddRange(keptCars);
+			_setOutDroppedCars.AddRange(droppedCars);
+			_setOutKeepCoupler = keepCoupler;
+			_setOutDropCoupler = dropCoupler;
+
+			// CRITICAL INVARIANT [AIE-22, AIE-23, WRK-14]: Unlatch terminal park so UpdatePlayerCoPilotHandover & ExecuteControlOutputs run,
+			// hold service+independent brakes (never clamping independent brake while moving per [AIE-03]), and arm the 3.0s Co-Pilot grace window.
+			_parkedStateLatched = false;
+			if (_dm3Controller != null && _dm3Controller.IsDM3)
+			{
+				_dm3Controller.SetParked(false);
+			}
+			State = EngineState.Idle;
+			TargetSpeedKmh = 0f;
+			TargetSpeedMs = 0f;
+			_commandedThrottle = 0f;
+			_rampThrottle = 0f;
+			_currentThrottle = 0f;
+			_commandedDynamicBrake = 0f;
+			_commandedTrainBrake = 1f;
+			_currentTrainBrake = 1f;
+			bool stopped = CurrentSpeedKmh < 0.2f;
+			_commandedIndependentBrake = stopped ? 1f : 0f;
+			_currentIndependentBrake = _commandedIndependentBrake;
+			if (_controlsOverrider != null && _controlsOverrider.Handbrake != null)
+			{
+				_controlsOverrider.Handbrake.Set(0f);
+			}
+			if (_trainCar.brakeSystem != null)
+			{
+				_trainCar.brakeSystem.SetHandbrakePosition(0f, true);
+			}
+			BeginWorkerCoPilotSession();
+
+			if (JunctionController.Instance != null)
+			{
+				JunctionController.Instance.ReleaseAllLocksFor(this);
+			}
+
+			if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+			{
+				Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Initiated intermediate set-out on '{0}': dropping {1} rear car(s), retaining {2} car(s) on track '{3}'.",
+					LocoId, cutCount, keptCars.Count, targetTrack != null ? targetTrack.name : "unknown"));
+			}
+			return true;
+		}
+
+		/// <summary>
+		/// Precision siding clearance check: verifies every dropped car bogie rests on the set-out track
+		/// and clears both the siding entry switch (7m blade + 35m frog zone) and exit switch blades.
+		/// </summary>
+		// CRITICAL INVARIANT [WRK-14]: Never uncouple a trailing cut while any dropped car overhangs the approach track or fouls the siding entry/exit switch.
+		private bool AreSetOutCarsClearOfSidingSwitches(out string blockReason)
+		{
+			blockReason = string.Empty;
+			if (_setOutDroppedCars.Count == 0)
+			{
+				return true;
+			}
+
+			if (_setOutDestTrack != null)
+			{
+				for (int i = 0; i < _setOutDroppedCars.Count; i++)
+				{
+					TrainCar car = _setOutDroppedCars[i];
+					if (car == null) continue;
+					RailTrack frontTrack = (car.FrontBogie != null) ? car.FrontBogie.track : null;
+					RailTrack rearTrack = (car.RearBogie != null) ? car.RearBogie.track : null;
+					if (frontTrack != _setOutDestTrack || rearTrack != _setOutDestTrack)
+					{
+						blockReason = "Set-out cut overhangs entry track — pull forward clear of switch";
+						return false;
+					}
+				}
+
+				Junction entryJunction = _setOutDestForward ? _setOutDestTrack.inJunction : _setOutDestTrack.outJunction;
+				Junction exitJunction = _setOutDestForward ? _setOutDestTrack.outJunction : _setOutDestTrack.inJunction;
+
+				if (entryJunction != null)
+				{
+					TrainCar occCar;
+					if (JunctionController.IsJunctionPhysicallyOccupied(entryJunction, out occCar, null)
+						&& occCar != null
+						&& (_setOutDroppedCars.Contains(occCar) || (_trainCar != null && _trainCar.trainset != null && occCar.trainset == _trainCar.trainset)))
+					{
+						blockReason = "Set-out cut fouls siding entry switch — nudge forward in Co-Pilot";
+						return false;
+					}
+					Vector3 entryPos = entryJunction.position;
+					for (int i = 0; i < _setOutDroppedCars.Count; i++)
+					{
+						TrainCar car = _setOutDroppedCars[i];
+						if (car == null) continue;
+						if ((car.FrontBogie != null && Vector3.Distance(car.FrontBogie.transform.position, entryPos) < 10.0f)
+							|| (car.RearBogie != null && Vector3.Distance(car.RearBogie.transform.position, entryPos) < 10.0f))
+						{
+							blockReason = "Set-out cut fouls siding entry switch — nudge forward in Co-Pilot";
+							return false;
+						}
+					}
+				}
+
+				if (exitJunction != null)
+				{
+					Vector3 exitPos = exitJunction.position;
+					for (int i = 0; i < _setOutDroppedCars.Count; i++)
+					{
+						TrainCar car = _setOutDroppedCars[i];
+						if (car == null) continue;
+						if ((car.FrontBogie != null && Vector3.Distance(car.FrontBogie.transform.position, exitPos) < 10.0f)
+							|| (car.RearBogie != null && Vector3.Distance(car.RearBogie.transform.position, exitPos) < 10.0f))
+						{
+							blockReason = "Set-out cut fouls siding exit switch";
+							return false;
+						}
+					}
+				}
+			}
+
+			return true;
+		}
+
+		private static void ApplyHandbrakesToCars(IList<TrainCar> cars, float position)
+		{
+			if (cars == null) return;
+			for (int i = 0; i < cars.Count; i++)
+			{
+				TrainCar c = cars[i];
+				if (c == null) continue;
+				if (c.brakeSystem != null)
+				{
+					c.brakeSystem.SetHandbrakePosition(position, true);
+				}
+				BaseControlsOverrider ctrl = (c.SimController != null) ? c.SimController.controlsOverrider : c.GetComponent<BaseControlsOverrider>();
+				if (ctrl != null && ctrl.Handbrake != null)
+				{
+					ctrl.Handbrake.Set(position);
+				}
+			}
+		}
+
+		// CRITICAL INVARIANT [WRK-14, AIE-03]: Multi-frame intermediate set-out execution:
+		// SecuringCut (verify stopped < 0.2 km/h & clear of switches, apply 100% handbrakes to dropped cut BEFORE uncoupling) ->
+		// UncouplingCut (close cocks, disconnect hose/MU, uncouple, verify separation, immediate [WRK-03]/[WRK-04] teardown & lighting refresh) ->
+		// VerifyingRetainedPipe (charge retained brake pipe >= 5.80 bar absolute [BE2-safe], then re-secure for intermediate dwell).
+		private void UpdateConsistSetOutProtocol(float dt)
+		{
+			if (_trainCar == null || _setOutStage == SetOutStage.None)
+			{
+				return;
+			}
+
+			TargetSpeedKmh = 0f;
+			TargetSpeedMs = 0f;
+			_commandedThrottle = 0f;
+			_rampThrottle = 0f;
+			_commandedDynamicBrake = 0f;
+
+			switch (_setOutStage)
+			{
+				case SetOutStage.SecuringCut:
+				{
+					State = (CurrentSpeedKmh < 0.2f) ? EngineState.Idle : EngineState.Braking;
+					_commandedTrainBrake = 1f;
+					_commandedIndependentBrake = (CurrentSpeedKmh < 0.2f) ? 1f : 0f;
+
+					if (CurrentSpeedKmh >= 0.2f)
+					{
+						_setOutStageTimer = 0f;
+						break;
+					}
+
+					// Precision siding clearance check: refuse to uncouple while dropped cut fouls siding switch
+					string clearanceReason;
+					if (!AreSetOutCarsClearOfSidingSwitches(out clearanceReason))
+					{
+						_setOutStageTimer = 0f;
+						if (!_setOutClearanceBlockedNotified && _workerBlockedAlertCooldown <= 0f)
+						{
+							_setOutClearanceBlockedNotified = true;
+							_hasPendingWorkerBlockedAlert = true;
+							_workerBlockedReason = clearanceReason;
+							_precalculatedWorkerBypassPath = null;
+							_hasPrecalculatedWorkerTrailingSiding = false;
+							if (WorkerManager.Instance != null)
+							{
+								WorkerManager.Instance.NotifyWorkerSetOutClearanceBlocked(this, clearanceReason);
+							}
+						}
+						break;
+					}
+
+					if (_setOutClearanceBlockedNotified || _hasPendingWorkerBlockedAlert)
+					{
+						_setOutClearanceBlockedNotified = false;
+						ResetWorkerBlockedAlertState(0f);
+					}
+
+					// Runaway prevention: 100% mechanical handbrakes on all dropped cars BEFORE releasing coupler
+					ApplyHandbrakesToCars(_setOutDroppedCars, 1f);
+					_setOutStageTimer += dt;
+					if (_setOutStageTimer >= 1.0f)
+					{
+						_setOutStage = SetOutStage.UncouplingCut;
+						_setOutStageTimer = 0f;
+					}
+					break;
+				}
+
+				case SetOutStage.UncouplingCut:
+				{
+					State = (CurrentSpeedKmh < 0.2f) ? EngineState.Idle : EngineState.Braking;
+					_commandedTrainBrake = 1f;
+					_commandedIndependentBrake = (CurrentSpeedKmh < 0.2f) ? 1f : 0f;
+					if (CurrentSpeedKmh >= 0.2f)
+					{
+						break;
+					}
+
+					ApplyHandbrakesToCars(_setOutDroppedCars, 1f);
+					DisconnectCouplerAndHose(_setOutKeepCoupler, _setOutDropCoupler);
+
+					TrainCar firstDropped = (_setOutDroppedCars.Count > 0) ? _setOutDroppedCars[0] : null;
+					bool separated = (_setOutKeepCoupler == null || !_setOutKeepCoupler.IsCoupled())
+						&& (firstDropped == null || _trainCar.trainset == null || firstDropped.trainset != _trainCar.trainset);
+					if (!separated)
+					{
+						_setOutStageTimer += dt;
+						if (_setOutStageTimer >= 5.0f && !_hasPendingWorkerBlockedAlert && _workerBlockedAlertCooldown <= 0f)
+						{
+							_hasPendingWorkerBlockedAlert = true;
+							_workerBlockedReason = "Set-out uncoupling failed";
+							_precalculatedWorkerBypassPath = null;
+							_hasPrecalculatedWorkerTrailingSiding = false;
+							if (WorkerManager.Instance != null)
+							{
+								WorkerManager.Instance.NotifyWorkerSetOutClearanceBlocked(this, _workerBlockedReason);
+							}
+						}
+						break;
+					}
+
+					_setOutUncoupled = true;
+
+					// Seal all uncoupled outer angle cocks on the retained consist before verifying pipe pressure
+					List<TrainCar> keptList = (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+						? new List<TrainCar>(_trainCar.trainset.cars)
+						: new List<TrainCar>(_setOutKeptCars);
+					for (int i = 0; i < keptList.Count; i++)
+					{
+						TrainCar kc = keptList[i];
+						if (kc == null) continue;
+						if (kc.frontCoupler != null && !kc.frontCoupler.IsCoupled()) kc.frontCoupler.IsCockOpen = false;
+						if (kc.rearCoupler != null && !kc.rearCoupler.IsCoupled()) kc.rearCoupler.IsCockOpen = false;
+					}
+
+					var droppedCopy = new List<TrainCar>(_setOutDroppedCars);
+					RegisterConsistCars(keptList);
+
+					if (WorkerManager.Instance != null)
+					{
+						WorkerManager.Instance.CompleteConsistSetOutTeardown(this, keptList, droppedCopy);
+					}
+					else
+					{
+						for (int i = 0; i < droppedCopy.Count; i++)
+						{
+							AILocomotiveLighting.CleanupDetachedCarLighting(droppedCopy[i]);
+						}
+					}
+
+					// Immediately move EOT marker / rear red markers to the new retained tail car
+					var lighting = _trainCar.GetComponent<AILocomotiveLighting>();
+					if (lighting != null)
+					{
+						lighting.UpdateLightingInstant();
+					}
+
+					_setOutStage = SetOutStage.VerifyingRetainedPipe;
+					_setOutStageTimer = 0f;
+					_setOutPipeVerifyTimer = 0f;
+					break;
+				}
+
+				case SetOutStage.VerifyingRetainedPipe:
+				{
+					_setOutPipeVerifyTimer += dt;
+					if (CurrentSpeedKmh >= 0.2f)
+					{
+						State = EngineState.Braking;
+						_commandedTrainBrake = 1f;
+						_commandedIndependentBrake = 0f;
+						if (_setOutPipeVerifyTimer < 20.0f)
+						{
+							break;
+						}
+					}
+					else
+					{
+						State = EngineState.Idle;
+						_commandedTrainBrake = 0f;
+						_commandedIndependentBrake = 1f;
+					}
+
+					// DV BrakeSystem.brakePipePressure is ABSOLUTE bar (1.0..6.0; >= 5.80 absolute ~= 4.80 bar gauge; BE2 has !hasTrainBrake).
+					bool hasTrainBrake = (_trainCar.brakeSystem != null && _trainCar.brakeSystem.hasTrainBrake);
+					float leadPipe = (_trainCar.brakeSystem != null) ? _trainCar.brakeSystem.brakePipePressure : 6.0f;
+					TrainCar newTail = GetConsistTailCar();
+					float tailPipe = (newTail != null && newTail.brakeSystem != null) ? newTail.brakeSystem.brakePipePressure : leadPipe;
+
+					bool pipeCharged = !hasTrainBrake
+						? (_setOutPipeVerifyTimer >= 1.0f)
+						: (_currentTrainBrake <= 0.05f && leadPipe >= 5.80f && tailPipe >= 5.80f && _setOutPipeVerifyTimer >= 2.0f);
+					bool chargeTimeout = (_setOutPipeVerifyTimer >= 20.0f);
+
+					if (pipeCharged || chargeTimeout)
+					{
+						int droppedCount = _setOutDroppedCars.Count;
+						int keptCount = (_trainCar.trainset != null && _trainCar.trainset.cars != null)
+							? _trainCar.trainset.cars.Count
+							: _registeredConsistCars.Count;
+						ClearSetOutState();
+
+						State = EngineState.TerminusStop;
+						if (!WorkerManager.ShouldKeepEngineRunningOnArrival(this))
+						{
+							ShutdownEngine();
+						}
+						if (_controlsOverrider != null)
+						{
+							if (_controlsOverrider.Brake != null)
+							{
+								_controlsOverrider.Brake.Set(1f);
+							}
+							if (_controlsOverrider.IndependentBrake != null && CurrentSpeedKmh < 0.2f)
+							{
+								_controlsOverrider.IndependentBrake.Set(1f);
+							}
+						}
+						SecureTrainForTerminalStop();
+
+						if (WorkerManager.Instance != null)
+						{
+							WorkerManager.Instance.OnConsistSetOutFinished(this, droppedCount, keptCount);
+						}
+					}
+					break;
+				}
+			}
+		}
+
+		// CRITICAL INVARIANT [WRK-14]: Cleanly abort an in-progress set-out on CancelTask — secure dropped cars if already separated,
+		// or release dropped-cut handbrakes if still coupled so CancelTask does not leave silent wagon handbrakes on a coupled consist.
+		public bool AbortSetOutForCancel()
+		{
+			bool hadUncoupledCut = (_setOutStage != SetOutStage.None && _setOutUncoupled && _setOutDroppedCars.Count > 0);
+			if (hadUncoupledCut)
+			{
+				ApplyHandbrakesToCars(_setOutDroppedCars, 1f);
+			}
+			else if (_setOutStage == SetOutStage.SecuringCut || _setOutStage == SetOutStage.UncouplingCut)
+			{
+				ApplyHandbrakesToCars(_setOutDroppedCars, 0f);
+			}
+			ClearSetOutState();
+			if (JunctionController.Instance != null)
+			{
+				JunctionController.Instance.ReleaseAllLocksFor(this);
+			}
+			return hadUncoupledCut;
+		}
+
+		private void ClearSetOutState()
+		{
+			_setOutStage = SetOutStage.None;
+			_setOutRequestedCount = 0;
+			_setOutStageTimer = 0f;
+			_setOutPipeVerifyTimer = 0f;
+			_setOutUncoupled = false;
+			_setOutClearanceBlockedNotified = false;
+			_setOutDestTrack = null;
+			_setOutDestForward = true;
+			_setOutKeptCars.Clear();
+			_setOutDroppedCars.Clear();
+			_setOutKeepCoupler = null;
+			_setOutDropCoupler = null;
 		}
 
 		public static bool TryGetJunctionBetweenTracks(RailTrack trackA, RailTrack trackB, out Junction junction, out byte requiredBranch)

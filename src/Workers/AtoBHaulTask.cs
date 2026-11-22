@@ -40,6 +40,9 @@ namespace AITraffic.Workers
         public double LegFee { get; internal set; }
         public float DwellSeconds { get; internal set; }
         public ItineraryLegStatus Status { get; internal set; }
+        // CRITICAL INVARIANT [WRK-14]: Number of trailing cars to set out upon arrival at an intermediate stop (0 on final leg or dwell-only legs).
+        public int SetOutCutCount { get; internal set; }
+        public bool SetOutCompleted { get; internal set; }
 
         public ItineraryLeg(
             int legIndex,
@@ -51,7 +54,8 @@ namespace AITraffic.Workers
             float routeDistance,
             double legFee,
             float dwellSeconds = 5.0f,
-            ItineraryLegStatus status = ItineraryLegStatus.Pending)
+            ItineraryLegStatus status = ItineraryLegStatus.Pending,
+            int setOutCutCount = 0)
         {
             LegIndex = legIndex;
             OriginStation = originStation;
@@ -63,6 +67,8 @@ namespace AITraffic.Workers
             LegFee = legFee;
             DwellSeconds = dwellSeconds;
             Status = status;
+            SetOutCutCount = Math.Max(0, setOutCutCount);
+            SetOutCompleted = false;
         }
     }
 
@@ -73,10 +79,12 @@ namespace AITraffic.Workers
     public class AtoBHaulTask
     {
         private readonly List<ItineraryLeg> _legs = new List<ItineraryLeg>();
+        private readonly List<TrainCar> _droppedCars = new List<TrainCar>();
 
         public string Id { get; private set; }
         public TrainCar LeadLocomotive { get; private set; }
         public List<TrainCar> Consist { get; private set; }
+        public List<TrainCar> DroppedCars { get { return _droppedCars; } }
         public List<ItineraryLeg> Legs { get { return _legs; } }
         public int CurrentLegIndex { get; internal set; }
 
@@ -185,6 +193,22 @@ namespace AITraffic.Workers
         {
             Consist = (updatedConsist != null) ? new List<TrainCar>(updatedConsist) : new List<TrainCar>();
         }
+
+        // CRITICAL INVARIANT [WRK-14]: Track set-out cars separately from active Consist so IsTrainCarInActiveWorkerTask immediately returns false ([WRK-04])
+        // while IsTrainCarInAnyWorkerTask preserves despawn/yard-refresh safety.
+        internal void RecordDroppedCars(IList<TrainCar> dropped)
+        {
+            if (dropped == null) return;
+            for (int i = 0; i < dropped.Count; i++)
+            {
+                var c = dropped[i];
+                if (c != null && !_droppedCars.Contains(c))
+                {
+                    _droppedCars.Add(c);
+                }
+            }
+        }
+
         public Vector3 InitialWorldPosition { get; private set; }
         public AIEngineer Engineer { get; internal set; }
         public HaulTaskStatus Status { get; internal set; }
@@ -226,6 +250,21 @@ namespace AITraffic.Workers
             get
             {
                 return Status == HaulTaskStatus.WaitingAtIntermediate && float.IsPositiveInfinity(IntermediateDwellExpireTime);
+            }
+        }
+
+        public bool IsSetOutActive
+        {
+            get { return Engineer != null && Engineer.IsSetOutActive; }
+        }
+
+        public int CurrentLegSetOutCount
+        {
+            get
+            {
+                return (CurrentLeg != null && HasRemainingLegs && !CurrentLeg.SetOutCompleted)
+                    ? CurrentLeg.SetOutCutCount
+                    : 0;
             }
         }
 
