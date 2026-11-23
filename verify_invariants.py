@@ -396,6 +396,19 @@ MANDATORY_INVARIANTS = [
         ],
         "min_count": 10,
         "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-14]"
+    },
+    {
+        "tag": "WRK-15",
+        "description": "Diegetic Station Paperwork, Storage-Save Exclusion & Desk Planner Lifecycle",
+        "expected_files": [
+            "Workers/Paperwork/WorkerItinerarySheet.cs",
+            "Workers/Paperwork/StationDispatchDeskManager.cs",
+            "Workers/WorkerManager.cs",
+            "Core/TrafficManager.cs",
+            "Main.cs"
+        ],
+        "min_count": 7,
+        "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-15]"
     }
 ]
 
@@ -1611,6 +1624,35 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "task.Engineer.ShutdownEngine();",
                 "remEng.ShutdownEngine();"],
                [], "FLT-15")
+
+    # WRK-15: Package 7A Diegetic Station Paperwork & Dispatch Desk Planner
+    check_file("Workers/Paperwork/WorkerItinerarySheet.cs",
+               ["excludeFromStorageSerialization",
+                "ClearAllForWorldUnload()",
+                "NotifyTaskFinished(",
+                "transform.SetParent(loco.transform, true)"],
+               [], "WRK-15")
+    check_file("Workers/Paperwork/StationDispatchDeskManager.cs",
+               ["InitializeForWorld()",
+                "ResetForWorldUnload()",
+                "AutoFillFromCoupledJobs()",
+                "BeginAsyncWorkerTurnaroundSearch(",
+                "Pathfinder.FindPathAsync("],
+               [], "WRK-15")
+    check_file("Workers/WorkerManager.cs",
+               ["public bool ActivateItinerarySheet(",
+                "WorkerItinerarySheet.NotifyTaskFinished("],
+               [], "WRK-15")
+    check_file("Core/TrafficManager.cs",
+               ["StationDispatchDeskManager.Instance.Update(deltaTime);",
+                "StationDispatchDeskManager.Instance.DrawGUI();",
+                "StationDispatchDeskManager.ResetForWorldUnload();",
+                "WorkerItinerarySheet.ClearAllForWorldUnload();"],
+               [], "WRK-15")
+    check_file("Main.cs",
+               ["StationDispatchDeskManager.InitializeForWorld();",
+                "StationDispatchDeskManager.ResetForWorldUnload();"],
+               [], "WRK-15")
 
     return len(errors) == 0, errors
 

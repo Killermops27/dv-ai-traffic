@@ -118,6 +118,22 @@
       <HintPath>$(DVInstallPath)\DerailValley_Data\Managed\DV.CabControls.Spec.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="DV.UI">
+      <HintPath>$(DVInstallPath)\DerailValley_Data\Managed\DV.UI.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="DV.Interaction">
+      <HintPath>$(DVInstallPath)\DerailValley_Data\Managed\DV.Interaction.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="DV.CharacterController">
+      <HintPath>$(DVInstallPath)\DerailValley_Data\Managed\DV.CharacterController.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="DV.Layers">
+      <HintPath>$(DVInstallPath)\DerailValley_Data\Managed\DV.Layers.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="WorldStreamer">
       <HintPath>$(DVInstallPath)\DerailValley_Data\Managed\WorldStreamer.dll</HintPath>
       <Private>False</Private>

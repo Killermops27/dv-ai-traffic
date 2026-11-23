@@ -8,6 +8,7 @@ using AITraffic.Fleet;
 using AITraffic.Navigation;
 using AITraffic.Compat;
 using AITraffic.Core;
+using AITraffic.Workers.Paperwork;
 
 namespace AITraffic.Workers
 {
@@ -1846,7 +1847,12 @@ namespace AITraffic.Workers
         /// <summary>
         /// Employs an AI driver to execute a multi-leg station-to-station itinerary, billing all legs upfront.
         /// </summary>
-        public bool HireDriverForItinerary(TrainCar leadLoco, List<ItineraryLeg> requestedLegs, out string statusMessage)
+        public bool HireDriverForItinerary(
+            TrainCar leadLoco,
+            List<ItineraryLeg> requestedLegs,
+            out string statusMessage,
+            TurnaroundPlan precomputedFirstLegPlan = null,
+            RailTrack precomputedFirstLegAutoTrack = null)
         {
             statusMessage = string.Empty;
 
@@ -1868,7 +1874,9 @@ namespace AITraffic.Workers
                     leadLoco,
                     single != null ? single.DestinationStation : null,
                     single != null && !single.IsAutoSelectedTrack ? single.DestinationTrack : null,
-                    out statusMessage);
+                    out statusMessage,
+                    precomputedFirstLegPlan,
+                    precomputedFirstLegAutoTrack);
             }
 
             if (leadLoco == null || !leadLoco.IsLoco || !TrainSpawner.IsSupportedAILocomotive(leadLoco))
@@ -1977,11 +1985,18 @@ namespace AITraffic.Workers
                 bool isIntermediateSetOut = (i < requestedLegs.Count - 1 && req.SetOutCutCount > 0);
                 RailTrack legDestTrack = req.IsAutoSelectedTrack ? null : req.DestinationTrack;
                 bool isAuto = (legDestTrack == null);
-                if (isAuto)
+                if (isAuto && i == 0 && precomputedFirstLegAutoTrack != null
+                    && precomputedFirstLegAutoTrack != currentLegOriginTrack
+                    && !TrafficScheduler.IsTrackOccupied(precomputedFirstLegAutoTrack)
+                    && (!isIntermediateSetOut || IsDoubleEndedTrack(precomputedFirstLegAutoTrack)))
+                {
+                    legDestTrack = precomputedFirstLegAutoTrack;
+                }
+                if (legDestTrack == null && isAuto)
                 {
                     legDestTrack = SelectBestArrivalTrack(req.DestinationStation, projectedLength, currentLegOriginTrack, i == 0 ? leadLoco : null, isIntermediateSetOut);
                 }
-                else if (isIntermediateSetOut && !IsDoubleEndedTrack(legDestTrack))
+                else if (!isAuto && isIntermediateSetOut && !IsDoubleEndedTrack(legDestTrack))
                 {
                     statusMessage = string.Format("Leg {0}: Intermediate set-out requires a double-ended (through) siding — dead-end track '{1}' would trap the locomotive!",
                         i + 1, legDestTrack.name);
@@ -2002,7 +2017,23 @@ namespace AITraffic.Workers
                 RailPath legPath;
                 if (i == 0)
                 {
-                    FindWorkerRouteWithTurnaround(pathfinder, currentLegOriginTrack, legDestTrack, leadLoco, pathOptions, out firstTurnaroundPlan, true);
+                    if (IsPrecomputedTurnaroundPlanValid(precomputedFirstLegPlan, leadLoco, currentLegOriginTrack, legDestTrack, consist, totalLength))
+                    {
+                        firstTurnaroundPlan = precomputedFirstLegPlan;
+                    }
+                    else
+                    {
+                        if (!FindWorkerRouteWithTurnaround(pathfinder, currentLegOriginTrack, legDestTrack, leadLoco, pathOptions, out firstTurnaroundPlan, true) && isAuto)
+                        {
+                            TurnaroundPlan fallbackAutoPlan;
+                            RailTrack fallbackTrack = SelectBestArrivalTrack(req.DestinationStation, projectedLength, currentLegOriginTrack, leadLoco, out fallbackAutoPlan, true, isIntermediateSetOut);
+                            if (fallbackTrack != null && fallbackAutoPlan != null)
+                            {
+                                legDestTrack = fallbackTrack;
+                                firstTurnaroundPlan = fallbackAutoPlan;
+                            }
+                        }
+                    }
                     legPath = (firstTurnaroundPlan != null) ? firstTurnaroundPlan.EffectiveDeparturePath : null;
                     firstLegPath = legPath;
                     // If Leg 0 runs around, locomotive couples to the opposite end, reversing which wagons sit at the tail on arrival
@@ -2178,6 +2209,67 @@ namespace AITraffic.Workers
             }
 
             statusMessage = "AI Driver successfully hired for multi-leg itinerary!";
+            return true;
+        }
+
+        // CRITICAL INVARIANT [WRK-15]: Activate printed Draft itinerary sheets via HireDriverForItinerary so upfront billing,
+        // [WRK-13] turnaround planning, and [WRK-14] set-out validation match Comms Radio dispatch 1:1.
+        public bool ActivateItinerarySheet(WorkerItinerarySheet sheet, out string statusMessage)
+        {
+            statusMessage = string.Empty;
+            if (sheet == null || sheet.Data == null)
+            {
+                statusMessage = "Invalid or empty itinerary sheet.";
+                return false;
+            }
+            if (sheet.Status != ItinerarySheetStatus.Draft)
+            {
+                statusMessage = "This itinerary sheet has already been activated or closed.";
+                return false;
+            }
+
+            var data = sheet.Data;
+            if (data.LeadLocomotive == null)
+            {
+                statusMessage = "Assigned locomotive no longer exists.";
+                return false;
+            }
+            if (data.Legs == null || data.Legs.Count == 0)
+            {
+                statusMessage = "Itinerary sheet contains no stops.";
+                return false;
+            }
+
+            var legs = new List<ItineraryLeg>(data.Legs.Count);
+            for (int i = 0; i < data.Legs.Count; i++)
+            {
+                var d = data.Legs[i];
+                if (d == null || d.DestinationStation == null)
+                {
+                    statusMessage = string.Format("Leg {0} is missing a destination station.", i + 1);
+                    return false;
+                }
+                legs.Add(new ItineraryLeg(
+                    i,
+                    null,
+                    null,
+                    d.DestinationStation,
+                    d.IsAutoSelectedTrack ? null : d.DestinationTrack,
+                    d.IsAutoSelectedTrack,
+                    d.EstimatedDistance,
+                    d.EstimatedFee,
+                    d.DwellSeconds,
+                    ItineraryLegStatus.Pending,
+                    d.SetOutCutCount));
+            }
+
+            if (!HireDriverForItinerary(data.LeadLocomotive, legs, out statusMessage, data.PrecomputedFirstLegPlan, data.PrecomputedFirstLegAutoTrack))
+            {
+                return false;
+            }
+
+            AtoBHaulTask startedTask = GetActiveTask(data.LeadLocomotive);
+            sheet.MarkActivated(startedTask);
             return true;
         }
 
@@ -2557,6 +2649,7 @@ namespace AITraffic.Workers
 
                 ActiveTasks.Remove(task);
                 CompletedTasks.Add(task);
+                WorkerItinerarySheet.NotifyTaskFinished(task, false);
 
                 string wagonNote = leftUncoupledWagons ? " Parked wagons remain secured with handbrakes." : string.Empty;
                 if (refund > 0.0)
@@ -2796,6 +2889,7 @@ namespace AITraffic.Workers
 
                 ActiveTasks.Remove(matchedTask);
                 CompletedTasks.Add(matchedTask);
+                WorkerItinerarySheet.NotifyTaskFinished(matchedTask, true);
 
                 string destName = matchedTask.DestinationStation != null && matchedTask.DestinationStation.stationInfo != null
                     ? matchedTask.DestinationStation.stationInfo.Name
@@ -3349,7 +3443,7 @@ namespace AITraffic.Workers
         }
 
         // Verbatim steps 2-3 of FindWorkerRouteWithSpurFallback ([WRK-02], O(1) originTrack junction check first per [WRK-06]); pathfinding-free, so it is safe on the main thread.
-        private bool TryResolveWorkerSpurSwitchback(
+        internal bool TryResolveWorkerSpurSwitchback(
             RailTrack originTrack, bool forwardOnTrack, TrainCar leadLoco,
             out Junction rearSwitchOut, out RailTrack stemTrackOut, out bool stemForwardTowardSwitch)
         {
@@ -3723,6 +3817,10 @@ namespace AITraffic.Workers
                 var task = ActiveTasks[i];
                 if (task == null || task.LeadLocomotive == null)
                 {
+                    if (task != null)
+                    {
+                        WorkerItinerarySheet.NotifyTaskFinished(task, false);
+                    }
                     ActiveTasks.RemoveAt(i);
                     continue;
                 }
@@ -3966,17 +4064,46 @@ namespace AITraffic.Workers
                 }
                 else
                 {
+                    if (GUILayout.Button("Open Multi-Stop Itinerary Planner (Paperwork / Set-Outs / Dwells)", GUILayout.Height(24)))
+                    {
+                        StationDispatchDeskManager.Instance.OpenPlannerRemote(loco);
+                    }
+                    var draftSheet = WorkerItinerarySheet.FindDraftSheetForLocomotive(loco);
+                    if (draftSheet != null && draftSheet.Data != null)
+                    {
+                        GUILayout.BeginHorizontal();
+                        GUILayout.Label(string.Format("<color=#00FFCC><b>Draft Sheet Ready:</b></color> {0} stop(s), est. ${1:N0}",
+                            draftSheet.Data.Legs.Count, draftSheet.Data.EstimatedTotalFee));
+                        if (GUILayout.Button("Activate Sheet", GUILayout.Width(115), GUILayout.Height(22)))
+                        {
+                            string sheetMsg;
+                            bool sheetOk = ActivateItinerarySheet(draftSheet, out sheetMsg);
+                            _lastHireStatus = sheetOk ? string.Format("<color=#00FF88>{0}</color>", sheetMsg) : string.Format("<color=#FF4444>{0}</color>", sheetMsg);
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                    GUILayout.Space(4f);
+
                     // Destination Station Selector
                     var stations = StationController.allStations;
+                    List<StationController> validStations = new List<StationController>();
                     if (stations != null && stations.Count > 0)
                     {
-                        // Filter out stations without stationInfo
-                        List<StationController> validStations = new List<StationController>();
+                        // Filter out stations without stationInfo and enforce [FLT-11] Military1 license gating
+                        bool hasMilitary1 = TrafficScheduler.IsLicenseAcquired(DV.ThingTypes.JobLicenses.Military1);
                         for (int i = 0; i < stations.Count; i++)
                         {
                             if (stations[i] != null && stations[i].stationInfo != null)
+                            {
+                                if (!hasMilitary1 && TrafficScheduler.IsMilitaryYardId(stations[i].stationInfo.YardID))
+                                    continue;
                                 validStations.Add(stations[i]);
+                            }
                         }
+                    }
+
+                    if (validStations.Count > 0)
+                    {
 
                         if (_selectedStationIndex >= validStations.Count) _selectedStationIndex = 0;
                         if (_selectedStationIndex < 0) _selectedStationIndex = validStations.Count - 1;

@@ -139,6 +139,9 @@ namespace AITraffic.Core
                 AIEngineer.ClearSignalWakeupCooldowns();
                 // CRITICAL INVARIANT [WRK-01]: Reset Comms Radio registration latch on scene unload.
                 AITraffic.Workers.Radio.WorkerRadioMode.Reset();
+                // CRITICAL INVARIANT [WRK-15]: Release planner locks, desk pads, and non-serialized itinerary sheets on world unload.
+                AITraffic.Workers.Paperwork.StationDispatchDeskManager.ResetForWorldUnload();
+                AITraffic.Workers.Paperwork.WorkerItinerarySheet.ClearAllForWorldUnload();
                 // CRITICAL INVARIANT [SIG-IDX-1]: Drop destroyed RailTrack/DVSignal references on world unload without arming a rescan.
                 AITraffic.Navigation.SignalRegistry.ResetForWorldLoad(armRescan: false);
 
@@ -170,6 +173,8 @@ namespace AITraffic.Core
             }
             catch {}
 
+            AITraffic.Workers.Paperwork.StationDispatchDeskManager.ResetForWorldUnload();
+            AITraffic.Workers.Paperwork.WorkerItinerarySheet.ClearAllForWorldUnload();
             DespawnAllAITrains();
             ModCompatManager.ShutdownThirdPartyNetworkListeners();
 
@@ -252,6 +257,9 @@ namespace AITraffic.Core
 
             // Check floating origin shift
             CheckFloatingOriginShift();
+
+            // CRITICAL INVARIANT [WRK-15]: Keep station dispatch desk pads & planner async/input loop alive even when ambient Density == Off.
+            AITraffic.Workers.Paperwork.StationDispatchDeskManager.Instance.Update(deltaTime);
 
             if (_settings != null && _settings.Density == TrafficDensity.Off)
             {
@@ -1997,6 +2005,7 @@ namespace AITraffic.Core
         {
             // Draw floating toast notifications for worker hiring and arrival (always shown even if ambient traffic is Off)
             AITraffic.Workers.WorkerManager.Instance.DrawToastGUI();
+            AITraffic.Workers.Paperwork.StationDispatchDeskManager.Instance.DrawGUI();
 
             if (_settings != null && _settings.Density == TrafficDensity.Off && !_settings.DebugVisuals)
                 return;

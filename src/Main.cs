@@ -200,6 +200,13 @@ namespace AITraffic
                 }
                 catch { }
 
+                // CRITICAL INVARIANT [WRK-15]: Spawn station office AI Dispatch Clipboard Pads after world load.
+                try
+                {
+                    AITraffic.Workers.Paperwork.StationDispatchDeskManager.InitializeForWorld();
+                }
+                catch { }
+
                 // Scrub any active ambient AI debts from career debt tracker
                 try
                 {
@@ -233,10 +240,13 @@ namespace AITraffic
                         SignalRegistry.Initialize(force: true);
                         TrafficManager.Instance.Settings = Settings;
                         TrafficManager.Instance.enabled = true;
+                        AITraffic.Workers.Paperwork.StationDispatchDeskManager.InitializeForWorld();
                     }
                 }
                 else
                 {
+                    AITraffic.Workers.Paperwork.StationDispatchDeskManager.ResetForWorldUnload();
+                    AITraffic.Workers.Paperwork.WorkerItinerarySheet.ClearAllForWorldUnload();
                     if (TrafficManager.Instance != null)
                     {
                         TrafficManager.Instance.DespawnAllAITrains();
