@@ -1107,8 +1107,8 @@ namespace AITraffic.Navigation
         private const float MaxPocketSearchMeters = 350f;
         private const float MaxRunAroundLoopMeters = 2500f;
         private const float RunAroundPocketSafetyMarginMeters = 24f;
-        private const int MaxPocketsPerSide = 3;
-        private const int MaxRunAroundLoopPairs = 4;
+        private const int MaxPocketsPerSide = 5;
+        private const int MaxRunAroundLoopPairs = 8;
 
         /// <summary>
         /// Returns true when a Run-Around replaces a valid forward route (saves &gt;= 500m and departure + loop &lt; forward),
@@ -1253,7 +1253,15 @@ namespace AITraffic.Navigation
             if (opts.PlayerOccupiedTracksSnapshot != null && opts.PlayerOccupiedTracksSnapshot.Contains(edge.Track)) return true;
             bool hasMil = opts.HasMilitaryLicenseSnapshot.HasValue ? opts.HasMilitaryLicenseSnapshot.Value : false;
             if (!hasMil && edge.IsGatedMilitaryTrack) return true;
-            if (_graph != null && _graph.IsTrackReservedByOther(edge.Track, opts.Requester)) return true;
+            if (_graph != null && _graph.IsTrackReservedByOther(edge.Track, opts.Requester))
+            {
+                // [RGR-13]: Do not let a distant healthy moving AI train's route reservation permanently block a physically empty yard throat/pocket.
+                bool isTransientReservedOnly = opts.AllowTransientAIPassThrough
+                    && opts.TransientMovingAIReservedTracksSnapshot != null
+                    && opts.TransientMovingAIReservedTracksSnapshot.Contains(edge.Track);
+                if (!isTransientReservedOnly)
+                    return true;
+            }
             return false;
         }
 
@@ -1823,21 +1831,35 @@ namespace AITraffic.Navigation
                         if (hasAlternateForwardBranch)
                         {
                             float availRoom = cur.CurrentEdge.Length;
-                            RailTrack requiredTailExt = null;
+                            List<RailTrack> tailExtTracks = null;
                             if (availRoom < requiredTailClearance && cur.LeadingNode != null && !cur.LeadingNode.IsDeadEnd)
                             {
-                                var tailCont = _graph.GetTraversableEdges(cur.LeadingNode, cur.CurrentEdge);
-                                if (tailCont != null)
+                                RailNode extNode = cur.LeadingNode;
+                                RailEdge extEdge = cur.CurrentEdge;
+                                for (int extStep = 0; extStep < 4 && availRoom < requiredTailClearance && extNode != null && !extNode.IsDeadEnd; extStep++)
                                 {
-                                    for (int t = 0; t < tailCont.Length; t++)
+                                    var tailCont = _graph.GetTraversableEdges(extNode, extEdge);
+                                    RailEdge bestNext = null;
+                                    if (tailCont != null)
                                     {
-                                        if (tailCont[t] != null && !IsTrackBlockedForTurnaround(tailCont[t], opts, consistSelfSet) && !cur.Tracks.Contains(tailCont[t].Track))
+                                        for (int t = 0; t < tailCont.Length; t++)
                                         {
-                                            availRoom += tailCont[t].Length;
-                                            requiredTailExt = tailCont[t].Track;
-                                            break;
+                                            var candExt = tailCont[t];
+                                            if (candExt == null || IsTrackBlockedForTurnaround(candExt, opts, consistSelfSet)) continue;
+                                            if (cur.Tracks.Contains(candExt.Track)) continue;
+                                            if (tailExtTracks != null && tailExtTracks.Contains(candExt.Track)) continue;
+                                            if (bestNext == null || candExt.Length > bestNext.Length)
+                                                bestNext = candExt;
                                         }
                                     }
+                                    if (bestNext == null) break;
+                                    var nextExtNode = bestNext.GetOtherNode(extNode);
+                                    if (nextExtNode == null) break;
+                                    if (tailExtTracks == null) tailExtTracks = new List<RailTrack>(4);
+                                    tailExtTracks.Add(bestNext.Track);
+                                    availRoom += bestNext.Length;
+                                    extEdge = bestNext;
+                                    extNode = nextExtNode;
                                 }
                             }
 
@@ -1859,9 +1881,13 @@ namespace AITraffic.Navigation
                                     if (TryGetRequiredBranchForJunction(turnJunc, cur.CurrentEdge.Track, fwdPath.Tracks[1], out fwdBr))
                                     {
                                         var shoveTracks = new List<RailTrack>(cur.Tracks);
-                                        if (requiredTailExt != null && !shoveTracks.Contains(requiredTailExt))
+                                        if (tailExtTracks != null)
                                         {
-                                            shoveTracks.Add(requiredTailExt);
+                                            for (int te = 0; te < tailExtTracks.Count; te++)
+                                            {
+                                                if (!shoveTracks.Contains(tailExtTracks[te]))
+                                                    shoveTracks.Add(tailExtTracks[te]);
+                                            }
                                         }
                                         var shovePath = BuildPathFromTracks(shoveTracks);
                                         if (IsPathContiguous(shovePath))
@@ -2083,7 +2109,7 @@ namespace AITraffic.Navigation
                     ReverseShovePlan rsPlan;
                     if (pf.TryFindReverseShovePlan(
                         consistFrontTrack, pullingForwardOnFrontTrack, consistTracksCopy, consistLength, locoSetLength, canRunAround, destTrack, opts, out rsPlan,
-                        maxCandidateEvaluations: 6, maxShoveToLoopEvaluations: 3, maxLoopPairsForOptionB: 2, existingForwardPath: existingForwardPath)
+                        maxCandidateEvaluations: 10, maxShoveToLoopEvaluations: 4, maxLoopPairsForOptionB: 4, existingForwardPath: existingForwardPath)
                         && ShouldPreferReverseShoveOverForward(existingForwardPath, rsPlan))
                     {
                         return new TurnaroundPlan
@@ -2672,8 +2698,8 @@ namespace AITraffic.Navigation
                                  string.Equals(edgeYardId, destYardId, StringComparison.OrdinalIgnoreCase));
             bool sameInitYard = (!string.IsNullOrEmpty(edgeYardId) && !string.IsNullOrEmpty(initYardId) &&
                                  string.Equals(edgeYardId, initYardId, StringComparison.OrdinalIgnoreCase));
-            bool isApproachingDest = (destEdge != null && (sameDestYard || Vector3.Distance(edgeMid, destEdge.GetMidPoint()) < 600f));
-            bool isLeavingOrigin = (initialEdge != null && (sameInitYard || Vector3.Distance(edgeMid, initialEdge.GetMidPoint()) < 600f));
+            bool isApproachingDest = (destEdge != null && (sameDestYard || Vector3.Distance(edgeMid, destEdge.GetMidPoint()) < 900f));
+            bool isLeavingOrigin = (initialEdge != null && (sameInitYard || Vector3.Distance(edgeMid, initialEdge.GetMidPoint()) < 900f));
             bool isImmediateLadder = isApproachingDest || isLeavingOrigin;
 
             // City West (CW / CSW) Station Avoidance:
@@ -3065,6 +3091,10 @@ namespace AITraffic.Navigation
         private static string GetEdgeYardId(RailEdge edge)
         {
             if (edge == null) return null;
+            if (!string.IsNullOrEmpty(edge.StationYardId))
+            {
+                return edge.StationYardId;
+            }
             if (edge.LogicTrack != null && edge.LogicTrack.ID != null && !string.IsNullOrEmpty(edge.LogicTrack.ID.yardId))
             {
                 return edge.LogicTrack.ID.yardId;
@@ -3231,7 +3261,8 @@ namespace AITraffic.Navigation
             // Military Base ("MB" / "MA") including generic "Road 6 MA" / "Road 6b MB" tracks
             if (tName.StartsWith("[MB", StringComparison.OrdinalIgnoreCase) ||
                 tName.IndexOf("_[MB]_", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                tName.IndexOf("[MA", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                tName.IndexOf("[MA]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                tName.IndexOf("[MA-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("_[MA]_", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("MilitaryBase", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("Military", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3250,25 +3281,21 @@ namespace AITraffic.Navigation
                 return true;
             }
 
-            // Harbor Military Base ("HMB") & Harbor Town ("HB") military spur tracks
+            // Harbor Military Base ("HMB") & Harbor Town ("HB") military spur tracks (civilian Harbor Yard D / HB-D is NOT military)
             if (tName.IndexOf("HMB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("HB-MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("HBMB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("HB_MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                tName.IndexOf("HB-D", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                tName.IndexOf("HB_D", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 (tName.StartsWith("[HB", StringComparison.OrdinalIgnoreCase) && tName.IndexOf("MB", StringComparison.OrdinalIgnoreCase) >= 0) ||
                 (tName.StartsWith("[HB", StringComparison.OrdinalIgnoreCase) && tName.IndexOf("Military", StringComparison.OrdinalIgnoreCase) >= 0))
             {
                 return true;
             }
 
-            // Machine Factory Military Base ("MFMB") & Machine Factory ("MF") northeast military section tracks
+            // Machine Factory Military Base ("MFMB") & Machine Factory ("MF") military section tracks (civilian MF Yard C / MF-C is NOT military)
             if (tName.IndexOf("MFMB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("MF-MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("MF_MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                tName.IndexOf("MF-C", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                tName.IndexOf("MF_C", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 (tName.StartsWith("[MF", StringComparison.OrdinalIgnoreCase) && tName.IndexOf("MB", StringComparison.OrdinalIgnoreCase) >= 0) ||
                 (tName.StartsWith("[MF", StringComparison.OrdinalIgnoreCase) && tName.IndexOf("Military", StringComparison.OrdinalIgnoreCase) >= 0))
             {

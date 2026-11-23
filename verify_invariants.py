@@ -1667,6 +1667,20 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "StationDispatchDeskManager.ResetForWorldUnload();"],
                [], "WRK-15")
 
+    # Slice 1 routing & FLT-11 civilian yard regression guards
+    check_file("Fleet/TrainSpawner.cs",
+               [],
+               ['"HB-D"', '"HB_D"', '"MF-C"', '"MF_C"', '"[MA"'], "FLT-11")
+    check_file("Navigation/Pathfinder.cs",
+               [],
+               ['"HB-D"', '"HB_D"', '"MF-C"', '"MF_C"', '"[MA"'], "FLT-11")
+    check_file("Navigation/RailGraph.cs",
+               ["WeldExplicitTrackConnections()", "public string StationYardId"],
+               [], "RGR-12")
+    check_file("Core/TrafficScheduler.cs",
+               ["DoesTrackBelongToYard(", "DoesRouteTraverseDisallowedYardTrack("],
+               [], "FLT-11")
+
     return len(errors) == 0, errors
 
 

@@ -732,16 +732,9 @@ namespace AITraffic.Core
                                 continue;
                         }
 
-                        // Intermediate track avoidance check: Ensure passing train routes never cut through intermediate loading/storage tracks!
-                        bool traversesStrictlyAvoided = false;
-                        for (int t = 1; t < path.Tracks.Count - 1; t++)
-                        {
-                            if (AITraffic.Navigation.Pathfinder.IsStrictlyAvoidedThroughTrack(path.Tracks[t]))
-                            {
-                                traversesStrictlyAvoided = true;
-                                break;
-                            }
-                        }
+                        // Intermediate track avoidance check: Ensure passing train routes never cut through foreign loading/storage/turntable tracks,
+                        // while allowing immediate origin/destination station ladder tracks matching Pathfinder.EvaluateEdgeCost.
+                        bool traversesStrictlyAvoided = DoesRouteTraverseDisallowedYardTrack(path, candTrack, destTrack);
                         if (traversesStrictlyAvoided || path.TotalDistance >= 500000f)
                         {
                             continue;
@@ -2232,7 +2225,7 @@ namespace AITraffic.Core
                     bool isFreightExcluded = name.Contains("-SP") || (isDeadEnd && len < 180f);
                     if (!isPax && isFreightExcluded) continue;
 
-                    if (!string.IsNullOrEmpty(yardId) && name.IndexOf(yardId, StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (!string.IsNullOrEmpty(yardId) && DoesTrackBelongToYard(t, edge, yardId))
                     {
                         if (isPax)
                         {
@@ -2276,13 +2269,77 @@ namespace AITraffic.Core
             return results;
         }
 
+        private static bool DoesTrackBelongToYard(RailTrack track, AITraffic.Navigation.RailEdge edge, string yardId)
+        {
+            if (track == null || string.IsNullOrEmpty(yardId)) return false;
+            if (edge != null && !string.IsNullOrEmpty(edge.StationYardId))
+            {
+                return string.Equals(edge.StationYardId, yardId, StringComparison.OrdinalIgnoreCase);
+            }
+            var lt = ModCompatManager.GetLogicTrack(track);
+            if (lt != null && lt.ID != null && !string.IsNullOrEmpty(lt.ID.yardId))
+            {
+                return string.Equals(lt.ID.yardId, yardId, StringComparison.OrdinalIgnoreCase);
+            }
+            string n = track.name ?? string.Empty;
+            // Token-bounded check so "CS" never falsely matches "CSW" (City West)
+            if (n.IndexOf("[" + yardId + "]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                n.IndexOf("_" + yardId + "_", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                n.IndexOf("[" + yardId + "-", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                n.IndexOf(" " + yardId + "-", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                n.IndexOf(" " + yardId + "_", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                n.StartsWith(yardId + "-", StringComparison.OrdinalIgnoreCase) ||
+                n.StartsWith(yardId + "_", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static bool DoesRouteTraverseDisallowedYardTrack(AITraffic.Navigation.RailPath path, RailTrack originTrack, RailTrack destTrack)
+        {
+            if (path == null || path.Tracks == null || path.Tracks.Count < 3) return false;
+            var graph = AITraffic.Navigation.RailGraph.Instance;
+            var originEdge = (graph != null && originTrack != null) ? graph.GetEdge(originTrack) : null;
+            var destEdge = (graph != null && destTrack != null) ? graph.GetEdge(destTrack) : null;
+            string originYard = (originEdge != null) ? originEdge.StationYardId : null;
+            string destYard = (destEdge != null) ? destEdge.StationYardId : null;
+
+            for (int t = 1; t < path.Tracks.Count - 1; t++)
+            {
+                var trk = path.Tracks[t];
+                if (trk == null) continue;
+                if (!AITraffic.Navigation.Pathfinder.IsStrictlyAvoidedThroughTrack(trk)) continue;
+
+                // Always reject loading tracks (-L]) and turntables (-T] / Turntable) even inside origin/dest yards
+                string tn = trk.name ?? string.Empty;
+                if (tn.EndsWith("-L]", StringComparison.OrdinalIgnoreCase) ||
+                    tn.EndsWith("-T]", StringComparison.OrdinalIgnoreCase) ||
+                    tn.IndexOf("Turntable", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+
+                // Allow immediate origin/destination station ladder tracks (e.g. HB/CS approach/exit tracks)
+                var trkEdge = (graph != null) ? graph.GetEdge(trk) : null;
+                string trkYard = (trkEdge != null) ? trkEdge.StationYardId : null;
+                bool inOriginYard = !string.IsNullOrEmpty(originYard) && string.Equals(trkYard, originYard, StringComparison.OrdinalIgnoreCase);
+                bool inDestYard = !string.IsNullOrEmpty(destYard) && string.Equals(trkYard, destYard, StringComparison.OrdinalIgnoreCase);
+                if (!inOriginYard && !inDestYard)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         internal static List<RailTrack> GetCandidateDestinationTracks(StationController destStation, ConsistType consistType = ConsistType.RegionalFreight, HashSet<RailTrack> occupiedSnapshot = null)
         {
             var results = new List<RailTrack>();
             if (destStation == null) return results;
 
             bool isPax = (consistType == ConsistType.PassengerCommuter);
-            float minLen = isPax ? 125f : 180f;
+            float minLen = isPax ? 100f : (consistType == ConsistType.ShunterFreight ? 110f : 180f);
             var staticTracks = GetStaticDestinationTracks(destStation, isPax);
             if (staticTracks != null)
             {
@@ -2655,16 +2712,9 @@ namespace AITraffic.Core
                     var path = pathTask.Result;
                     if (path != null && path.IsValid && path.Tracks.Count > 0 && path.TotalDistance >= minCorridorDist)
                     {
-                        // Check if candidate route traverses any strictly avoided loading tracks ([L]) or turntables ([T])
-                        bool traversesStrictlyAvoided = false;
-                        for (int t = 1; t < path.Tracks.Count - 1; t++)
-                        {
-                            if (AITraffic.Navigation.Pathfinder.IsStrictlyAvoidedThroughTrack(path.Tracks[t]))
-                            {
-                                traversesStrictlyAvoided = true;
-                                break;
-                            }
-                        }
+                        // Check if candidate route traverses any foreign avoided tracks, loading tracks ([L]), or turntables ([T]),
+                        // while allowing immediate origin/destination station ladder tracks (matching Pathfinder.EvaluateEdgeCost).
+                        bool traversesStrictlyAvoided = DoesRouteTraverseDisallowedYardTrack(path, depTrack, dt);
                         if (traversesStrictlyAvoided || path.TotalDistance >= 500000f)
                         {
                             // CRITICAL INVARIANT [LOG-01]: Zero Un-Gated Production Logging (See GRAVEYARD.md)

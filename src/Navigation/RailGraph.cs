@@ -146,6 +146,8 @@ namespace AITraffic.Navigation
         public bool IsGatedMilitaryTrack { get; internal set; }
         public bool IsIndustrialYardOrStorageTrack { get; internal set; }
         public DV.Logic.Job.Track LogicTrack { get; internal set; }
+        // CRITICAL INVARIANT [RGR-03]: Precomputed station yard ID on Main Thread (from LogicTrack, StationController.AllStationTracks, or [Y]_[...] prefix).
+        public string StationYardId { get; internal set; }
 
         public Vector3 MidPoint { get; internal set; }
         public Vector3 FromTangent { get; internal set; }
@@ -570,6 +572,174 @@ namespace AITraffic.Navigation
                 toNode.IncidentEdges.Add(edge);
                 toNode.InEdges.Add(edge);
             }
+
+            // Weld explicitly declared inBranch/outBranch and Junction connections whose Bezier endpoints differ by > 0.35m (<= 2.5m),
+            // without ever welding unconnected diamond crossings ([RGR-12] 0.35m spatial threshold preserved).
+            WeldExplicitTrackConnections();
+        }
+
+        private void WeldExplicitTrackConnections()
+        {
+            const float maxExplicitWeldDistance = 2.5f;
+
+            // Pass 1: Weld explicit RailTrack inBranch / outBranch connections
+            for (int i = 0; i < Edges.Count; i++)
+            {
+                var edge = Edges[i];
+                if (edge == null || edge.Track == null) continue;
+
+                try
+                {
+                    var inBranches = edge.Track.GetAllInBranches();
+                    if (inBranches != null)
+                    {
+                        for (int b = 0; b < inBranches.Count; b++)
+                        {
+                            var br = inBranches[b];
+                            if (br == null || br.track == null || br.track == edge.Track) continue;
+                            RailEdge otherEdge = GetEdge(br.track);
+                            TryWeldEdgeEndpointToOtherEdge(edge.FromNode, otherEdge, maxExplicitWeldDistance);
+                        }
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    var outBranches = edge.Track.GetAllOutBranches();
+                    if (outBranches != null)
+                    {
+                        for (int b = 0; b < outBranches.Count; b++)
+                        {
+                            var br = outBranches[b];
+                            if (br == null || br.track == null || br.track == edge.Track) continue;
+                            RailEdge otherEdge = GetEdge(br.track);
+                            TryWeldEdgeEndpointToOtherEdge(edge.ToNode, otherEdge, maxExplicitWeldDistance);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // Pass 2: Weld Junction inBranch / outBranches where a modded track lacked its inJunction/outJunction back-pointer
+            var junctionNodesSnapshot = new List<RailNode>(Nodes.Count);
+            for (int n = 0; n < Nodes.Count; n++)
+            {
+                if (Nodes[n] != null && Nodes[n].Junction != null)
+                    junctionNodesSnapshot.Add(Nodes[n]);
+            }
+
+            for (int n = 0; n < junctionNodesSnapshot.Count; n++)
+            {
+                var jNode = junctionNodesSnapshot[n];
+                if (jNode == null || jNode.Junction == null || !_nodesById.ContainsKey(jNode.Id)) continue;
+                var j = jNode.Junction;
+
+                if (j.inBranch != null && j.inBranch.track != null)
+                {
+                    TryWeldEdgeEndpointToOtherEdge(jNode, GetEdge(j.inBranch.track), maxExplicitWeldDistance);
+                }
+                if (j.outBranches != null)
+                {
+                    for (int b = 0; b < j.outBranches.Count; b++)
+                    {
+                        var br = j.outBranches[b];
+                        if (br != null && br.track != null)
+                        {
+                            TryWeldEdgeEndpointToOtherEdge(jNode, GetEdge(br.track), maxExplicitWeldDistance);
+                        }
+                    }
+                }
+            }
+        }
+
+        private void TryWeldEdgeEndpointToOtherEdge(RailNode anchorNode, RailEdge otherEdge, float maxWeldDist)
+        {
+            if (anchorNode == null || otherEdge == null) return;
+            if (otherEdge.FromNode == anchorNode || otherEdge.ToNode == anchorNode) return;
+
+            float dFrom = (otherEdge.FromNode != null) ? Vector3.Distance(anchorNode.Position, otherEdge.FromNode.Position) : float.PositiveInfinity;
+            float dTo = (otherEdge.ToNode != null) ? Vector3.Distance(anchorNode.Position, otherEdge.ToNode.Position) : float.PositiveInfinity;
+            RailNode targetNode = (dFrom <= dTo) ? otherEdge.FromNode : otherEdge.ToNode;
+            float minDist = Mathf.Min(dFrom, dTo);
+            if (targetNode == null || targetNode == anchorNode || minDist > maxWeldDist) return;
+
+            // Never collapse two distinct physical switches into one node
+            if (anchorNode.Junction != null && targetNode.Junction != null && anchorNode.Junction != targetNode.Junction)
+                return;
+
+            // Never collapse a <= 2.5m edge into a self-loop (FromNode == ToNode)
+            for (int i = 0; i < anchorNode.IncidentEdges.Count; i++)
+            {
+                var inc = anchorNode.IncidentEdges[i];
+                if (inc != null && (inc.FromNode == targetNode || inc.ToNode == targetNode))
+                    return;
+            }
+
+            // Keep the node that owns a Junction when one is non-null
+            if (anchorNode.Junction == null && targetNode.Junction != null)
+            {
+                MergeRailNodes(targetNode, anchorNode);
+            }
+            else
+            {
+                MergeRailNodes(anchorNode, targetNode);
+            }
+        }
+
+        private void MergeRailNodes(RailNode keep, RailNode discard)
+        {
+            if (keep == null || discard == null || keep == discard) return;
+            if (!_nodesById.ContainsKey(keep.Id) || !_nodesById.ContainsKey(discard.Id)) return;
+
+            if (keep.Junction == null && discard.Junction != null)
+            {
+                keep.Junction = discard.Junction;
+            }
+
+            for (int i = 0; i < discard.IncidentEdges.Count; i++)
+            {
+                var e = discard.IncidentEdges[i];
+                if (e == null) continue;
+                if (e.FromNode == discard) e.FromNode = keep;
+                if (e.ToNode == discard) e.ToNode = keep;
+                if (!keep.IncidentEdges.Contains(e)) keep.IncidentEdges.Add(e);
+            }
+            for (int i = 0; i < discard.InEdges.Count; i++)
+            {
+                var e = discard.InEdges[i];
+                if (e != null && !keep.InEdges.Contains(e)) keep.InEdges.Add(e);
+            }
+            for (int i = 0; i < discard.OutEdges.Count; i++)
+            {
+                var e = discard.OutEdges[i];
+                if (e != null && !keep.OutEdges.Contains(e)) keep.OutEdges.Add(e);
+            }
+
+            if (discard.Junction != null)
+            {
+                _junctionToNode[discard.Junction] = keep;
+            }
+            if (keep.Junction != null)
+            {
+                _junctionToNode[keep.Junction] = keep;
+            }
+
+            var jRemap = new List<Junction>();
+            foreach (var kvp in _junctionToNode)
+            {
+                if (kvp.Value == discard) jRemap.Add(kvp.Key);
+            }
+            for (int i = 0; i < jRemap.Count; i++)
+            {
+                _junctionToNode[jRemap[i]] = keep;
+            }
+
+            discard.IncidentEdges.Clear();
+            discard.InEdges.Clear();
+            discard.OutEdges.Clear();
+            _nodesById.Remove(discard.Id);
+            Nodes.Remove(discard);
         }
 
         private RailNode GetOrCreateNode(
@@ -695,6 +865,27 @@ namespace AITraffic.Navigation
                 // CRITICAL INVARIANT [RGR-03]: Ensure station yard GONames cache is initialized on the Unity Main Thread before classifying edges.
                 Pathfinder.InitializeStationYardCache();
 
+                // Build O(1) track -> YardID lookup from StationController.allStations (covers -SP loco spurs & non-LogicTrack station tracks)
+                var stationTrackToYardId = new Dictionary<RailTrack, string>();
+                if (StationController.allStations != null)
+                {
+                    for (int s = 0; s < StationController.allStations.Count; s++)
+                    {
+                        var st = StationController.allStations[s];
+                        if (st == null || st.stationInfo == null || string.IsNullOrEmpty(st.stationInfo.YardID) || st.AllStationTracks == null)
+                            continue;
+                        string stYardId = st.stationInfo.YardID;
+                        for (int k = 0; k < st.AllStationTracks.Count; k++)
+                        {
+                            var stTrack = st.AllStationTracks[k];
+                            if (stTrack != null && !stationTrackToYardId.ContainsKey(stTrack))
+                            {
+                                stationTrackToYardId[stTrack] = stYardId;
+                            }
+                        }
+                    }
+                }
+
                 if (RailTrackRegistry.RailTrackToLogicTrack != null)
                 {
                     for (int i = 0; i < Edges.Count; i++)
@@ -810,6 +1001,36 @@ namespace AITraffic.Navigation
                             }
                         }
                     }
+                }
+
+                // Populate thread-safe StationYardId on every edge (LogicTrack -> StationController.AllStationTracks -> [Y]_[...] prefix)
+                for (int i = 0; i < Edges.Count; i++)
+                {
+                    var edge = Edges[i];
+                    if (edge == null || edge.Track == null) continue;
+
+                    string resolvedYard = null;
+                    if (edge.LogicTrack != null && edge.LogicTrack.ID != null && !string.IsNullOrEmpty(edge.LogicTrack.ID.yardId))
+                    {
+                        resolvedYard = edge.LogicTrack.ID.yardId;
+                    }
+                    else
+                    {
+                        stationTrackToYardId.TryGetValue(edge.Track, out resolvedYard);
+                    }
+                    if (string.IsNullOrEmpty(resolvedYard))
+                    {
+                        string tName = edge.TrackName;
+                        if (!string.IsNullOrEmpty(tName) && tName.StartsWith("[Y]_[", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int endBracket = tName.IndexOf(']', 5);
+                            if (endBracket > 5)
+                            {
+                                resolvedYard = tName.Substring(5, endBracket - 5);
+                            }
+                        }
+                    }
+                    edge.StationYardId = resolvedYard;
                 }
             }
             catch (Exception ex)

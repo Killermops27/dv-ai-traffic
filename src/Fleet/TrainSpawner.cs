@@ -197,20 +197,8 @@ namespace AITraffic.Fleet
                     return true;
                 }
 
-                string trackPart = logicTrack.ID.TrackPartOnly ?? string.Empty;
-                string display = logicTrack.ID.FullDisplayID ?? string.Empty;
-
-                if (string.Equals(yard, "HB", StringComparison.OrdinalIgnoreCase) &&
-                    (trackPart.StartsWith("D", StringComparison.OrdinalIgnoreCase) || display.IndexOf("HB-D", StringComparison.OrdinalIgnoreCase) >= 0))
-                {
-                    return true;
-                }
-
-                if (string.Equals(yard, "MF", StringComparison.OrdinalIgnoreCase) &&
-                    (trackPart.StartsWith("C", StringComparison.OrdinalIgnoreCase) || display.IndexOf("MF-C", StringComparison.OrdinalIgnoreCase) >= 0))
-                {
-                    return true;
-                }
+                // Note: Civilian Harbor Yard D (HB-D) and Machine Factory Yard C (MF-C) are NOT military bases;
+                // only HMB / HB-MB (subYard == "MB") and MFMB / MF-MB (subYard == "MB") are gated under [FLT-11].
             }
 
             string name = (track.name ?? string.Empty).Trim();
@@ -218,7 +206,8 @@ namespace AITraffic.Fleet
             if (name.IndexOf("[#MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("[MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("_[MB]_", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("[MA", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("[MA]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("[MA-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("_[MA]_", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("MB-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("-MB-", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -241,17 +230,13 @@ namespace AITraffic.Fleet
             if (name.IndexOf("HMB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("HBMB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("HB-MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("HB_MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("HB-D", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("HB_D", StringComparison.OrdinalIgnoreCase) >= 0)
+                name.IndexOf("HB_MB", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
             }
             if (name.IndexOf("MFMB", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("MF-MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("MF_MB", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("MF-C", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("MF_C", StringComparison.OrdinalIgnoreCase) >= 0)
+                name.IndexOf("MF_MB", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
             }

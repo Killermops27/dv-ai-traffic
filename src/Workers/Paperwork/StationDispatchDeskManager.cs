@@ -102,6 +102,8 @@ namespace AITraffic.Workers.Paperwork
         private float _previewProjMass;
         private List<RailTrack> _previewLeg0Candidates;
         private int _previewLeg0CandidateIdx;
+        private bool _previewLeg0InTurnaroundPhase;
+        private int _previewLeg0TurnaroundTried;
         private System.Threading.Tasks.Task<RailPath> _previewLeg0ForwardTask;
         private System.Threading.Tasks.Task<RailPath> _previewLeg0SpurTask;
         private bool _previewLeg0ForwardOnOrigin;
@@ -796,6 +798,7 @@ namespace AITraffic.Workers.Paperwork
             var seenStations = new HashSet<StationController>();
             bool nonContiguousWarning = false;
             bool stubFallbackNote = false;
+            bool occupiedFallbackNote = false;
             bool sawUnassignedTail = false;
 
             int idx = wagonTargets.Count - 1;
@@ -866,6 +869,18 @@ namespace AITraffic.Workers.Paperwork
                 if (isFinal)
                 {
                     stopGroups[i].SetOutCutCount = 0;
+                    if (i == 0 && stopGroups[i].TrackIndex >= 0)
+                    {
+                        StationController st = _validStations[stopGroups[i].StationIndex];
+                        RailTrack trk = (st != null && st.AllStationTracks != null && stopGroups[i].TrackIndex < st.AllStationTracks.Count)
+                            ? st.AllStationTracks[stopGroups[i].TrackIndex]
+                            : null;
+                        if (trk != null && (TrafficScheduler.IsTrackOccupied(trk) || trk == _cachedOriginTrack))
+                        {
+                            stopGroups[i].TrackIndex = -1;
+                            occupiedFallbackNote = true;
+                        }
+                    }
                 }
                 else if (stopGroups[i].TrackIndex >= 0)
                 {
@@ -884,12 +899,13 @@ namespace AITraffic.Workers.Paperwork
             _legs.Clear();
             _legs.AddRange(stopGroups);
 
-            if (nonContiguousWarning || stubFallbackNote)
+            if (nonContiguousWarning || stubFallbackNote || occupiedFallbackNote)
             {
-                _plannerNote = string.Format("Auto-Filled {0} stop(s).{1}{2}",
+                _plannerNote = string.Format("Auto-Filled {0} stop(s).{1}{2}{3}",
                     _legs.Count,
                     nonContiguousWarning ? " Note: non-contiguous wagon order split/trimmed." : "",
-                    stubFallbackNote ? " Stub job track switched to [Auto] for set-out." : "");
+                    stubFallbackNote ? " Stub job track switched to [Auto] for set-out." : "",
+                    occupiedFallbackNote ? " Occupied job track switched to [Auto]." : "");
             }
             else
             {
@@ -951,6 +967,8 @@ namespace AITraffic.Workers.Paperwork
             _previewPrevTrack = null;
             _previewLeg0Candidates = null;
             _previewLeg0CandidateIdx = 0;
+            _previewLeg0InTurnaroundPhase = false;
+            _previewLeg0TurnaroundTried = 0;
             _previewLeg0ForwardTask = null;
             _previewLeg0SpurTask = null;
             _previewLeg0ForwardOnOrigin = true;
@@ -1061,7 +1079,7 @@ namespace AITraffic.Workers.Paperwork
             _previewProjLen = _cachedConsistLen;
             _previewProjMass = _cachedConsistMass;
 
-            _previewLeg0Candidates = new List<RailTrack>(3);
+            _previewLeg0Candidates = new List<RailTrack>(6);
             if (leg0.TrackIndex >= 0 && st0.AllStationTracks != null && leg0.TrackIndex < st0.AllStationTracks.Count)
             {
                 _previewLegIsAuto = false;
@@ -1078,16 +1096,16 @@ namespace AITraffic.Workers.Paperwork
                 _previewLegIsAuto = true;
                 var pass1 = new List<RailTrack>();
                 WorkerManager.CollectWorkerArrivalCandidates(st0, _previewProjLen, _cachedOriginTrack, pass1, leg0SetOut);
-                for (int i = 0; i < pass1.Count && _previewLeg0Candidates.Count < 3; i++)
+                for (int i = 0; i < pass1.Count && _previewLeg0Candidates.Count < 6; i++)
                 {
                     if (pass1[i] != null && pass1[i] != _cachedOriginTrack && !_previewLeg0Candidates.Contains(pass1[i]))
                         _previewLeg0Candidates.Add(pass1[i]);
                 }
-                if (_previewLeg0Candidates.Count < 3)
+                if (_previewLeg0Candidates.Count < 6)
                 {
                     var pass2 = new List<RailTrack>();
-                    WorkerManager.CollectWorkerArrivalCandidates(st0, 0f, _cachedOriginTrack, pass2, leg0SetOut);
-                    for (int i = 0; i < pass2.Count && _previewLeg0Candidates.Count < 3; i++)
+                    WorkerManager.CollectWorkerArrivalCandidates(st0, -1f, _cachedOriginTrack, pass2, leg0SetOut);
+                    for (int i = 0; i < pass2.Count && _previewLeg0Candidates.Count < 6; i++)
                     {
                         if (pass2[i] != null && pass2[i] != _cachedOriginTrack && !_previewLeg0Candidates.Contains(pass2[i]))
                             _previewLeg0Candidates.Add(pass2[i]);
@@ -1105,6 +1123,8 @@ namespace AITraffic.Workers.Paperwork
             _previewPending = true;
             _previewLegCursor = 0;
             _previewLeg0CandidateIdx = 0;
+            _previewLeg0InTurnaroundPhase = false;
+            _previewLeg0TurnaroundTried = 0;
             LaunchLeg0ForwardPreviewSearch();
         }
 
@@ -1177,7 +1197,7 @@ namespace AITraffic.Workers.Paperwork
                 return;
             }
 
-            if (_cachedTrailingWagonCount > 0)
+            if (HasAnyNonTractionWagon(_cachedConsistLoco))
             {
                 Junction spurSwitch;
                 RailTrack spurStem;
@@ -1196,6 +1216,44 @@ namespace AITraffic.Workers.Paperwork
                 }
             }
 
+            AdvanceLeg0DirectOrBeginTurnaroundPhase();
+        }
+
+        private static bool HasAnyNonTractionWagon(TrainCar leadLoco)
+        {
+            if (leadLoco == null || leadLoco.trainset == null || leadLoco.trainset.cars == null) return false;
+            var cars = leadLoco.trainset.cars;
+            for (int i = 0; i < cars.Count; i++)
+            {
+                var c = cars[i];
+                if (c != null && !AIEngineer.IsHeadEndTractionUnit(c, leadLoco)) return true;
+            }
+            return false;
+        }
+
+        private void AdvanceLeg0DirectOrBeginTurnaroundPhase()
+        {
+            // Phase 0: Check all remaining candidates for a fast direct forward / spur route first (parity with WorkerRadioConfirmState)
+            _previewLeg0CandidateIdx++;
+            if (_previewLeg0Candidates != null && _previewLeg0CandidateIdx < _previewLeg0Candidates.Count)
+            {
+                LaunchLeg0ForwardPreviewSearch();
+                return;
+            }
+
+            // Phase 1: No direct/spur route across any candidate -> run async Turnaround across up to 3 top candidates
+            if (_previewLeg0Candidates == null || _previewLeg0Candidates.Count == 0)
+            {
+                _previewPending = false;
+                _previewError = "No valid route or turnaround found for Stop 1.";
+                return;
+            }
+
+            _previewLeg0InTurnaroundPhase = true;
+            _previewLeg0CandidateIdx = 0;
+            _previewLeg0TurnaroundTried = 1;
+            _previewTargetTrack = _previewLeg0Candidates[0];
+            _previewLeg0FallbackForwardPlan = null;
             LaunchLeg0TurnaroundPreviewSearch(allowOriginRunAround: true, existingForwardPath: null);
         }
 
@@ -1234,7 +1292,7 @@ namespace AITraffic.Workers.Paperwork
                 }
             }
 
-            LaunchLeg0TurnaroundPreviewSearch(allowOriginRunAround: true, existingForwardPath: null);
+            AdvanceLeg0DirectOrBeginTurnaroundPhase();
         }
 
         private void LaunchLeg0TurnaroundPreviewSearch(bool allowOriginRunAround, RailPath existingForwardPath)
@@ -1283,10 +1341,21 @@ namespace AITraffic.Workers.Paperwork
                 return;
             }
 
-            _previewLeg0CandidateIdx++;
-            if (_previewLeg0Candidates != null && _previewLeg0CandidateIdx < _previewLeg0Candidates.Count)
+            if (_previewLeg0InTurnaroundPhase)
             {
-                LaunchLeg0ForwardPreviewSearch();
+                _previewLeg0CandidateIdx++;
+                if (_previewLeg0Candidates != null && _previewLeg0CandidateIdx < _previewLeg0Candidates.Count && _previewLeg0TurnaroundTried < 3)
+                {
+                    _previewLeg0TurnaroundTried++;
+                    _previewTargetTrack = _previewLeg0Candidates[_previewLeg0CandidateIdx];
+                    _previewLeg0FallbackForwardPlan = null;
+                    LaunchLeg0TurnaroundPreviewSearch(allowOriginRunAround: true, existingForwardPath: null);
+                    return;
+                }
+            }
+            else
+            {
+                AdvanceLeg0DirectOrBeginTurnaroundPhase();
                 return;
             }
 
@@ -1379,7 +1448,7 @@ namespace AITraffic.Workers.Paperwork
                 WorkerManager.CollectWorkerArrivalCandidates(st, _previewProjLen, _previewPrevTrack, cands, isSetOut);
                 if (cands.Count == 0)
                 {
-                    WorkerManager.CollectWorkerArrivalCandidates(st, 0f, _previewPrevTrack, cands, isSetOut);
+                    WorkerManager.CollectWorkerArrivalCandidates(st, -1f, _previewPrevTrack, cands, isSetOut);
                 }
                 if (cands.Count > 0) destTrack = cands[0];
             }

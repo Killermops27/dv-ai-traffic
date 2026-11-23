@@ -853,7 +853,7 @@ namespace AITraffic.Workers
             return false;
         }
 
-        private static bool IsTrackOccupiedForTurnaroundValidation(RailTrack track, TrainCar leadLoco, HashSet<RailTrack> disallowSelfTracks = null)
+        private static bool IsTrackOccupiedForTurnaroundValidation(RailTrack track, TrainCar leadLoco, HashSet<RailTrack> disallowSelfTracks = null, HashSet<RailTrack> allowedTransientReserved = null)
         {
             if (track == null) return true;
             if (disallowSelfTracks != null && disallowSelfTracks.Contains(track)) return true;
@@ -861,17 +861,28 @@ namespace AITraffic.Workers
             if (RailGraph.Instance != null && RailGraph.Instance.IsInitialized)
             {
                 if (RailGraph.Instance.IsTrackOccupied(track, null, reqTs)) return true;
-                if (RailGraph.Instance.IsTrackReservedByOther(track, leadLoco)) return true;
+                if (RailGraph.Instance.IsTrackReservedByOther(track, leadLoco))
+                {
+                    if (allowedTransientReserved == null || !allowedTransientReserved.Contains(track))
+                        return true;
+                }
             }
             return false;
         }
 
-        private static bool IsTurnaroundSubPathClear(RailPath subPath, TrainCar leadLoco, HashSet<RailTrack> disallowSelfTracks = null)
+        private static bool IsTurnaroundSubPathClear(RailPath subPath, TrainCar leadLoco, HashSet<RailTrack> disallowSelfTracks = null, bool allowTransientReservedOnly = false)
         {
             if (subPath == null || !subPath.IsValid || subPath.Tracks == null || subPath.Tracks.Count < 2) return false;
+            HashSet<RailTrack> transientRes = null;
+            if (allowTransientReservedOnly && RailGraph.Instance != null && RailGraph.Instance.IsInitialized)
+            {
+                HashSet<RailTrack> transientOcc;
+                Trainset reqTs = (leadLoco != null) ? leadLoco.trainset : null;
+                RailGraph.BuildTransientMovingAISnapshots(reqTs, leadLoco, null, out transientOcc, out transientRes);
+            }
             for (int i = 0; i < subPath.Tracks.Count; i++)
             {
-                if (IsTrackOccupiedForTurnaroundValidation(subPath.Tracks[i], leadLoco, disallowSelfTracks))
+                if (IsTrackOccupiedForTurnaroundValidation(subPath.Tracks[i], leadLoco, disallowSelfTracks, transientRes))
                     return false;
             }
             return true;
@@ -1016,9 +1027,9 @@ namespace AITraffic.Workers
                     if (plan.OriginTrack != null && (plan.OriginTrack != consistFrontTrack || plan.PullingForwardOnOrigin != pullingFwdOnFront))
                         return false;
                     if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, ra)) return false;
-                    if (!IsTurnaroundSubPathClear(ra.AdvancePath, leadLoco)) return false;
-                    if (!IsTurnaroundSubPathClear(ra.LoopPath, leadLoco, consistTracks)) return false;
-                    if (!IsTurnaroundSubPathClear(ra.SwitchBackPath, leadLoco)) return false;
+                    if (!IsTurnaroundSubPathClear(ra.AdvancePath, leadLoco, allowTransientReservedOnly: true)) return false;
+                    if (!IsTurnaroundSubPathClear(ra.LoopPath, leadLoco, consistTracks, allowTransientReservedOnly: false)) return false;
+                    if (!IsTurnaroundSubPathClear(ra.SwitchBackPath, leadLoco, allowTransientReservedOnly: true)) return false;
                     return IsDeparturePathClearForDispatch(effPath, leadLoco);
                 }
 
@@ -1031,16 +1042,16 @@ namespace AITraffic.Workers
                     if (rs.ShovePath.Tracks[0] != consistFrontTrack || !rs.ShovePath.Tracks.Contains(originTrack)) return false;
                     if (plan.OriginTrack != null && (plan.OriginTrack != consistFrontTrack || plan.PullingForwardOnOrigin != pullingFwdOnFront))
                         return false;
-                    if (!IsTurnaroundSubPathClear(rs.ShovePath, leadLoco)) return false;
+                    if (!IsTurnaroundSubPathClear(rs.ShovePath, leadLoco, allowTransientReservedOnly: true)) return false;
                     if (plan.Kind == TurnaroundKind.ReverseShoveToLoop)
                     {
                         if (!canRunAround || rs.PostShoveRunAround == null || rs.TurnaroundStemTrack == null || rs.TurnaroundStemTrack.curve == null)
                             return false;
                         if (rs.TurnaroundStemTrack.curve.length < Mathf.Max(55f, totalLength + 50f))
                             return false;
-                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.AdvancePath, leadLoco)) return false;
-                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.LoopPath, leadLoco)) return false;
-                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.SwitchBackPath, leadLoco)) return false;
+                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.AdvancePath, leadLoco, allowTransientReservedOnly: true)) return false;
+                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.LoopPath, leadLoco, allowTransientReservedOnly: false)) return false;
+                        if (!IsTurnaroundSubPathClear(rs.PostShoveRunAround.SwitchBackPath, leadLoco, allowTransientReservedOnly: true)) return false;
                     }
                     else
                     {
@@ -1243,10 +1254,13 @@ namespace AITraffic.Workers
             // sorted by proximity to the station office (station.transform.position). Never pick in scene-hierarchy order.
             List<RailTrack> tierTransferIn = new List<RailTrack>();
             List<RailTrack> tierStorage = new List<RailTrack>();
+            List<RailTrack> tierOther = new List<RailTrack>();
+            bool hasMilitary1 = TrafficScheduler.IsLicenseAcquired(DV.ThingTypes.JobLicenses.Military1);
             for (int i = 0; i < station.AllStationTracks.Count; i++)
             {
                 var track = station.AllStationTracks[i];
                 if (track == null || track.curve == null) continue;
+                if (!hasMilitary1 && Pathfinder.IsGatedMilitaryTrack(track)) continue;
 
                 if (station.transferInRailtracksGONames != null && station.transferInRailtracksGONames.Contains(track.name))
                 {
@@ -1256,6 +1270,14 @@ namespace AITraffic.Workers
                 {
                     tierStorage.Add(track);
                 }
+                else
+                {
+                    string tName = track.name ?? string.Empty;
+                    if (tName.IndexOf("Turntable", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        tName.EndsWith("-T]", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    tierOther.Add(track);
+                }
             }
 
             Vector3 stationOfficePos = station.transform.position;
@@ -1263,17 +1285,14 @@ namespace AITraffic.Workers
                 (a.curve.GetPointAt(0.5f) - stationOfficePos).sqrMagnitude.CompareTo((b.curve.GetPointAt(0.5f) - stationOfficePos).sqrMagnitude);
             tierTransferIn.Sort(byStationProximity);
             tierStorage.Sort(byStationProximity);
+            tierOther.Sort(byStationProximity);
 
             // 1. Designated transferIn (inbound receiving) tracks, nearest first
             candidates.AddRange(tierTransferIn);
             // 2. Storage sidings, nearest first (always evaluated after transferIn)
             candidates.AddRange(tierStorage);
-
-            // 3. Fallback to any station track
-            if (candidates.Count == 0)
-            {
-                candidates.AddRange(station.AllStationTracks);
-            }
+            // 3. Remaining clear station tracks (e.g. City South when transferIn/storage are occupied or short), evaluated strictly after Tiers 1 & 2
+            candidates.AddRange(tierOther);
 
             // Filter candidates: track length must accommodate consist + 25m buffer, and must not be occupied
             RailTrack bestCandidate = null;
@@ -3696,34 +3715,54 @@ namespace AITraffic.Workers
             output.Clear();
             if (station == null || station.AllStationTracks == null || station.AllStationTracks.Count == 0) return;
 
+            bool hasMilitary1 = TrafficScheduler.IsLicenseAcquired(DV.ThingTypes.JobLicenses.Military1);
             List<RailTrack> tierTransferIn = new List<RailTrack>();
             List<RailTrack> tierStorage = new List<RailTrack>();
+            List<RailTrack> tierOther = new List<RailTrack>();
             for (int i = 0; i < station.AllStationTracks.Count; i++)
             {
                 var track = station.AllStationTracks[i];
                 if (track == null || track.curve == null) continue;
+                if (!hasMilitary1 && Pathfinder.IsGatedMilitaryTrack(track)) continue;
                 if (station.transferInRailtracksGONames != null && station.transferInRailtracksGONames.Contains(track.name))
                     tierTransferIn.Add(track);
                 else if (station.storageRailtracksGONames != null && station.storageRailtracksGONames.Contains(track.name))
                     tierStorage.Add(track);
+                else
+                {
+                    string tName = track.name ?? string.Empty;
+                    if (tName.IndexOf("Turntable", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        tName.EndsWith("-T]", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    tierOther.Add(track);
+                }
             }
             Vector3 stationOfficePos = station.transform.position;
             System.Comparison<RailTrack> byStationProximity = (a, b) =>
                 (a.curve.GetPointAt(0.5f) - stationOfficePos).sqrMagnitude.CompareTo((b.curve.GetPointAt(0.5f) - stationOfficePos).sqrMagnitude);
             tierTransferIn.Sort(byStationProximity);
             tierStorage.Sort(byStationProximity);
+            tierOther.Sort(byStationProximity);
+
+            float bufferLength = requiredLength >= 0f ? (requiredLength + 25f) : 0f;
             output.AddRange(tierTransferIn);
             output.AddRange(tierStorage);
-            if (output.Count == 0)
-                output.AddRange(station.AllStationTracks);
-
-            float bufferLength = requiredLength + 25f;
             for (int i = output.Count - 1; i >= 0; i--)
             {
                 var t = output[i];
                 if (t == null || t.curve == null || t == excludeTrack || t.curve.length < bufferLength || TrafficScheduler.IsTrackOccupied(t)
                     || (requireDoubleEnded && !IsDoubleEndedTrack(t)))
                     output.RemoveAt(i);
+            }
+
+            // Append remaining clear station tracks (Tier 3) strictly after Tiers 1 & 2 so small stations like City South never starve
+            for (int i = 0; i < tierOther.Count; i++)
+            {
+                var t = tierOther[i];
+                if (t == null || t.curve == null || t == excludeTrack || t.curve.length < bufferLength || TrafficScheduler.IsTrackOccupied(t)
+                    || (requireDoubleEnded && !IsDoubleEndedTrack(t)))
+                    continue;
+                output.Add(t);
             }
         }
 
