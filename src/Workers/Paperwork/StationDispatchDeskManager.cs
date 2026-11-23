@@ -7,7 +7,6 @@ using DV.CabControls;
 using DV.CabControls.Spec;
 using DV.InventorySystem;
 using DV.ThingTypes;
-using DV.UI;
 using AITraffic.Compat;
 using AITraffic.Core;
 using AITraffic.Driver;
@@ -17,12 +16,12 @@ using AITraffic.Navigation;
 namespace AITraffic.Workers.Paperwork
 {
     /// <summary>
-    /// Manages clickable AI Dispatch Clipboard Pads on every station office desk,
-    /// the Multi-Stop Itinerary Planner GUI, 1-click Auto-Fill from Coupled Jobs,
-    /// non-blocking async route/turnaround/fee preview, and physical sheet printing.
+    /// Manages 3D Station Desk Dispatch Consoles and elevated Output Trays on every station office desk,
+    /// handling 1-click Auto-Fill from Coupled Jobs, non-blocking async route/turnaround/fee preview,
+    /// and physical itinerary sheet printing without modal windows or input locks.
     /// </summary>
-    // CRITICAL INVARIANT [WRK-15]: Station dispatch desk pads never alter vanilla JobValidator or jobBookletSpawnSurface
-    // behavior, never run synchronous A* inside OnGUI, and always release cursor/mouse/input locks on close or unload.
+    // CRITICAL INVARIANT [WRK-15]: Station 3D dispatch consoles never alter vanilla JobValidator or jobBookletSpawnSurface
+    // behavior, never run synchronous A* inside OnGUI, and never lock CursorManager, CustomMouseLook, or InputManager.
     public class StationDispatchDeskManager
     {
         private static StationDispatchDeskManager s_instance;
@@ -44,6 +43,41 @@ namespace AITraffic.Workers.Paperwork
 
         private static readonly float[] DwellPresets = { 5f, 30f, 60f, 120f, -1f };
 
+        private enum ConsoleButtonAction
+        {
+            LocoPrev,
+            LocoNext,
+            ToggleAllValley,
+            Refresh,
+            AutoFill,
+            StopPrev,
+            StopNext,
+            AddStop,
+            RemoveStop,
+            StationPrev,
+            StationNext,
+            TrackPrev,
+            TrackNext,
+            CycleDwell,
+            SetOutDec,
+            SetOutInc,
+            PrintSheet
+        }
+
+        private sealed class StationConsoleInstance
+        {
+            public StationController Station;
+            public GameObject RootGo;
+            public Transform ConsoleTransform;
+            public Transform OutputTrayAnchor;
+            public MeshRenderer ScreenRenderer;
+            public Material ScreenMaterial;
+            public Texture2D ScreenTexture;
+            public Material AllValleyButtonMat;
+            public Material PrintButtonMat;
+            public readonly List<DispatchConsoleButtonTrigger> Triggers = new List<DispatchConsoleButtonTrigger>();
+        }
+
         private sealed class PlannerLegEntry
         {
             public int StationIndex;
@@ -55,27 +89,29 @@ namespace AITraffic.Workers.Paperwork
             public RailTrack PreviewResolvedTrack;
         }
 
-        private readonly Dictionary<StationController, GameObject> _spawnedDeskPads = new Dictionary<StationController, GameObject>();
+        private readonly Dictionary<StationController, StationConsoleInstance> _spawnedConsoles = new Dictionary<StationController, StationConsoleInstance>();
+        private readonly Dictionary<string, Texture2D> _sharedButtonTextures = new Dictionary<string, Texture2D>();
         private readonly Dictionary<StationController, int> _printStackCounters = new Dictionary<StationController, int>();
         private readonly List<Material> _deskMaterials = new List<Material>();
         private readonly List<Texture2D> _deskTextures = new List<Texture2D>();
         private float _deskScanTimer;
 
-        // Planner modal state
-        private bool _isPlannerOpen;
+        // Active 3D console state
+        private StationConsoleInstance _activeConsole;
         private StationController _openedFromStation;
-        private Transform _openedFromDeskTransform;
-        private bool _isInputLocked;
-        private CustomMouseLook _lockedMouseLook;
+        private int _activeStopIndex;
+        private bool _activeConsoleScreenDirty;
+        private float _proximityScanTimer;
+        private float _liveRedrawTimer;
+        private int _pendingAnimTick;
+        private AudioClip _cachedButtonClickClip;
 
         // Selection state
         private readonly List<TrainCar> _eligibleLocos = new List<TrainCar>();
         private int _selectedLocoIndex;
         private bool _showAllValleyLocos;
-        private bool _printToPocket;
         private readonly List<StationController> _validStations = new List<StationController>();
         private readonly List<PlannerLegEntry> _legs = new List<PlannerLegEntry>();
-        private Vector2 _legsScrollPos = Vector2.zero;
         private string _plannerNote = string.Empty;
 
         // Cached selected consist metrics
@@ -117,15 +153,12 @@ namespace AITraffic.Workers.Paperwork
         private bool _previewLegIsAuto;
 
         private GUIStyle _windowStyle;
-        private GUIStyle _headerStyle;
-        private GUIStyle _boxStyle;
         private GUIStyle _labelStyle;
-        private GUIStyle _warnStyle;
         private bool _stylesReady;
 
         private StationDispatchDeskManager() { }
 
-        public bool IsPlannerOpen { get { return _isPlannerOpen; } }
+        public bool IsPlannerOpen { get { return false; } }
 
         public static void InitializeForWorld()
         {
@@ -134,15 +167,18 @@ namespace AITraffic.Workers.Paperwork
                 s_instance = new StationDispatchDeskManager();
             }
             s_instance._deskScanTimer = 0f;
+            s_instance._proximityScanTimer = 0f;
             s_instance.EnsureDeskPadsSpawned();
         }
 
         public static void ResetForWorldUnload()
         {
             if (s_instance == null) return;
-            s_instance.ClosePlanner();
             s_instance.DestroyAllDeskPads();
             s_instance.ClearAsyncPreview();
+            s_instance._activeConsole = null;
+            s_instance._openedFromStation = null;
+            s_instance._cachedButtonClickClip = null;
         }
 
         public void Update(float deltaTime)
@@ -156,24 +192,63 @@ namespace AITraffic.Workers.Paperwork
                 EnsureDeskPadsSpawned();
             }
 
-            if (!_isPlannerOpen) return;
-
-            if (Input.GetKeyDown(KeyCode.Escape))
+            _proximityScanTimer -= deltaTime;
+            if (_proximityScanTimer <= 0f && PlayerManager.PlayerTransform != null)
             {
-                ClosePlanner();
-                return;
-            }
-
-            if (_openedFromDeskTransform != null && PlayerManager.PlayerTransform != null)
-            {
-                if ((PlayerManager.PlayerTransform.position - _openedFromDeskTransform.position).sqrMagnitude > 64f)
+                _proximityScanTimer = 0.5f;
+                Vector3 playerPos = PlayerManager.PlayerTransform.position;
+                StationConsoleInstance nearest = null;
+                float bestSqr = 12f * 12f;
+                foreach (var kvp in _spawnedConsoles)
                 {
-                    ClosePlanner();
-                    return;
+                    StationConsoleInstance inst = kvp.Value;
+                    if (inst == null || inst.RootGo == null || inst.ConsoleTransform == null) continue;
+                    float sqr = (inst.ConsoleTransform.position - playerPos).sqrMagnitude;
+                    if (sqr < bestSqr)
+                    {
+                        bestSqr = sqr;
+                        nearest = inst;
+                    }
+                }
+
+                if (nearest != null && nearest != _activeConsole)
+                {
+                    bool switchNow = (_activeConsole == null || _activeConsole.ConsoleTransform == null)
+                        || bestSqr < (_activeConsole.ConsoleTransform.position - playerPos).sqrMagnitude;
+                    if (switchNow)
+                    {
+                        ActivateConsole(nearest);
+                    }
                 }
             }
 
+            if (_activeConsole == null || _activeConsole.RootGo == null) return;
+
             UpdateAsyncPreview();
+
+            if (_activeConsoleScreenDirty)
+            {
+                _activeConsoleScreenDirty = false;
+                RefreshConsoleDisplay(_activeConsole);
+            }
+
+            if (PlayerManager.PlayerTransform != null && _activeConsole.ConsoleTransform != null)
+            {
+                float distSqr = (PlayerManager.PlayerTransform.position - _activeConsole.ConsoleTransform.position).sqrMagnitude;
+                if (distSqr <= 8f * 8f)
+                {
+                    _liveRedrawTimer -= deltaTime;
+                    if (_liveRedrawTimer <= 0f)
+                    {
+                        _liveRedrawTimer = _previewPending ? 0.6f : 2.0f;
+                        if (_previewPending)
+                        {
+                            _pendingAnimTick = (_pendingAnimTick + 1) % 3;
+                        }
+                        RefreshConsoleDisplay(_activeConsole);
+                    }
+                }
+            }
         }
 
         public void DrawGUI()
@@ -181,334 +256,11 @@ namespace AITraffic.Workers.Paperwork
             if (!Main.IsWorldFullyLoaded) return;
 
             DrawCabHoldingPrompt();
-
-            if (!_isPlannerOpen) return;
-
-            InitStyles();
-
-            float winW = Mathf.Min(780f, Screen.width - 40f);
-            float winH = Mathf.Min(640f, Screen.height - 40f);
-            Rect winRect = new Rect((Screen.width - winW) * 0.5f, (Screen.height - winH) * 0.5f, winW, winH);
-
-            Color prev = GUI.color;
-            GUI.color = new Color(0.06f, 0.08f, 0.12f, 0.97f);
-            GUI.Box(winRect, GUIContent.none, _windowStyle);
-            GUI.color = prev;
-
-            GUILayout.BeginArea(new Rect(winRect.x + 14f, winRect.y + 12f, winRect.width - 28f, winRect.height - 24f));
-
-            // Header bar
-            GUILayout.BeginHorizontal();
-            string officeBadge = (_openedFromStation != null && _openedFromStation.stationInfo != null)
-                ? string.Format(" [{0} Office]", _openedFromStation.stationInfo.YardID)
-                : " [Dispatcher]";
-            GUILayout.Label("<b><size=15>AI WORKER — MULTI-STOP ITINERARY PLANNER</size></b>" + officeBadge, _headerStyle);
-            if (GUILayout.Button("X Close", GUILayout.Width(76), GUILayout.Height(24)))
-            {
-                ClosePlanner();
-                GUILayout.EndHorizontal();
-                GUILayout.EndArea();
-                return;
-            }
-            GUILayout.EndHorizontal();
-            GUILayout.Space(6f);
-
-            // Locomotive selector
-            GUILayout.BeginVertical(_boxStyle);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("<b>Locomotive:</b>", _labelStyle, GUILayout.Width(95));
-            if (_eligibleLocos.Count == 0)
-            {
-                GUILayout.Label("<color=#FF7777>No eligible idle locomotive found.</color>", _labelStyle);
-            }
-            else
-            {
-                if (_selectedLocoIndex >= _eligibleLocos.Count) _selectedLocoIndex = 0;
-                if (_selectedLocoIndex < 0) _selectedLocoIndex = _eligibleLocos.Count - 1;
-
-                if (GUILayout.Button("<", GUILayout.Width(28)))
-                {
-                    _selectedLocoIndex = (_selectedLocoIndex - 1 + _eligibleLocos.Count) % _eligibleLocos.Count;
-                    OnSelectedLocoChanged();
-                }
-
-                TrainCar loco = _eligibleLocos[_selectedLocoIndex];
-                string locoLabel = loco != null
-                    ? string.Format("{0} ({1}) [{2}/{3}]", ModCompatManager.GetCarId(loco), loco.carType, _selectedLocoIndex + 1, _eligibleLocos.Count)
-                    : "None";
-                GUILayout.Label("<b>" + locoLabel + "</b>", _labelStyle, GUILayout.MinWidth(230));
-
-                if (GUILayout.Button(">", GUILayout.Width(28)))
-                {
-                    _selectedLocoIndex = (_selectedLocoIndex + 1) % _eligibleLocos.Count;
-                    OnSelectedLocoChanged();
-                }
-            }
-
-            bool nextShowAll = GUILayout.Toggle(_showAllValleyLocos, " All Valley Locos", GUILayout.Width(135));
-            if (nextShowAll != _showAllValleyLocos)
-            {
-                _showAllValleyLocos = nextShowAll;
-                RefreshEligibleLocos(_cachedConsistLoco);
-            }
-            if (GUILayout.Button("Refresh", GUILayout.Width(72)))
-            {
-                RefreshEligibleLocos(_cachedConsistLoco);
-            }
-            GUILayout.EndHorizontal();
-
-            if (_cachedConsistLoco != null)
-            {
-                string origSt = (_cachedOriginStation != null && _cachedOriginStation.stationInfo != null) ? _cachedOriginStation.stationInfo.Name : "Open Line";
-                string origTrk = _cachedOriginTrack != null ? _cachedOriginTrack.name : "Off-Track";
-                GUILayout.Label(
-                    string.Format("Origin: <b>{0}</b> [{1}] | Cars: <b>{2}</b> ({3} trailing wagons) | Len: <b>{4:F0}m</b> | Mass: <b>{5:F0}t</b>",
-                        origSt, origTrk, _cachedCarCount, _cachedTrailingWagonCount, _cachedConsistLen, _cachedConsistMass),
-                    _labelStyle);
-            }
-            GUILayout.EndVertical();
-
-            GUILayout.Space(4f);
-
-            // Quick Actions row
-            GUILayout.BeginHorizontal();
-            GUI.enabled = (_cachedConsistLoco != null && _cachedTrailingWagonCount > 0);
-            if (GUILayout.Button("Auto-Fill from Coupled Jobs", GUILayout.Height(25), GUILayout.Width(220)))
-            {
-                AutoFillFromCoupledJobs();
-            }
-            GUI.enabled = (_legs.Count < 6 && _validStations.Count > 0);
-            if (GUILayout.Button("+ Add Stop", GUILayout.Height(25), GUILayout.Width(105)))
-            {
-                AddDefaultLeg();
-            }
-            GUI.enabled = true;
-            if (GUILayout.Button("Reset Stops", GUILayout.Height(25), GUILayout.Width(100)))
-            {
-                _legs.Clear();
-                AddDefaultLeg();
-                _plannerNote = string.Empty;
-                MarkPreviewDirty();
-            }
-            GUILayout.FlexibleSpace();
-            _printToPocket = GUILayout.Toggle(_printToPocket, " Print Directly to Pocket", GUILayout.Width(175));
-            GUILayout.EndHorizontal();
-
-            if (!string.IsNullOrEmpty(_plannerNote))
-            {
-                GUILayout.Label(_plannerNote, _warnStyle);
-            }
-
-            GUILayout.Space(4f);
-
-            // Scrollable leg editor
-            _legsScrollPos = GUILayout.BeginScrollView(_legsScrollPos, _boxStyle, GUILayout.Height(330f));
-            if (_validStations.Count == 0)
-            {
-                GUILayout.Label("No stations available.", _labelStyle);
-            }
-            else
-            {
-                int usedSetOuts = 0;
-                for (int i = 0; i < _legs.Count; i++)
-                {
-                    if (i < _legs.Count - 1) usedSetOuts += _legs[i].SetOutCutCount;
-                }
-
-                for (int i = 0; i < _legs.Count; i++)
-                {
-                    PlannerLegEntry leg = _legs[i];
-                    if (leg.StationIndex < 0 || leg.StationIndex >= _validStations.Count) leg.StationIndex = 0;
-                    StationController st = _validStations[leg.StationIndex];
-                    bool isFinal = (i == _legs.Count - 1);
-                    if (isFinal && leg.SetOutCutCount != 0)
-                    {
-                        leg.SetOutCutCount = 0;
-                    }
-
-                    GUILayout.BeginVertical(GUI.skin.box);
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label(string.Format("<b>Stop {0}{1}:</b>", i + 1, isFinal ? " (Final)" : ""), _labelStyle, GUILayout.Width(92));
-
-                    if (GUILayout.Button("<", GUILayout.Width(26)))
-                    {
-                        leg.StationIndex = (leg.StationIndex - 1 + _validStations.Count) % _validStations.Count;
-                        leg.TrackIndex = -1;
-                        MarkPreviewDirty();
-                    }
-                    string stTitle = (st != null && st.stationInfo != null)
-                        ? string.Format("{0} [{1}]", st.stationInfo.Name, st.stationInfo.YardID)
-                        : "Station";
-                    GUILayout.Label("<b>" + stTitle + "</b>", _labelStyle, GUILayout.Width(220));
-                    if (GUILayout.Button(">", GUILayout.Width(26)))
-                    {
-                        leg.StationIndex = (leg.StationIndex + 1) % _validStations.Count;
-                        leg.TrackIndex = -1;
-                        MarkPreviewDirty();
-                    }
-
-                    GUILayout.FlexibleSpace();
-                    GUI.enabled = (i > 0);
-                    if (GUILayout.Button("^", GUILayout.Width(26)))
-                    {
-                        var tmp = _legs[i - 1];
-                        _legs[i - 1] = _legs[i];
-                        _legs[i] = tmp;
-                        MarkPreviewDirty();
-                        GUI.enabled = true;
-                        GUILayout.EndHorizontal();
-                        GUILayout.EndVertical();
-                        break;
-                    }
-                    GUI.enabled = (i < _legs.Count - 1);
-                    if (GUILayout.Button("v", GUILayout.Width(26)))
-                    {
-                        var tmp = _legs[i + 1];
-                        _legs[i + 1] = _legs[i];
-                        _legs[i] = tmp;
-                        MarkPreviewDirty();
-                        GUI.enabled = true;
-                        GUILayout.EndHorizontal();
-                        GUILayout.EndVertical();
-                        break;
-                    }
-                    GUI.enabled = (_legs.Count > 1);
-                    if (GUILayout.Button("X", GUILayout.Width(26)))
-                    {
-                        _legs.RemoveAt(i);
-                        MarkPreviewDirty();
-                        GUI.enabled = true;
-                        GUILayout.EndHorizontal();
-                        GUILayout.EndVertical();
-                        break;
-                    }
-                    GUI.enabled = true;
-                    GUILayout.EndHorizontal();
-
-                    // Row 2: Track + Dwell + Set-Out
-                    GUILayout.BeginHorizontal();
-                    List<RailTrack> tracks = (st != null && st.AllStationTracks != null) ? st.AllStationTracks : new List<RailTrack>();
-                    if (leg.TrackIndex >= tracks.Count) leg.TrackIndex = -1;
-
-                    GUILayout.Label("Track:", _labelStyle, GUILayout.Width(44));
-                    if (GUILayout.Button("<", GUILayout.Width(24)))
-                    {
-                        leg.TrackIndex--;
-                        if (leg.TrackIndex < -1) leg.TrackIndex = tracks.Count - 1;
-                        MarkPreviewDirty();
-                    }
-
-                    string trkName = "[Auto Clear Siding]";
-                    if (leg.TrackIndex >= 0 && leg.TrackIndex < tracks.Count && tracks[leg.TrackIndex] != null)
-                    {
-                        RailTrack trk = tracks[leg.TrackIndex];
-                        float tLen = trk.curve != null ? trk.curve.length : 0f;
-                        string dblTag = WorkerManager.IsDoubleEndedTrack(trk) ? "" : " [STUB]";
-                        trkName = string.Format("{0} ({1:F0}m){2}", trk.name, tLen, dblTag);
-                    }
-                    GUILayout.Label(trkName, _labelStyle, GUILayout.Width(190));
-
-                    if (GUILayout.Button(">", GUILayout.Width(24)))
-                    {
-                        leg.TrackIndex++;
-                        if (leg.TrackIndex >= tracks.Count) leg.TrackIndex = -1;
-                        MarkPreviewDirty();
-                    }
-
-                    if (!isFinal)
-                    {
-                        string dwellLabel = leg.DwellSeconds < 0f ? "Dwell: HOLD (Off)" : string.Format("Dwell: {0:F0}s", leg.DwellSeconds);
-                        if (GUILayout.Button(dwellLabel, GUILayout.Width(120)))
-                        {
-                            leg.DwellSeconds = NextDwellPreset(leg.DwellSeconds);
-                        }
-
-                        int availMore = Mathf.Max(0, _cachedTrailingWagonCount - usedSetOuts);
-                        GUILayout.Label(string.Format("Set-Out: {0}c", leg.SetOutCutCount), _labelStyle, GUILayout.Width(80));
-                        GUI.enabled = (leg.SetOutCutCount > 0);
-                        if (GUILayout.Button("-", GUILayout.Width(24)))
-                        {
-                            leg.SetOutCutCount = Mathf.Max(0, leg.SetOutCutCount - 1);
-                            MarkPreviewDirty();
-                        }
-                        GUI.enabled = (availMore > 0);
-                        if (GUILayout.Button("+", GUILayout.Width(24)))
-                        {
-                            leg.SetOutCutCount++;
-                            MarkPreviewDirty();
-                        }
-                        GUI.enabled = true;
-                    }
-                    else
-                    {
-                        GUILayout.Label("<i>Final Terminus (Handover)</i>", _labelStyle);
-                    }
-                    GUILayout.EndHorizontal();
-
-                    if (_previewReady && leg.PreviewResolvedTrack != null)
-                    {
-                        GUILayout.Label(
-                            string.Format("  -> Route: {0:F1} km | Track: {1} | Est. Leg Fee: ${2:N0}",
-                                leg.PreviewDistance / 1000f, leg.PreviewResolvedTrack.name, leg.PreviewFee),
-                            _labelStyle);
-                    }
-                    GUILayout.EndVertical();
-                }
-            }
-            GUILayout.EndScrollView();
-
-            GUILayout.Space(6f);
-
-            // Preview / Fee footer
-            GUILayout.BeginVertical(_boxStyle);
-            double wallet = Inventory.Instance != null ? Inventory.Instance.PlayerMoney : 0.0;
-            if (_previewPending)
-            {
-                GUILayout.Label("<color=#FFD700><b>Calculating routes & turnaround clearance...</b></color>", _labelStyle);
-            }
-            else if (!string.IsNullOrEmpty(_previewError))
-            {
-                GUILayout.Label("<color=#FF6666><b>Cannot Print:</b> " + _previewError + "</color>", _labelStyle);
-            }
-            else if (_previewReady)
-            {
-                string badge = WorkerManager.GetTurnaroundPreviewLabel(_previewLeg0Plan);
-                string badgeStr = !string.IsNullOrEmpty(badge) ? string.Format(" | Leg 1: <color=#00FFFF>{0}</color>", badge) : string.Empty;
-                string walletNote = (wallet < _previewTotalFee)
-                    ? string.Format(" <color=#FFAA44>(Wallet ${0:N0} < Fee — earn before activating)</color>", wallet)
-                    : string.Format(" (Wallet: ${0:N0})", wallet);
-                GUILayout.Label(
-                    string.Format("<b>Total Distance:</b> {0:F1} km{1} | <b>Activation Wage:</b> <color=#00FF88>${2:N0}</color>{3}",
-                        _previewTotalDistance / 1000f, badgeStr, _previewTotalFee, walletNote),
-                    _labelStyle);
-            }
-            else
-            {
-                GUILayout.Label("Select a locomotive and stops to preview route and wage.", _labelStyle);
-            }
-
-            GUILayout.Space(4f);
-            GUILayout.BeginHorizontal();
-            GUI.enabled = (_previewReady && !_previewPending && _cachedConsistLoco != null && _legs.Count > 0);
-            if (GUILayout.Button("Print Itinerary Sheet (Free)", GUILayout.Height(30), GUILayout.Width(240)))
-            {
-                PrintCurrentItinerarySheet();
-            }
-            GUI.enabled = true;
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Cancel", GUILayout.Height(30), GUILayout.Width(100)))
-            {
-                ClosePlanner();
-            }
-            GUILayout.EndHorizontal();
-            GUILayout.EndVertical();
-
-            GUILayout.EndArea();
         }
 
         private void DrawCabHoldingPrompt()
         {
-            if (_isPlannerOpen || PlayerManager.Car == null) return;
+            if (PlayerManager.Car == null) return;
             WorkerItinerarySheet held = WorkerItinerarySheet.FindHeldOrPocketDraftSheet(PlayerManager.Car);
             if (held == null || !held.IsGrabbedByPlayer || held.Data == null) return;
 
@@ -529,88 +281,440 @@ namespace AITraffic.Workers.Paperwork
             GUILayout.EndArea();
         }
 
-        public void OpenPlannerAtDesk(StationController station, Transform deskPadTransform)
-        {
-            _openedFromStation = station;
-            _openedFromDeskTransform = deskPadTransform;
-            OpenPlannerInternal(null);
-        }
-
         public void OpenPlannerRemote(TrainCar preferredLoco = null)
         {
-            _openedFromStation = null;
-            _openedFromDeskTransform = null;
-            OpenPlannerInternal(preferredLoco);
+            EnsureDeskPadsSpawned();
+
+            Vector3 refPos = PlayerManager.PlayerTransform != null
+                ? PlayerManager.PlayerTransform.position
+                : (preferredLoco != null ? preferredLoco.transform.position : Vector3.zero);
+
+            StationConsoleInstance nearest = null;
+            float bestSqr = float.MaxValue;
+            foreach (var kvp in _spawnedConsoles)
+            {
+                StationConsoleInstance inst = kvp.Value;
+                if (inst == null || inst.RootGo == null || inst.ConsoleTransform == null) continue;
+                float sqr = (inst.ConsoleTransform.position - refPos).sqrMagnitude;
+                if (sqr < bestSqr)
+                {
+                    bestSqr = sqr;
+                    nearest = inst;
+                }
+            }
+
+            if (nearest == null)
+            {
+                if (WorkerManager.Instance != null)
+                {
+                    WorkerManager.Instance.ShowToast(
+                        "No station office 3D Dispatch Terminal is active yet — walk into any station office.",
+                        "[AI Worker Dispatch]", 6f, playWarningSound: true);
+                }
+                return;
+            }
+
+            if (preferredLoco != null && nearest.Station != null
+                && (preferredLoco.transform.position - nearest.Station.transform.position).sqrMagnitude > 600f * 600f)
+            {
+                _showAllValleyLocos = true;
+            }
+
+            ActivateConsole(nearest, preferredLoco);
+
+            if (WorkerManager.Instance != null)
+            {
+                string locoId = preferredLoco != null ? ModCompatManager.GetCarId(preferredLoco) : "locomotive";
+                string yardId = (nearest.Station != null && nearest.Station.stationInfo != null) ? nearest.Station.stationInfo.YardID : "Station";
+                WorkerManager.Instance.ShowToast(
+                    string.Format("Selected {0} on {1} Office 3D Dispatch Terminal — use the desk terminal buttons to plan & print.", locoId, yardId),
+                    "[AI Worker Dispatch]", 7f);
+            }
         }
 
-        private void OpenPlannerInternal(TrainCar preferredLoco)
+        private void ActivateConsole(StationConsoleInstance console, TrainCar preferredLoco = null)
         {
+            if (console == null) return;
+            StationConsoleInstance prev = _activeConsole;
+            _activeConsole = console;
+            _openedFromStation = console.Station;
+
+            if (prev != null && prev != console && prev.RootGo != null)
+            {
+                RefreshConsoleDisplay(prev);
+            }
+
             RefreshValidStations();
-            RefreshEligibleLocos(preferredLoco ?? PlayerManager.Car ?? PlayerManager.LastLoco);
+            RefreshEligibleLocos(preferredLoco ?? _cachedConsistLoco ?? PlayerManager.Car ?? PlayerManager.LastLoco);
 
             if (_legs.Count == 0)
             {
                 AddDefaultLeg();
             }
+            _activeStopIndex = Mathf.Clamp(_activeStopIndex, 0, Mathf.Max(0, _legs.Count - 1));
             _plannerNote = string.Empty;
-            _isPlannerOpen = true;
-            SetPlannerInputLock(true);
+            _liveRedrawTimer = 0.6f;
+
             MarkPreviewDirty();
+            _activeConsoleScreenDirty = false;
+            RefreshConsoleDisplay(console);
         }
 
-        public void ClosePlanner()
+        private void HandleConsoleButton(StationConsoleInstance console, ConsoleButtonAction action)
         {
-            _isPlannerOpen = false;
-            _openedFromStation = null;
-            _openedFromDeskTransform = null;
-            ClearAsyncPreview();
-            SetPlannerInputLock(false);
+            if (console == null) return;
+            if (_activeConsole != console)
+            {
+                ActivateConsole(console);
+                return;
+            }
+
+            _plannerNote = string.Empty;
+            if (_legs.Count == 0) AddDefaultLeg();
+            _activeStopIndex = Mathf.Clamp(_activeStopIndex, 0, Mathf.Max(0, _legs.Count - 1));
+
+            switch (action)
+            {
+                case ConsoleButtonAction.LocoPrev:
+                    if (_eligibleLocos.Count > 0)
+                    {
+                        _selectedLocoIndex = (_selectedLocoIndex - 1 + _eligibleLocos.Count) % _eligibleLocos.Count;
+                        OnSelectedLocoChanged();
+                    }
+                    else
+                    {
+                        _plannerNote = "NO ELIGIBLE LOCOS FOUND - TRY [ALL VALLEY]";
+                    }
+                    break;
+
+                case ConsoleButtonAction.LocoNext:
+                    if (_eligibleLocos.Count > 0)
+                    {
+                        _selectedLocoIndex = (_selectedLocoIndex + 1) % _eligibleLocos.Count;
+                        OnSelectedLocoChanged();
+                    }
+                    else
+                    {
+                        _plannerNote = "NO ELIGIBLE LOCOS FOUND - TRY [ALL VALLEY]";
+                    }
+                    break;
+
+                case ConsoleButtonAction.ToggleAllValley:
+                    _showAllValleyLocos = !_showAllValleyLocos;
+                    RefreshEligibleLocos(_cachedConsistLoco);
+                    _plannerNote = _showAllValleyLocos ? "SHOWING ALL VALLEY LOCOMOTIVES" : "FILTERING LOCOMOTIVES WITHIN 600M";
+                    break;
+
+                case ConsoleButtonAction.Refresh:
+                    RefreshValidStations();
+                    RefreshEligibleLocos(_cachedConsistLoco);
+                    _plannerNote = "REFRESHED YARD LOCOS & ROUTES";
+                    break;
+
+                case ConsoleButtonAction.AutoFill:
+                    AutoFillFromCoupledJobs();
+                    _activeStopIndex = 0;
+                    break;
+
+                case ConsoleButtonAction.StopPrev:
+                    if (_legs.Count > 0)
+                    {
+                        _activeStopIndex = (_activeStopIndex - 1 + _legs.Count) % _legs.Count;
+                    }
+                    break;
+
+                case ConsoleButtonAction.StopNext:
+                    if (_legs.Count > 0)
+                    {
+                        _activeStopIndex = (_activeStopIndex + 1) % _legs.Count;
+                    }
+                    break;
+
+                case ConsoleButtonAction.AddStop:
+                    if (_legs.Count < 6 && _validStations.Count > 0)
+                    {
+                        AddDefaultLeg();
+                        _activeStopIndex = _legs.Count - 1;
+                    }
+                    else
+                    {
+                        _plannerNote = "MAX 6 STOPS PER ITINERARY";
+                    }
+                    break;
+
+                case ConsoleButtonAction.RemoveStop:
+                    if (_legs.Count > 1)
+                    {
+                        _legs.RemoveAt(_activeStopIndex);
+                        _activeStopIndex = Mathf.Clamp(_activeStopIndex, 0, _legs.Count - 1);
+                        int remaining = _cachedTrailingWagonCount;
+                        for (int i = 0; i < _legs.Count; i++)
+                        {
+                            if (i == _legs.Count - 1)
+                            {
+                                _legs[i].SetOutCutCount = 0;
+                            }
+                            else
+                            {
+                                _legs[i].SetOutCutCount = Mathf.Clamp(_legs[i].SetOutCutCount, 0, remaining);
+                                remaining -= _legs[i].SetOutCutCount;
+                            }
+                        }
+                        MarkPreviewDirty();
+                    }
+                    else
+                    {
+                        _plannerNote = "MINIMUM 1 STOP REQUIRED";
+                    }
+                    break;
+
+                case ConsoleButtonAction.StationPrev:
+                    if (_legs.Count > 0 && _validStations.Count > 0)
+                    {
+                        PlannerLegEntry leg = _legs[_activeStopIndex];
+                        leg.StationIndex = (leg.StationIndex - 1 + _validStations.Count) % _validStations.Count;
+                        leg.TrackIndex = -1;
+                        MarkPreviewDirty();
+                    }
+                    break;
+
+                case ConsoleButtonAction.StationNext:
+                    if (_legs.Count > 0 && _validStations.Count > 0)
+                    {
+                        PlannerLegEntry leg = _legs[_activeStopIndex];
+                        leg.StationIndex = (leg.StationIndex + 1) % _validStations.Count;
+                        leg.TrackIndex = -1;
+                        MarkPreviewDirty();
+                    }
+                    break;
+
+                case ConsoleButtonAction.TrackPrev:
+                    if (_legs.Count > 0 && _validStations.Count > 0)
+                    {
+                        PlannerLegEntry leg = _legs[_activeStopIndex];
+                        StationController st = (leg.StationIndex >= 0 && leg.StationIndex < _validStations.Count) ? _validStations[leg.StationIndex] : null;
+                        List<RailTrack> tracks = (st != null && st.AllStationTracks != null) ? st.AllStationTracks : null;
+                        int trkCount = tracks != null ? tracks.Count : 0;
+                        leg.TrackIndex--;
+                        if (leg.TrackIndex < -1) leg.TrackIndex = trkCount - 1;
+                        MarkPreviewDirty();
+                    }
+                    break;
+
+                case ConsoleButtonAction.TrackNext:
+                    if (_legs.Count > 0 && _validStations.Count > 0)
+                    {
+                        PlannerLegEntry leg = _legs[_activeStopIndex];
+                        StationController st = (leg.StationIndex >= 0 && leg.StationIndex < _validStations.Count) ? _validStations[leg.StationIndex] : null;
+                        List<RailTrack> tracks = (st != null && st.AllStationTracks != null) ? st.AllStationTracks : null;
+                        int trkCount = tracks != null ? tracks.Count : 0;
+                        leg.TrackIndex++;
+                        if (leg.TrackIndex >= trkCount) leg.TrackIndex = -1;
+                        MarkPreviewDirty();
+                    }
+                    break;
+
+                case ConsoleButtonAction.CycleDwell:
+                    if (_activeStopIndex < _legs.Count - 1)
+                    {
+                        _legs[_activeStopIndex].DwellSeconds = NextDwellPreset(_legs[_activeStopIndex].DwellSeconds);
+                    }
+                    else
+                    {
+                        _plannerNote = "FINAL STOP IS TERMINUS";
+                    }
+                    break;
+
+                case ConsoleButtonAction.SetOutDec:
+                    if (_activeStopIndex < _legs.Count - 1)
+                    {
+                        PlannerLegEntry leg = _legs[_activeStopIndex];
+                        if (leg.SetOutCutCount > 0)
+                        {
+                            leg.SetOutCutCount--;
+                            MarkPreviewDirty();
+                        }
+                    }
+                    else
+                    {
+                        _plannerNote = "FINAL STOP CANNOT SET-OUT";
+                    }
+                    break;
+
+                case ConsoleButtonAction.SetOutInc:
+                    if (_activeStopIndex < _legs.Count - 1)
+                    {
+                        int usedSetOuts = 0;
+                        for (int i = 0; i < _legs.Count - 1; i++)
+                        {
+                            usedSetOuts += _legs[i].SetOutCutCount;
+                        }
+                        int availMore = Mathf.Max(0, _cachedTrailingWagonCount - usedSetOuts);
+                        if (availMore > 0)
+                        {
+                            _legs[_activeStopIndex].SetOutCutCount++;
+                            MarkPreviewDirty();
+                        }
+                        else
+                        {
+                            _plannerNote = "NO REMAINING TRAILING WAGONS TO SET-OUT";
+                        }
+                    }
+                    else
+                    {
+                        _plannerNote = "FINAL STOP CANNOT SET-OUT";
+                    }
+                    break;
+
+                case ConsoleButtonAction.PrintSheet:
+                    if (_previewReady && !_previewPending && _cachedConsistLoco != null && _legs.Count > 0)
+                    {
+                        PrintCurrentItinerarySheet();
+                    }
+                    else
+                    {
+                        _plannerNote = _previewPending
+                            ? "WAIT: CALCULATING ROUTE..."
+                            : (!string.IsNullOrEmpty(_previewError) ? _previewError : "NO VALID ROUTE READY");
+                    }
+                    break;
+            }
+
+            _activeConsoleScreenDirty = false;
+            RefreshConsoleDisplay(console);
         }
 
-        private void SetPlannerInputLock(bool locked)
+        private void RefreshConsoleDisplay(StationConsoleInstance console)
         {
-            if (locked == _isInputLocked) return;
-            _isInputLocked = locked;
+            if (console == null || console.ScreenTexture == null) return;
 
-            try
+            string yardId = (console.Station != null && console.Station.stationInfo != null) ? console.Station.stationInfo.YardID : "YARD";
+            string stName = (console.Station != null && console.Station.stationInfo != null) ? console.Station.stationInfo.Name : "Station";
+            bool isStandby = (console != _activeConsole);
+
+            var snap = new ConsoleScreenSnapshot
             {
-                if (CursorManager.Instance != null)
+                StationYardId = yardId,
+                StationName = stName,
+                IsStandby = isStandby,
+                ShowAllValley = _showAllValleyLocos,
+                PendingDotFrame = _pendingAnimTick
+            };
+
+            if (!isStandby)
+            {
+                if (_eligibleLocos.Count == 0 || _cachedConsistLoco == null)
                 {
-                    if (locked) CursorManager.Instance.RequestCursor(this, true, 100);
-                    else CursorManager.Instance.RemoveRequest(this);
+                    snap.LocoHeader = _showAllValleyLocos
+                        ? "NONE AVAILABLE IN VALLEY"
+                        : "NONE IN 600M - PRESS [ALL VALLEY]";
+                    snap.ConsistSummary = "COUPLE OR APPROACH A SUPPORTED LOCOMOTIVE, THEN PRESS [REFRESH]";
                 }
-            }
-            catch { }
-
-            try
-            {
-                if (locked)
+                else
                 {
-                    _lockedMouseLook = null;
-                    if (PlayerManager.PlayerTransform != null)
+                    int displayIdx = Mathf.Clamp(_selectedLocoIndex, 0, _eligibleLocos.Count - 1) + 1;
+                    snap.LocoHeader = string.Format("{0} ({1}) [{2}/{3}]",
+                        ModCompatManager.GetCarId(_cachedConsistLoco), _cachedConsistLoco.carType, displayIdx, _eligibleLocos.Count);
+                    string origYard = (_cachedOriginStation != null && _cachedOriginStation.stationInfo != null) ? _cachedOriginStation.stationInfo.YardID : "OPEN";
+                    string origTrk = _cachedOriginTrack != null ? _cachedOriginTrack.name : "OFF-TRACK";
+                    snap.ConsistSummary = string.Format("ORIGIN: {0} [{1}] | {2}C ({3}W) | {4:F0}M | {5:F0}T",
+                        origYard, origTrk, _cachedCarCount, _cachedTrailingWagonCount, _cachedConsistLen, _cachedConsistMass);
+                }
+
+                int stopCount = Mathf.Min(_legs.Count, 6);
+                var rows = new ConsoleStopRow[stopCount];
+                int selStop = Mathf.Clamp(_activeStopIndex, 0, Mathf.Max(0, stopCount - 1));
+                for (int i = 0; i < stopCount; i++)
+                {
+                    PlannerLegEntry leg = _legs[i];
+                    StationController st = (leg.StationIndex >= 0 && leg.StationIndex < _validStations.Count) ? _validStations[leg.StationIndex] : null;
+                    bool isFinal = (i == _legs.Count - 1);
+                    string stYard = (st != null && st.stationInfo != null) ? st.stationInfo.YardID : "---";
+                    string trkLabel = "AUTO";
+                    if (leg.TrackIndex >= 0 && st != null && st.AllStationTracks != null && leg.TrackIndex < st.AllStationTracks.Count && st.AllStationTracks[leg.TrackIndex] != null)
                     {
-                        var fpc = PlayerManager.PlayerTransform.GetComponent<CustomFirstPersonController>()
-                            ?? PlayerManager.PlayerTransform.GetComponentInChildren<CustomFirstPersonController>(true);
-                        if (fpc != null) _lockedMouseLook = fpc.m_MouseLook;
+                        trkLabel = st.AllStationTracks[leg.TrackIndex].name;
                     }
-                    if (_lockedMouseLook != null)
+                    else if (_previewReady && leg.PreviewResolvedTrack != null)
                     {
-                        _lockedMouseLook.RequestMouseSensitivityState(this, MouseSensitivityState.Locked, 100);
+                        trkLabel = "A:" + leg.PreviewResolvedTrack.name;
+                    }
+
+                    rows[i] = new ConsoleStopRow
+                    {
+                        Index = i + 1,
+                        IsSelected = (i == selStop),
+                        IsFinal = isFinal,
+                        YardId = stYard,
+                        TrackLabel = trkLabel,
+                        DwellLabel = leg.DwellSeconds < 0f ? "HOLD" : string.Format("{0:F0}S", leg.DwellSeconds),
+                        SetOutCutCount = isFinal ? 0 : leg.SetOutCutCount,
+                        HasPreview = _previewReady && leg.PreviewResolvedTrack != null,
+                        PreviewDistanceKm = leg.PreviewDistance / 1000f,
+                        PreviewFee = leg.PreviewFee
+                    };
+                }
+                snap.Stops = rows;
+
+                if (stopCount > 0)
+                {
+                    PlannerLegEntry curLeg = _legs[selStop];
+                    StationController curSt = (curLeg.StationIndex >= 0 && curLeg.StationIndex < _validStations.Count) ? _validStations[curLeg.StationIndex] : null;
+                    string curStName = (curSt != null && curSt.stationInfo != null) ? curSt.stationInfo.Name : "Station";
+                    string curYard = (curSt != null && curSt.stationInfo != null) ? curSt.stationInfo.YardID : "---";
+                    string curTrk = "AUTO CLEAR SIDING";
+                    if (curLeg.TrackIndex >= 0 && curSt != null && curSt.AllStationTracks != null && curLeg.TrackIndex < curSt.AllStationTracks.Count && curSt.AllStationTracks[curLeg.TrackIndex] != null)
+                    {
+                        RailTrack trk = curSt.AllStationTracks[curLeg.TrackIndex];
+                        float len = trk.curve != null ? trk.curve.length : 0f;
+                        string stub = WorkerManager.IsDoubleEndedTrack(trk) ? string.Empty : " [STUB]";
+                        curTrk = string.Format("{0} ({1:F0}M){2}", trk.name, len, stub);
+                    }
+                    bool curFinal = (selStop == _legs.Count - 1);
+                    string curDwell = curFinal ? "END" : (curLeg.DwellSeconds < 0f ? "HOLD" : string.Format("{0:F0}S", curLeg.DwellSeconds));
+                    string curCut = curFinal ? "0C" : string.Format("{0}C", curLeg.SetOutCutCount);
+                    snap.ActiveStopDetail = string.Format("EDIT STOP {0}/{1}: {2} [{3}] | TRK: {4} | DWL:{5} | CUT:{6}",
+                        selStop + 1, stopCount, curStName, curYard, curTrk, curDwell, curCut);
+                }
+
+                snap.PlannerNote = _plannerNote;
+                snap.PreviewPending = _previewPending;
+                snap.PreviewReady = _previewReady;
+                snap.PreviewError = _previewError;
+                snap.TurnaroundBadge = WorkerManager.GetTurnaroundPreviewLabel(_previewLeg0Plan);
+                snap.TotalDistanceKm = _previewTotalDistance / 1000f;
+                snap.TotalFee = _previewTotalFee;
+                snap.WalletMoney = Inventory.Instance != null ? Inventory.Instance.PlayerMoney : 0.0;
+            }
+
+            DispatchPaperRenderer.RenderConsoleScreen(console.ScreenTexture, snap);
+
+            if (console.AllValleyButtonMat != null)
+            {
+                console.AllValleyButtonMat.color = (!isStandby && _showAllValleyLocos)
+                    ? new Color(0.20f, 0.72f, 0.82f)
+                    : new Color(0.45f, 0.50f, 0.56f);
+            }
+
+            if (console.PrintButtonMat != null)
+            {
+                bool canPrint = !isStandby && _previewReady && !_previewPending && _cachedConsistLoco != null && _legs.Count > 0;
+                console.PrintButtonMat.color = canPrint
+                    ? new Color(0.22f, 0.85f, 0.42f)
+                    : new Color(0.32f, 0.35f, 0.40f);
+                if (console.PrintButtonMat.HasProperty("_EmissionColor"))
+                {
+                    if (canPrint)
+                    {
+                        console.PrintButtonMat.EnableKeyword("_EMISSION");
+                        console.PrintButtonMat.SetColor("_EmissionColor", new Color(0.08f, 0.34f, 0.16f));
+                    }
+                    else
+                    {
+                        console.PrintButtonMat.SetColor("_EmissionColor", Color.black);
                     }
                 }
-                else if (_lockedMouseLook != null)
-                {
-                    _lockedMouseLook.RemoveRequest(this);
-                    _lockedMouseLook = null;
-                }
             }
-            catch { }
-
-            try
-            {
-                DV.Interaction.Inputs.InputManager.SetKeyboardAndMouseEnabled(this, !locked);
-            }
-            catch { }
         }
 
         private void RefreshValidStations()
@@ -951,6 +1055,7 @@ namespace AITraffic.Workers.Paperwork
         {
             ClearAsyncPreview();
             _previewDirty = true;
+            _activeConsoleScreenDirty = true;
         }
 
         private void ClearAsyncPreview()
@@ -980,6 +1085,7 @@ namespace AITraffic.Workers.Paperwork
             _previewPathTriedReverse = false;
             _previewTargetTrack = null;
             _previewLegIsAuto = false;
+            _activeConsoleScreenDirty = true;
         }
 
         private void UpdateAsyncPreview()
@@ -988,6 +1094,7 @@ namespace AITraffic.Workers.Paperwork
             {
                 _previewDirty = false;
                 StartAsyncPreview();
+                _activeConsoleScreenDirty = true;
                 return;
             }
 
@@ -997,6 +1104,7 @@ namespace AITraffic.Workers.Paperwork
             {
                 if (!_previewLeg0ForwardTask.IsCompleted) return;
                 HandleLeg0ForwardPreviewCompleted();
+                _activeConsoleScreenDirty = true;
                 return;
             }
 
@@ -1004,6 +1112,7 @@ namespace AITraffic.Workers.Paperwork
             {
                 if (!_previewLeg0SpurTask.IsCompleted) return;
                 HandleLeg0SpurPreviewCompleted();
+                _activeConsoleScreenDirty = true;
                 return;
             }
 
@@ -1011,6 +1120,7 @@ namespace AITraffic.Workers.Paperwork
             {
                 if (!_previewTurnaroundTask.IsCompleted) return;
                 HandleLeg0TurnaroundPreviewCompleted();
+                _activeConsoleScreenDirty = true;
                 return;
             }
 
@@ -1018,6 +1128,7 @@ namespace AITraffic.Workers.Paperwork
             {
                 if (!_previewPathTask.IsCompleted) return;
                 HandleNextLegPathPreviewCompleted();
+                _activeConsoleScreenDirty = true;
             }
         }
 
@@ -1526,7 +1637,7 @@ namespace AITraffic.Workers.Paperwork
 
         private void PrintCurrentItinerarySheet()
         {
-            if (!_previewReady || _cachedConsistLoco == null || _legs.Count == 0) return;
+            if (!_previewReady || _previewPending || _cachedConsistLoco == null || _legs.Count == 0) return;
 
             var data = new WorkerItinerarySheetData
             {
@@ -1565,27 +1676,28 @@ namespace AITraffic.Workers.Paperwork
 
             Vector3 spawnPos;
             Quaternion spawnRot;
-            ResolveSheetSpawnPose(_openedFromStation, _openedFromDeskTransform, out spawnPos, out spawnRot);
+            ResolveSheetSpawnPose(_activeConsole, out spawnPos, out spawnRot);
 
-            WorkerItinerarySheet spawned = WorkerItinerarySheet.Spawn(data, spawnPos, spawnRot, _printToPocket);
+            WorkerItinerarySheet spawned = WorkerItinerarySheet.Spawn(data, spawnPos, spawnRot, false);
             if (spawned != null)
             {
                 PlayOfficePrinterSound(spawnPos);
+                _plannerNote = string.Format("PRINTED SHEET #{0} TO OUTPUT TRAY!", data.SheetId);
+                _activeConsoleScreenDirty = true;
                 if (WorkerManager.Instance != null)
                 {
                     WorkerManager.Instance.ShowToast(
-                        string.Format("Printed Itinerary Sheet for {0} ({1} stop(s), est. ${2:N0} paid on activation). Drop in cab, Left-Click in cab, or use Comms Radio.",
-                            data.LocoId, data.Legs.Count, data.EstimatedTotalFee),
-                        "[AI Worker Paperwork]", 8f);
+                        string.Format("Printed Sheet #{0} for {1} onto Output Tray ({2} stop(s), est. ${3:N0} paid on activation).",
+                            data.SheetId, data.LocoId, data.Legs.Count, data.EstimatedTotalFee),
+                        "[AI Worker Paperwork]", 7f);
                 }
             }
-
-            ClosePlanner();
         }
 
-        private void ResolveSheetSpawnPose(StationController station, Transform deskPad, out Vector3 spawnPos, out Quaternion spawnRot)
+        private void ResolveSheetSpawnPose(StationConsoleInstance console, out Vector3 spawnPos, out Quaternion spawnRot)
         {
             int stackIdx = 0;
+            StationController station = console != null ? console.Station : _openedFromStation;
             if (station != null)
             {
                 int cur;
@@ -1594,19 +1706,11 @@ namespace AITraffic.Workers.Paperwork
                 _printStackCounters[station] = cur + 1;
             }
 
-            if (deskPad != null)
+            if (console != null && console.OutputTrayAnchor != null)
             {
-                Vector3 candidate = deskPad.position + deskPad.right * (-0.30f) + deskPad.up * (0.04f + 0.015f * stackIdx);
-                RaycastHit hit;
-                if (Physics.Raycast(candidate + Vector3.up * 0.25f, Vector3.down, out hit, 0.6f, ~0, QueryTriggerInteraction.Ignore))
-                {
-                    spawnPos = hit.point + Vector3.up * (0.015f + 0.008f * stackIdx);
-                }
-                else
-                {
-                    spawnPos = candidate;
-                }
-                spawnRot = deskPad.rotation * Quaternion.Euler(0f, -8f + 4f * stackIdx, 0f);
+                Transform tray = console.OutputTrayAnchor;
+                spawnPos = tray.position + tray.up * (0.006f + 0.007f * stackIdx);
+                spawnRot = tray.rotation * Quaternion.Euler(0f, -2.5f + 1.25f * stackIdx, 0f);
                 return;
             }
 
@@ -1614,7 +1718,10 @@ namespace AITraffic.Workers.Paperwork
             if (playerT != null)
             {
                 spawnPos = playerT.position + playerT.forward * 0.75f + Vector3.up * 1.15f;
-                spawnRot = Quaternion.LookRotation(playerT.forward, Vector3.up);
+                Vector3 flatFwd = Vector3.ProjectOnPlane(playerT.forward, Vector3.up);
+                spawnRot = flatFwd.sqrMagnitude > 0.001f
+                    ? Quaternion.LookRotation(flatFwd.normalized, Vector3.up)
+                    : Quaternion.identity;
                 return;
             }
 
@@ -1654,159 +1761,451 @@ namespace AITraffic.Workers.Paperwork
                 StationController station = StationController.allStations[i];
                 if (station == null || station.stationInfo == null) continue;
 
-                GameObject existing;
-                if (_spawnedDeskPads.TryGetValue(station, out existing) && existing != null) continue;
+                StationConsoleInstance existing;
+                if (_spawnedConsoles.TryGetValue(station, out existing))
+                {
+                    if (existing != null && existing.RootGo != null) continue;
+                    if (existing != null)
+                    {
+                        if (existing.ScreenTexture != null) UnityEngine.Object.Destroy(existing.ScreenTexture);
+                        if (existing.ScreenMaterial != null) UnityEngine.Object.Destroy(existing.ScreenMaterial);
+                    }
+                    _spawnedConsoles.Remove(station);
+                }
 
                 PointOnPlane surface = s_jobBookletSpawnSurfaceField.GetValue(station) as PointOnPlane;
                 if (surface == null || !surface.gameObject.activeInHierarchy) continue;
 
-                GameObject pad = CreateDeskPadForStation(station, surface);
-                if (pad != null)
+                StationConsoleInstance console = CreateConsoleForStation(station, surface);
+                if (console != null)
                 {
-                    _spawnedDeskPads[station] = pad;
+                    _spawnedConsoles[station] = console;
                 }
             }
         }
 
-        // CRITICAL INVARIANT [WRK-15]: Place AI Dispatch Clipboard Pad cleanly outside vanilla jobBookletSpawnSurface
-        // and use native DV.CabControls.Spec.Button so hover highlight and click work identically to vanilla controls.
-        private GameObject CreateDeskPadForStation(StationController station, PointOnPlane surface)
+        private static Vector3 FindConsoleDeskPose(PointOnPlane surface)
         {
-            Vector3 worldPos;
-            RaycastHit hit;
-            Vector3 outerCandidate = surface.transform.TransformPoint(new Vector3(surface.xSize * 0.5f + 0.16f, 0.02f, -surface.zSize * 0.25f));
-            if (Physics.Raycast(outerCandidate + Vector3.up * 0.25f, Vector3.down, out hit, 0.6f, ~0, QueryTriggerInteraction.Ignore))
+            Vector3[] candidates = new Vector3[]
             {
-                worldPos = hit.point + Vector3.up * 0.008f;
-            }
-            else
+                new Vector3( surface.xSize * 0.5f + 0.24f, 0.02f,  0.04f),
+                new Vector3(-surface.xSize * 0.5f - 0.24f, 0.02f,  0.04f),
+                new Vector3( surface.xSize * 0.5f + 0.16f, 0.02f,  surface.zSize * 0.5f + 0.14f),
+                new Vector3( 0f,                           0.02f,  surface.zSize * 0.5f + 0.16f),
+                new Vector3( surface.xSize * 0.5f + 0.10f, 0.02f, -surface.zSize * 0.10f)
+            };
+
+            float surfaceY = surface.transform.position.y;
+            for (int c = 0; c < candidates.Length; c++)
             {
-                Vector3 innerCandidate = surface.transform.TransformPoint(new Vector3(surface.xSize * 0.5f + 0.04f, 0.02f, -surface.zSize * 0.25f));
-                if (Physics.Raycast(innerCandidate + Vector3.up * 0.25f, Vector3.down, out hit, 0.6f, ~0, QueryTriggerInteraction.Ignore))
+                Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
+                RaycastHit[] hits = Physics.RaycastAll(worldCand + Vector3.up * 0.30f, Vector3.down, 0.70f, ~0, QueryTriggerInteraction.Ignore);
+                if (hits == null || hits.Length == 0) continue;
+
+                Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+                for (int h = 0; h < hits.Length; h++)
                 {
-                    worldPos = hit.point + Vector3.up * 0.008f;
-                }
-                else
-                {
-                    worldPos = outerCandidate;
+                    Collider col = hits[h].collider;
+                    if (col == null) continue;
+                    if (col.GetComponentInParent<TrainCar>() != null
+                        || col.GetComponentInParent<ItemBase>() != null
+                        || col.GetComponentInParent<JobOverview>() != null)
+                    {
+                        continue;
+                    }
+                    if (Mathf.Abs(hits[h].point.y - surfaceY) <= 0.15f)
+                    {
+                        return hits[h].point + Vector3.up * 0.004f;
+                    }
                 }
             }
 
+            return surface.transform.TransformPoint(new Vector3(surface.xSize * 0.5f + 0.12f, 0.004f, 0.04f));
+        }
+
+        private AudioClip TryFindVanillaButtonClickClip(Vector3 worldPos)
+        {
+            if (_cachedButtonClickClip != null) return _cachedButtonClickClip;
+            try
+            {
+                DV.CabControls.Spec.Button[] buttons = UnityEngine.Object.FindObjectsOfType<DV.CabControls.Spec.Button>();
+                for (int i = 0; i < buttons.Length; i++)
+                {
+                    DV.CabControls.Spec.Button b = buttons[i];
+                    if (b == null || b.press == null) continue;
+                    if ((b.transform.position - worldPos).sqrMagnitude <= 25f * 25f)
+                    {
+                        _cachedButtonClickClip = b.press;
+                        return _cachedButtonClickClip;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        // CRITICAL INVARIANT [WRK-15]: Place 3D Dispatch Console outside vanilla jobBookletSpawnSurface with an elevated +0.19m
+        // Output Tray on Default layer, using native DV.CabControls.Spec.Button keys on Interactable layer (zero IMGUI modal/input locks).
+        private StationConsoleInstance CreateConsoleForStation(StationController station, PointOnPlane surface)
+        {
+            Vector3 worldPos = FindConsoleDeskPose(surface);
             string yardId = station.stationInfo != null ? station.stationInfo.YardID : "YARD";
-            string stName = station.stationInfo != null ? station.stationInfo.Name : "Station";
 
-            GameObject padGo = new GameObject("AITraffic_DispatchPad_" + yardId);
-            padGo.SetActive(false);
-            padGo.transform.SetParent(surface.transform, false);
-            padGo.transform.position = worldPos;
-            padGo.transform.rotation = surface.transform.rotation;
+            GameObject consoleRoot = new GameObject("AITraffic_DispatchConsole_" + yardId);
+            consoleRoot.SetActive(false);
+            consoleRoot.transform.SetParent(surface.transform, false);
+            consoleRoot.transform.position = worldPos;
+            consoleRoot.transform.rotation = surface.transform.rotation;
 
             int interactableLayer = LayerMask.NameToLayer("Interactable");
             if (interactableLayer < 0) interactableLayer = 13;
-            padGo.layer = interactableLayer;
 
             Shader stdShader = Shader.Find("Standard") ?? Shader.Find("Legacy Shaders/Diffuse");
 
-            // Dark walnut clipboard base
-            GameObject board = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            board.name = "ClipboardBase";
-            board.transform.SetParent(padGo.transform, false);
-            board.transform.localPosition = Vector3.zero;
-            board.transform.localScale = new Vector3(0.26f, 0.010f, 0.34f);
-            Collider boardCol = board.GetComponent<Collider>();
-            if (boardCol != null) UnityEngine.Object.Destroy(boardCol);
-            Material boardMat = new Material(stdShader) { color = new Color(0.22f, 0.14f, 0.09f) };
-            board.GetComponent<MeshRenderer>().material = boardMat;
-            _deskMaterials.Add(boardMat);
+            Material darkSteelMat = new Material(stdShader) { color = new Color(0.16f, 0.19f, 0.23f) };
+            if (darkSteelMat.HasProperty("_Glossiness")) darkSteelMat.SetFloat("_Glossiness", 0.35f);
+            if (darkSteelMat.HasProperty("_Metallic")) darkSteelMat.SetFloat("_Metallic", 0.65f);
+            _deskMaterials.Add(darkSteelMat);
 
-            // Brass top clip
-            GameObject clip = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            clip.name = "ClipboardClip";
-            clip.transform.SetParent(padGo.transform, false);
-            clip.transform.localPosition = new Vector3(0f, 0.010f, 0.145f);
-            clip.transform.localScale = new Vector3(0.09f, 0.014f, 0.028f);
-            Collider clipCol = clip.GetComponent<Collider>();
-            if (clipCol != null) UnityEngine.Object.Destroy(clipCol);
-            Material clipMat = new Material(stdShader) { color = new Color(0.78f, 0.62f, 0.24f) };
-            clip.GetComponent<MeshRenderer>().material = clipMat;
-            _deskMaterials.Add(clipMat);
+            Material housingMat = new Material(stdShader) { color = new Color(0.11f, 0.13f, 0.17f) };
+            if (housingMat.HasProperty("_Glossiness")) housingMat.SetFloat("_Glossiness", 0.28f);
+            if (housingMat.HasProperty("_Metallic")) housingMat.SetFloat("_Metallic", 0.55f);
+            _deskMaterials.Add(housingMat);
 
-            // Paper sheet visual
-            Mesh templateMesh;
-            Vector3 meshLocalPos;
-            Quaternion meshLocalRot;
-            Vector3 meshLocalScale;
-            InventoryItemSpec unusedInv;
-            DV.CabControls.Spec.Item unusedItem;
-            DispatchPaperRenderer.TryExtractJobOverviewTemplate(
-                out templateMesh, out meshLocalPos, out meshLocalRot, out meshLocalScale, out unusedInv, out unusedItem);
+            Material brassMat = new Material(stdShader) { color = new Color(0.76f, 0.60f, 0.24f) };
+            if (brassMat.HasProperty("_Glossiness")) brassMat.SetFloat("_Glossiness", 0.65f);
+            if (brassMat.HasProperty("_Metallic")) brassMat.SetFloat("_Metallic", 0.80f);
+            _deskMaterials.Add(brassMat);
 
-            GameObject paperGo;
-            if (templateMesh != null)
+            // 1. Pedestal base plate (Default layer 0, keep collider)
+            GameObject basePlate = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            basePlate.name = "PedestalBasePlate";
+            basePlate.layer = 0;
+            basePlate.transform.SetParent(consoleRoot.transform, false);
+            basePlate.transform.localPosition = new Vector3(0f, 0.010f, 0.02f);
+            basePlate.transform.localScale = new Vector3(0.38f, 0.020f, 0.24f);
+            basePlate.GetComponent<MeshRenderer>().material = darkSteelMat;
+
+            // 2. Riser column (no collider)
+            GameObject riser = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            riser.name = "RiserColumn";
+            riser.layer = 0;
+            riser.transform.SetParent(consoleRoot.transform, false);
+            riser.transform.localPosition = new Vector3(0f, 0.080f, 0.04f);
+            riser.transform.localScale = new Vector3(0.24f, 0.12f, 0.14f);
+            Collider riserCol = riser.GetComponent<Collider>();
+            if (riserCol != null) UnityEngine.Object.Destroy(riserCol);
+            riser.GetComponent<MeshRenderer>().material = darkSteelMat;
+
+            // 3. Tilted 42-degree Console Face Panel
+            GameObject facePanel = new GameObject("ConsoleFacePanel");
+            facePanel.layer = 0;
+            facePanel.transform.SetParent(consoleRoot.transform, false);
+            facePanel.transform.localPosition = new Vector3(0f, 0.195f, 0.025f);
+            facePanel.transform.localRotation = Quaternion.Euler(-42f, 0f, 0f);
+
+            // Console housing (destroy collider so button raycasts remain unobstructed)
+            GameObject housing = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            housing.name = "ConsoleHousing";
+            housing.layer = 0;
+            housing.transform.SetParent(facePanel.transform, false);
+            housing.transform.localPosition = new Vector3(0f, -0.012f, 0f);
+            housing.transform.localScale = new Vector3(0.50f, 0.024f, 0.40f);
+            Collider housingCol = housing.GetComponent<Collider>();
+            if (housingCol != null) UnityEngine.Object.Destroy(housingCol);
+            housing.GetComponent<MeshRenderer>().material = housingMat;
+
+            // Brass trim bars (cosmetic, no colliders)
+            GameObject topTrim = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            topTrim.name = "TopBrassTrim";
+            topTrim.layer = 0;
+            topTrim.transform.SetParent(facePanel.transform, false);
+            topTrim.transform.localPosition = new Vector3(0f, 0.001f, 0.196f);
+            topTrim.transform.localScale = new Vector3(0.50f, 0.006f, 0.008f);
+            Collider topTrimCol = topTrim.GetComponent<Collider>();
+            if (topTrimCol != null) UnityEngine.Object.Destroy(topTrimCol);
+            topTrim.GetComponent<MeshRenderer>().material = brassMat;
+
+            GameObject botTrim = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            botTrim.name = "BottomBrassTrim";
+            botTrim.layer = 0;
+            botTrim.transform.SetParent(facePanel.transform, false);
+            botTrim.transform.localPosition = new Vector3(0f, 0.001f, -0.196f);
+            botTrim.transform.localScale = new Vector3(0.50f, 0.006f, 0.008f);
+            Collider botTrimCol = botTrim.GetComponent<Collider>();
+            if (botTrimCol != null) UnityEngine.Object.Destroy(botTrimCol);
+            botTrim.GetComponent<MeshRenderer>().material = brassMat;
+
+            // Live 1024x512 Display Screen (no collider)
+            Texture2D screenTex = new Texture2D(1024, 512, TextureFormat.RGBA32, false);
+            screenTex.wrapMode = TextureWrapMode.Clamp;
+            screenTex.filterMode = FilterMode.Bilinear;
+
+            Material screenMat = new Material(stdShader)
             {
-                paperGo = new GameObject("ClipboardPaper");
-                paperGo.transform.SetParent(padGo.transform, false);
-                paperGo.transform.localPosition = new Vector3(0f, 0.007f, -0.008f) + meshLocalPos;
-                paperGo.transform.localRotation = meshLocalRot;
-                paperGo.transform.localScale = meshLocalScale * 0.94f;
-                MeshFilter mf = paperGo.AddComponent<MeshFilter>();
-                mf.sharedMesh = templateMesh;
-                paperGo.AddComponent<MeshRenderer>();
-            }
-            else
+                color = Color.white,
+                mainTexture = screenTex
+            };
+            if (screenMat.HasProperty("_Glossiness")) screenMat.SetFloat("_Glossiness", 0.15f);
+            if (screenMat.HasProperty("_Metallic")) screenMat.SetFloat("_Metallic", 0f);
+            if (screenMat.HasProperty("_EmissionMap") && screenMat.HasProperty("_EmissionColor"))
             {
-                paperGo = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                paperGo.name = "ClipboardPaper";
-                paperGo.transform.SetParent(padGo.transform, false);
-                paperGo.transform.localPosition = new Vector3(0f, 0.007f, -0.008f);
-                paperGo.transform.localScale = new Vector3(0.22f, 0.003f, 0.29f);
-                Collider paperCol = paperGo.GetComponent<Collider>();
-                if (paperCol != null) UnityEngine.Object.Destroy(paperCol);
+                screenMat.EnableKeyword("_EMISSION");
+                screenMat.SetTexture("_EmissionMap", screenTex);
+                screenMat.SetColor("_EmissionColor", new Color(0.50f, 0.50f, 0.50f));
             }
 
-            Texture2D padTex = DispatchPaperRenderer.RenderDeskPadTexture(yardId, stName);
-            Material padMat = new Material(stdShader) { color = Color.white, mainTexture = padTex };
-            if (padMat.HasProperty("_Glossiness")) padMat.SetFloat("_Glossiness", 0.08f);
-            if (padMat.HasProperty("_Metallic")) padMat.SetFloat("_Metallic", 0f);
-            paperGo.GetComponent<MeshRenderer>().material = padMat;
-            _deskTextures.Add(padTex);
-            _deskMaterials.Add(padMat);
+            GameObject screenGo = new GameObject("ConsoleDisplayScreen");
+            screenGo.layer = 0;
+            screenGo.transform.SetParent(facePanel.transform, false);
+            screenGo.transform.localPosition = new Vector3(0f, 0.002f, 0.080f);
+            screenGo.transform.localRotation = Quaternion.identity;
+            screenGo.transform.localScale = Vector3.one;
+            MeshFilter screenMf = screenGo.AddComponent<MeshFilter>();
+            screenMf.sharedMesh = DispatchPaperRenderer.GetOrCreateConsoleScreenMesh();
+            MeshRenderer screenMr = screenGo.AddComponent<MeshRenderer>();
+            screenMr.material = screenMat;
 
-            // Root clickable collider + DV.CabControls.Spec.Button
-            BoxCollider col = padGo.AddComponent<BoxCollider>();
-            col.center = new Vector3(0f, 0.008f, 0f);
-            col.size = new Vector3(0.27f, 0.04f, 0.35f);
+            StationConsoleInstance console = new StationConsoleInstance
+            {
+                Station = station,
+                RootGo = consoleRoot,
+                ConsoleTransform = consoleRoot.transform,
+                ScreenRenderer = screenMr,
+                ScreenMaterial = screenMat,
+                ScreenTexture = screenTex
+            };
 
-            DV.CabControls.Spec.Button btnSpec = padGo.AddComponent<DV.CabControls.Spec.Button>();
-            btnSpec.colliderGameObjects = new GameObject[] { padGo };
+            // 4. Physical 3D DV.CabControls.Spec.Button keys (3 rows, >=8mm gaps)
+            AudioClip clickClip = TryFindVanillaButtonClickClip(worldPos);
+            Color32 stdBg = new Color32(34, 48, 66, 255);
+            Color32 stdBorder = new Color32(92, 130, 170, 255);
+            Color32 stdText = new Color32(244, 248, 252, 255);
+
+            Color32 amberBg = new Color32(118, 76, 18, 255);
+            Color32 amberBorder = new Color32(236, 180, 56, 255);
+
+            Color32 tealBg = new Color32(20, 88, 72, 255);
+            Color32 tealBorder = new Color32(58, 198, 152, 255);
+
+            Color32 crimsonBg = new Color32(106, 30, 34, 255);
+            Color32 crimsonBorder = new Color32(214, 86, 90, 255);
+
+            Color32 cyanBg = new Color32(26, 78, 96, 255);
+            Color32 cyanBorder = new Color32(72, 206, 224, 255);
+
+            Color32 printBg = new Color32(28, 112, 58, 255);
+            Color32 printBorder = new Color32(78, 224, 128, 255);
+
+            Material unusedMat;
+            // Row 1 (z = -0.062f, depth = 0.032f)
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.LocoPrev, "LOCO <", null, -0.195f, -0.062f, 0.068f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.LocoNext, "LOCO >", null, -0.118f, -0.062f, 0.068f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.ToggleAllValley, "ALL", "VALLEY", -0.025f, -0.062f, 0.092f, 0.032f, cyanBg, cyanBorder, stdText, stdShader, interactableLayer, clickClip, out console.AllValleyButtonMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.Refresh, "REFRESH", null, 0.075f, -0.062f, 0.088f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.AutoFill, "AUTO-", "FILL", 0.180f, -0.062f, 0.102f, 0.032f, amberBg, amberBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+
+            // Row 2 (z = -0.108f, depth = 0.032f)
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StopPrev, "STOP <", null, -0.190f, -0.108f, 0.066f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StopNext, "STOP >", null, -0.114f, -0.108f, 0.066f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.AddStop, "+ STOP", null, -0.038f, -0.108f, 0.066f, 0.032f, tealBg, tealBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.RemoveStop, "- STOP", null, 0.038f, -0.108f, 0.066f, 0.032f, crimsonBg, crimsonBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StationPrev, "STN <", null, 0.114f, -0.108f, 0.066f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StationNext, "STN >", null, 0.190f, -0.108f, 0.066f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+
+            // Row 3 (z = -0.154f, depth = 0.032f)
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.TrackPrev, "TRK <", null, -0.197f, -0.154f, 0.056f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.TrackNext, "TRK >", null, -0.133f, -0.154f, 0.056f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.CycleDwell, "DWELL", null, -0.061f, -0.154f, 0.072f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.SetOutDec, "CUT -", null, 0.011f, -0.154f, 0.054f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.SetOutInc, "CUT +", null, 0.073f, -0.154f, 0.054f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.PrintSheet, "PRINT", "SHEET", 0.168f, -0.154f, 0.118f, 0.032f, printBg, printBorder, stdText, stdShader, interactableLayer, clickClip, out console.PrintButtonMat);
+
+            // 5. Integrated Elevated Physical Output Tray (y = +0.19m above desk level)
+            float traySideSign = 1f;
+            Vector3 probeStart = consoleRoot.transform.TransformPoint(new Vector3(0.24f, 0.22f, 0.02f));
+            if (Physics.Raycast(probeStart, consoleRoot.transform.right, 0.32f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                traySideSign = -1f;
+            }
+
+            // Cantilever support arm (no collider)
+            GameObject arm = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            arm.name = "OutputTrayCantileverArm";
+            arm.layer = 0;
+            arm.transform.SetParent(consoleRoot.transform, false);
+            arm.transform.localPosition = new Vector3(traySideSign * 0.24f, 0.175f, 0.02f);
+            arm.transform.localScale = new Vector3(0.26f, 0.016f, 0.06f);
+            Collider armCol = arm.GetComponent<Collider>();
+            if (armCol != null) UnityEngine.Object.Destroy(armCol);
+            arm.GetComponent<MeshRenderer>().material = darkSteelMat;
+
+            // Unscaled tray container at (traySideSign * 0.39f, 0.190f, 0.02f)
+            GameObject trayRoot = new GameObject("OutputTrayRoot");
+            trayRoot.layer = 0;
+            trayRoot.transform.SetParent(consoleRoot.transform, false);
+            trayRoot.transform.localPosition = new Vector3(traySideSign * 0.39f, 0.190f, 0.02f);
+            trayRoot.transform.localRotation = Quaternion.identity;
+            trayRoot.transform.localScale = Vector3.one;
+
+            // Tray base deck (Default layer 0, KEEP BoxCollider so World_Item sheets rest solidly on it)
+            GameObject trayDeck = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            trayDeck.name = "OutputTrayDeck";
+            trayDeck.layer = 0;
+            trayDeck.transform.SetParent(trayRoot.transform, false);
+            trayDeck.transform.localPosition = Vector3.zero;
+            trayDeck.transform.localScale = new Vector3(0.26f, 0.012f, 0.33f);
+            trayDeck.GetComponent<MeshRenderer>().material = housingMat;
+
+            // Cosmetic rim rails (back, left, right — NO colliders, front -Z open)
+            CreateCosmeticBox(trayRoot.transform, "TrayRimBack", new Vector3(0f, 0.010f, 0.162f), new Vector3(0.26f, 0.014f, 0.008f), darkSteelMat);
+            CreateCosmeticBox(trayRoot.transform, "TrayRimLeft", new Vector3(-0.127f, 0.010f, 0f), new Vector3(0.008f, 0.014f, 0.33f), darkSteelMat);
+            CreateCosmeticBox(trayRoot.transform, "TrayRimRight", new Vector3(0.127f, 0.010f, 0f), new Vector3(0.008f, 0.014f, 0.33f), darkSteelMat);
+
+            // Front OUTPUT TRAY nameplate strip (no collider)
+            Texture2D trayLabelTex;
+            if (!_sharedButtonTextures.TryGetValue("__TRAY_LABEL__", out trayLabelTex) || trayLabelTex == null)
+            {
+                trayLabelTex = DispatchPaperRenderer.RenderTrayLabelTexture("OUTPUT TRAY");
+                _sharedButtonTextures["__TRAY_LABEL__"] = trayLabelTex;
+            }
+            Material trayLabelMat = new Material(stdShader)
+            {
+                color = Color.white,
+                mainTexture = trayLabelTex
+            };
+            if (trayLabelMat.HasProperty("_Glossiness")) trayLabelMat.SetFloat("_Glossiness", 0.20f);
+            if (trayLabelMat.HasProperty("_Metallic")) trayLabelMat.SetFloat("_Metallic", 0f);
+            _deskMaterials.Add(trayLabelMat);
+
+            GameObject trayPlate = new GameObject("OutputTrayNameplate");
+            trayPlate.layer = 0;
+            trayPlate.transform.SetParent(trayRoot.transform, false);
+            trayPlate.transform.localPosition = new Vector3(0f, -0.002f, -0.168f);
+            trayPlate.transform.localRotation = Quaternion.Euler(-70f, 0f, 0f);
+            trayPlate.transform.localScale = new Vector3(0.18f, 0.003f, 0.032f);
+            MeshFilter trayPlateMf = trayPlate.AddComponent<MeshFilter>();
+            trayPlateMf.sharedMesh = DispatchPaperRenderer.GetOrCreateUnitCardMesh();
+            MeshRenderer trayPlateMr = trayPlate.AddComponent<MeshRenderer>();
+            trayPlateMr.material = trayLabelMat;
+
+            // Exact sheet spawn anchor (world y = +0.200m in consoleRoot space)
+            GameObject trayAnchor = new GameObject("OutputTrayAnchor");
+            trayAnchor.layer = 0;
+            trayAnchor.transform.SetParent(trayRoot.transform, false);
+            trayAnchor.transform.localPosition = new Vector3(0f, 0.010f, 0f);
+            trayAnchor.transform.localRotation = Quaternion.identity;
+            console.OutputTrayAnchor = trayAnchor.transform;
+
+            consoleRoot.SetActive(true);
+            for (int i = 0; i < console.Triggers.Count; i++)
+            {
+                if (console.Triggers[i] != null) console.Triggers[i].TryBind();
+            }
+
+            RefreshConsoleDisplay(console);
+            return console;
+        }
+
+        private static void CreateCosmeticBox(Transform parent, string name, Vector3 localPos, Vector3 localScale, Material mat)
+        {
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = name;
+            go.layer = 0;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = localPos;
+            go.transform.localScale = localScale;
+            Collider col = go.GetComponent<Collider>();
+            if (col != null) UnityEngine.Object.Destroy(col);
+            go.GetComponent<MeshRenderer>().material = mat;
+        }
+
+        private void CreateConsoleButton(
+            StationConsoleInstance console,
+            Transform panelParent,
+            ConsoleButtonAction action,
+            string line1,
+            string line2,
+            float localX,
+            float localZ,
+            float width,
+            float depth,
+            Color32 bgCol,
+            Color32 borderCol,
+            Color32 textCol,
+            Shader stdShader,
+            int interactableLayer,
+            AudioClip clickClip,
+            out Material dynamicMat)
+        {
+            GameObject btnGo = new GameObject("Btn_" + action);
+            btnGo.layer = interactableLayer;
+            btnGo.transform.SetParent(panelParent, false);
+            btnGo.transform.localPosition = new Vector3(localX, 0.006f, localZ);
+            btnGo.transform.localRotation = Quaternion.identity;
+            btnGo.transform.localScale = Vector3.one;
+
+            string texKey = string.Format("{0}|{1}|{2:X2}{3:X2}{4:X2}", line1 ?? "", line2 ?? "", bgCol.r, bgCol.g, bgCol.b);
+            Texture2D capTex;
+            if (!_sharedButtonTextures.TryGetValue(texKey, out capTex) || capTex == null)
+            {
+                capTex = DispatchPaperRenderer.RenderButtonCapTexture(line1, line2, bgCol, borderCol, textCol);
+                _sharedButtonTextures[texKey] = capTex;
+            }
+
+            Material capMat = new Material(stdShader)
+            {
+                color = Color.white,
+                mainTexture = capTex
+            };
+            if (capMat.HasProperty("_Glossiness")) capMat.SetFloat("_Glossiness", 0.25f);
+            if (capMat.HasProperty("_Metallic")) capMat.SetFloat("_Metallic", 0.10f);
+            _deskMaterials.Add(capMat);
+            dynamicMat = capMat;
+
+            GameObject capVisual = new GameObject("CapVisual");
+            capVisual.layer = interactableLayer;
+            capVisual.transform.SetParent(btnGo.transform, false);
+            capVisual.transform.localPosition = Vector3.zero;
+            capVisual.transform.localRotation = Quaternion.identity;
+            capVisual.transform.localScale = new Vector3(width, 0.012f, depth);
+            MeshFilter mf = capVisual.AddComponent<MeshFilter>();
+            mf.sharedMesh = DispatchPaperRenderer.GetOrCreateUnitCardMesh();
+            MeshRenderer mr = capVisual.AddComponent<MeshRenderer>();
+            mr.material = capMat;
+
+            BoxCollider col = btnGo.AddComponent<BoxCollider>();
+            col.center = Vector3.zero;
+            col.size = new Vector3(width, 0.016f, depth);
+            col.isTrigger = false;
+
+            DV.CabControls.Spec.Button btnSpec = btnGo.AddComponent<DV.CabControls.Spec.Button>();
+            btnSpec.colliderGameObjects = new GameObject[] { btnGo };
             btnSpec.createRigidbody = false;
             btnSpec.useJoints = false;
             btnSpec.isToggle = false;
-            btnSpec.pushLocalOffset = new Vector3(0f, -0.003f, 0f);
+            btnSpec.pushLocalOffset = new Vector3(0f, -0.004f, 0f);
+            if (clickClip != null) btnSpec.press = clickClip;
 
-            DispatchDeskPadTrigger trigger = padGo.AddComponent<DispatchDeskPadTrigger>();
-            trigger.Initialize(this, station, padGo.transform);
-
-            padGo.SetActive(true);
-            trigger.TryBind();
-
-            return padGo;
+            DispatchConsoleButtonTrigger trigger = btnGo.AddComponent<DispatchConsoleButtonTrigger>();
+            trigger.Initialize(this, console, action);
+            console.Triggers.Add(trigger);
         }
 
-        private sealed class DispatchDeskPadTrigger : MonoBehaviour
+        private sealed class DispatchConsoleButtonTrigger : MonoBehaviour
         {
             private StationDispatchDeskManager _owner;
-            private StationController _station;
-            private Transform _padTransform;
+            private StationConsoleInstance _console;
+            private ConsoleButtonAction _action;
             private ButtonBase _btnBase;
             private Action _usedHandler;
             private bool _hooked;
 
-            public void Initialize(StationDispatchDeskManager owner, StationController station, Transform padTransform)
+            public void Initialize(StationDispatchDeskManager owner, StationConsoleInstance console, ConsoleButtonAction action)
             {
                 _owner = owner;
-                _station = station;
-                _padTransform = padTransform;
+                _console = console;
+                _action = action;
                 TryBind();
             }
 
@@ -1830,7 +2229,7 @@ namespace AITraffic.Workers.Paperwork
                 if (_btnBase != null)
                 {
                     _hooked = true;
-                    _usedHandler = () => _owner.OpenPlannerAtDesk(_station, _padTransform);
+                    _usedHandler = () => _owner.HandleConsoleButton(_console, _action);
                     _btnBase.Used += _usedHandler;
                 }
             }
@@ -1848,15 +2247,31 @@ namespace AITraffic.Workers.Paperwork
 
         private void DestroyAllDeskPads()
         {
-            foreach (var kvp in _spawnedDeskPads)
+            foreach (var kvp in _spawnedConsoles)
             {
-                if (kvp.Value != null)
+                StationConsoleInstance inst = kvp.Value;
+                if (inst == null) continue;
+                if (inst.RootGo != null)
                 {
-                    UnityEngine.Object.Destroy(kvp.Value);
+                    UnityEngine.Object.Destroy(inst.RootGo);
+                }
+                if (inst.ScreenTexture != null)
+                {
+                    UnityEngine.Object.Destroy(inst.ScreenTexture);
+                }
+                if (inst.ScreenMaterial != null)
+                {
+                    UnityEngine.Object.Destroy(inst.ScreenMaterial);
                 }
             }
-            _spawnedDeskPads.Clear();
+            _spawnedConsoles.Clear();
             _printStackCounters.Clear();
+
+            foreach (var kvp in _sharedButtonTextures)
+            {
+                if (kvp.Value != null) UnityEngine.Object.Destroy(kvp.Value);
+            }
+            _sharedButtonTextures.Clear();
 
             for (int i = 0; i < _deskTextures.Count; i++)
             {
@@ -1875,10 +2290,7 @@ namespace AITraffic.Workers.Paperwork
         {
             if (_stylesReady && _windowStyle != null) return;
             _windowStyle = new GUIStyle(GUI.skin.box);
-            _boxStyle = new GUIStyle(GUI.skin.box) { padding = new RectOffset(8, 8, 6, 6) };
-            _headerStyle = new GUIStyle(GUI.skin.label) { richText = true, normal = { textColor = Color.white } };
             _labelStyle = new GUIStyle(GUI.skin.label) { richText = true, wordWrap = true, normal = { textColor = Color.white } };
-            _warnStyle = new GUIStyle(GUI.skin.label) { richText = true, wordWrap = true, normal = { textColor = new Color(1f, 0.82f, 0.35f) } };
             _stylesReady = true;
         }
     }

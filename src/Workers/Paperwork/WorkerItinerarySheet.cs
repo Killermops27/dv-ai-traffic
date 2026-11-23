@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using DV.CabControls;
 using DV.CabControls.Spec;
+using DV.Interaction;
 using DV.InventorySystem;
 using DV.ThingTypes;
 using AITraffic.Compat;
@@ -47,9 +48,44 @@ namespace AITraffic.Workers.Paperwork
         public float EstimatedTotalDistance;
     }
 
+    internal struct ConsoleStopRow
+    {
+        public int Index;
+        public bool IsSelected;
+        public bool IsFinal;
+        public string YardId;
+        public string TrackLabel;
+        public string DwellLabel;
+        public int SetOutCutCount;
+        public bool HasPreview;
+        public float PreviewDistanceKm;
+        public double PreviewFee;
+    }
+
+    internal struct ConsoleScreenSnapshot
+    {
+        public string StationYardId;
+        public string StationName;
+        public bool IsStandby;
+        public bool ShowAllValley;
+        public string LocoHeader;
+        public string ConsistSummary;
+        public ConsoleStopRow[] Stops;
+        public string ActiveStopDetail;
+        public string PlannerNote;
+        public bool PreviewPending;
+        public int PendingDotFrame;
+        public bool PreviewReady;
+        public string PreviewError;
+        public string TurnaroundBadge;
+        public float TotalDistanceKm;
+        public double TotalFee;
+        public double WalletMoney;
+    }
+
     /// <summary>
     /// Pure procedural pixel-bitmap renderer and read-only DV JobOverview template extractor
-    /// for diegetic dispatch desk pads and physical itinerary sheets.
+    /// for diegetic 3D dispatch terminals and physical itinerary sheets.
     /// </summary>
     internal static class DispatchPaperRenderer
     {
@@ -61,6 +97,10 @@ namespace AITraffic.Workers.Paperwork
         private static Vector3 _cachedMeshLocalScale = Vector3.one;
         private static InventoryItemSpec _cachedItemSpec;
         private static DV.CabControls.Spec.Item _cachedSpecItem;
+        private static Mesh s_itinerarySheetMesh;
+        private static Mesh s_consoleScreenMesh;
+        private static Mesh s_unitCardMesh;
+        private static Color32[] s_consolePixels;
 
         // Compact 5x7 uppercase bitmap glyphs (5 bits per row, 7 rows; MSB left)
         private static readonly Dictionary<char, byte[]> Glyphs = new Dictionary<char, byte[]>
@@ -116,11 +156,124 @@ namespace AITraffic.Workers.Paperwork
             { '!', new byte[] { 0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04 } },
             { '?', new byte[] { 0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04 } },
             { '>', new byte[] { 0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10 } },
+            { '<', new byte[] { 0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02 } },
+            { '|', new byte[] { 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 } },
+            { '_', new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F } },
+            { '*', new byte[] { 0x00, 0x0A, 0x04, 0x1F, 0x04, 0x0A, 0x00 } },
             { '=', new byte[] { 0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00 } },
             { '%', new byte[] { 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03 } },
             { '\'', new byte[] { 0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00 } },
             { '#', new byte[] { 0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0x00 } }
         };
+
+        internal static Mesh GetOrCreateItinerarySheetMesh()
+        {
+            if (s_itinerarySheetMesh == null)
+            {
+                s_itinerarySheetMesh = CreateFlatCardMesh(0.21f, 0.005f, 0.28f, new Vector2(0.03f, 0.50f));
+                s_itinerarySheetMesh.name = "AITraffic_ItinerarySheetMesh";
+            }
+            return s_itinerarySheetMesh;
+        }
+
+        internal static Mesh GetOrCreateConsoleScreenMesh()
+        {
+            if (s_consoleScreenMesh == null)
+            {
+                s_consoleScreenMesh = CreateFlatCardMesh(0.46f, 0.004f, 0.22f, new Vector2(0.01f, 0.01f));
+                s_consoleScreenMesh.name = "AITraffic_ConsoleScreenMesh";
+            }
+            return s_consoleScreenMesh;
+        }
+
+        internal static Mesh GetOrCreateUnitCardMesh()
+        {
+            if (s_unitCardMesh == null)
+            {
+                s_unitCardMesh = CreateFlatCardMesh(1f, 1f, 1f, new Vector2(0.04f, 0.04f));
+                s_unitCardMesh.name = "AITraffic_UnitCardMesh";
+            }
+            return s_unitCardMesh;
+        }
+
+        private static Mesh CreateFlatCardMesh(float width, float thickness, float depth, Vector2 backUv)
+        {
+            float hw = width * 0.5f;
+            float hh = thickness * 0.5f;
+            float hd = depth * 0.5f;
+
+            Vector3[] vertices = new Vector3[24]
+            {
+                // Top face (+Y, printed face: +Z = top of page, +X = right)
+                new Vector3(-hw,  hh, -hd),
+                new Vector3(-hw,  hh,  hd),
+                new Vector3( hw,  hh,  hd),
+                new Vector3( hw,  hh, -hd),
+                // Bottom face (-Y, paper backing)
+                new Vector3(-hw, -hh, -hd),
+                new Vector3(-hw, -hh,  hd),
+                new Vector3( hw, -hh,  hd),
+                new Vector3( hw, -hh, -hd),
+                // Front edge (-Z)
+                new Vector3(-hw, -hh, -hd),
+                new Vector3(-hw,  hh, -hd),
+                new Vector3( hw,  hh, -hd),
+                new Vector3( hw, -hh, -hd),
+                // Back edge (+Z)
+                new Vector3( hw, -hh,  hd),
+                new Vector3( hw,  hh,  hd),
+                new Vector3(-hw,  hh,  hd),
+                new Vector3(-hw, -hh,  hd),
+                // Left edge (-X)
+                new Vector3(-hw, -hh,  hd),
+                new Vector3(-hw,  hh,  hd),
+                new Vector3(-hw,  hh, -hd),
+                new Vector3(-hw, -hh, -hd),
+                // Right edge (+X)
+                new Vector3( hw, -hh, -hd),
+                new Vector3( hw,  hh, -hd),
+                new Vector3( hw,  hh,  hd),
+                new Vector3( hw, -hh,  hd)
+            };
+
+            Vector3[] normals = new Vector3[24]
+            {
+                Vector3.up, Vector3.up, Vector3.up, Vector3.up,
+                Vector3.down, Vector3.down, Vector3.down, Vector3.down,
+                Vector3.back, Vector3.back, Vector3.back, Vector3.back,
+                Vector3.forward, Vector3.forward, Vector3.forward, Vector3.forward,
+                Vector3.left, Vector3.left, Vector3.left, Vector3.left,
+                Vector3.right, Vector3.right, Vector3.right, Vector3.right
+            };
+
+            Vector2[] uvs = new Vector2[24]
+            {
+                new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f),
+                backUv, backUv, backUv, backUv,
+                backUv, backUv, backUv, backUv,
+                backUv, backUv, backUv, backUv,
+                backUv, backUv, backUv, backUv,
+                backUv, backUv, backUv, backUv
+            };
+
+            int[] triangles = new int[36]
+            {
+                 0,  1,  2,  0,  2,  3,
+                 4,  6,  5,  4,  7,  6,
+                 8,  9, 10,  8, 10, 11,
+                12, 13, 14, 12, 14, 15,
+                16, 17, 18, 16, 18, 19,
+                20, 21, 22, 20, 22, 23
+            };
+
+            Mesh mesh = new Mesh();
+            mesh.vertices = vertices;
+            mesh.normals = normals;
+            mesh.uv = uvs;
+            mesh.triangles = triangles;
+            mesh.RecalculateBounds();
+            return mesh;
+        }
 
         // CRITICAL INVARIANT [WRK-15]: Read only visual mesh/icon/hand-pose metadata from Resources.Load("JobOverview")
         // without instantiating the prefab so vanilla JobOverview / JobOverviewUse never attach to AI paperwork.
@@ -298,49 +451,249 @@ namespace AITraffic.Workers.Paperwork
             return tex;
         }
 
-        public static Texture2D RenderDeskPadTexture(string stationYardId, string stationName)
+        public static void RenderConsoleScreen(Texture2D targetTex, ConsoleScreenSnapshot snap)
         {
-            const int w = 512;
-            const int h = 640;
+            if (targetTex == null) return;
+            const int w = 1024;
+            const int h = 512;
+
+            if (s_consolePixels == null || s_consolePixels.Length != w * h)
+            {
+                s_consolePixels = new Color32[w * h];
+            }
+
+            Color32 bg = new Color32(13, 23, 36, 255);          // #0D1724
+            Color32 bezel = new Color32(42, 72, 107, 255);      // #2A486B
+            Color32 headerBg = new Color32(19, 43, 71, 255);    // #132B47
+            Color32 headerLine = new Color32(31, 162, 184, 255);// #1FA2B8
+            Color32 stripBg = new Color32(21, 36, 56, 255);     // #152438
+            Color32 rowAltA = new Color32(16, 29, 46, 255);     // #101D2E
+            Color32 rowAltB = new Color32(19, 34, 54, 255);     // #132236
+            Color32 rowSel = new Color32(27, 59, 90, 255);      // #1B3B5A
+            Color32 inspectorBg = new Color32(24, 45, 70, 255); // #182D46
+            Color32 white = new Color32(244, 248, 252, 255);
+            Color32 cyan = new Color32(84, 224, 240, 255);
+            Color32 steel = new Color32(178, 198, 218, 255);
+            Color32 mutedSlate = new Color32(128, 148, 170, 255);
+            Color32 brightTeal = new Color32(36, 178, 198, 255);
+            Color32 gold = new Color32(245, 198, 66, 255);
+            Color32 amber = new Color32(255, 186, 68, 255);
+            Color32 coral = new Color32(255, 128, 128, 255);
+            Color32 mint = new Color32(124, 250, 176, 255);
+
+            Color32[] pixels = s_consolePixels;
+            for (int i = 0; i < pixels.Length; i++) pixels[i] = bg;
+
+            DrawRectBorder(pixels, w, h, 0, 0, w, h, 6, bezel);
+            FillRect(pixels, w, h, 6, 456, w - 12, 50, headerBg);
+            FillRect(pixels, w, h, 6, 452, w - 12, 4, headerLine);
+
+            DrawText(pixels, w, h, "AI WORKER DISPATCH", 20, 470, 3, white, 12);
+            string yardBadge = string.Format("[{0} OFFICE]", Trunc(string.IsNullOrEmpty(snap.StationYardId) ? "YARD" : snap.StationYardId, 8));
+            DrawText(pixels, w, h, yardBadge, 368, 473, 2, cyan, 12);
+
+            Color32 scopeBg = snap.ShowAllValley ? new Color32(18, 96, 112, 255) : new Color32(28, 44, 64, 255);
+            Color32 scopeFg = snap.ShowAllValley ? white : mutedSlate;
+            string scopeTxt = snap.ShowAllValley ? "[ALL VALLEY]" : "[LOCAL 600M]";
+            FillRect(pixels, w, h, 834, 463, 172, 34, scopeBg);
+            DrawRectBorder(pixels, w, h, 834, 463, 172, 34, 2, snap.ShowAllValley ? brightTeal : bezel);
+            DrawText(pixels, w, h, scopeTxt, 848, 473, 2, scopeFg, 10);
+
+            if (snap.IsStandby)
+            {
+                FillRect(pixels, w, h, 60, 110, w - 120, 290, stripBg);
+                DrawRectBorder(pixels, w, h, 60, 110, w - 120, 290, 3, bezel);
+                DrawCenteredText(pixels, w, h, "STATION OFFICE 3D DISPATCH TERMINAL", 0, w, 336, 2, cyan);
+                string stLabel = string.Format("{0} [{1}]",
+                    Trunc(string.IsNullOrEmpty(snap.StationName) ? "STATION" : snap.StationName, 26),
+                    Trunc(string.IsNullOrEmpty(snap.StationYardId) ? "YARD" : snap.StationYardId, 8));
+                DrawCenteredText(pixels, w, h, stLabel, 0, w, 282, 3, white);
+                DrawCenteredText(pixels, w, h, "APPROACH OR CLICK ANY KEY TO LOAD LOCOS", 0, w, 214, 2, gold);
+                DrawCenteredText(pixels, w, h, "FREE PRINT TO OUTPUT TRAY - PAY ON ACTIVATION", 0, w, 162, 2, steel);
+            }
+            else
+            {
+                // Loco & Consist strip (y = 392..446)
+                FillRect(pixels, w, h, 14, 392, w - 28, 54, stripBg);
+                DrawRectBorder(pixels, w, h, 14, 392, w - 28, 54, 1, bezel);
+                bool noLoco = string.IsNullOrEmpty(snap.LocoHeader) || snap.LocoHeader.IndexOf("NONE", StringComparison.OrdinalIgnoreCase) >= 0;
+                string locoStr = "LOCO: " + (string.IsNullOrEmpty(snap.LocoHeader) ? "NONE IN 600M - PRESS [ALL VALLEY]" : snap.LocoHeader);
+                DrawText(pixels, w, h, Trunc(locoStr, 80), 24, 424, 2, noLoco ? coral : white, 20);
+                string consistStr = string.IsNullOrEmpty(snap.ConsistSummary) ? "NO CONSIST SELECTED" : snap.ConsistSummary;
+                DrawText(pixels, w, h, Trunc(consistStr, 80), 24, 400, 2, steel, 20);
+
+                // Ordered Stops list (y = 186..384, up to 6 rows, 33px pitch)
+                int rowCount = snap.Stops != null ? Mathf.Min(snap.Stops.Length, 6) : 0;
+                for (int i = 0; i < 6; i++)
+                {
+                    int rowY = 354 - i * 33;
+                    Color32 rowFill = (i % 2 == 0) ? rowAltA : rowAltB;
+                    if (i < rowCount)
+                    {
+                        ConsoleStopRow r = snap.Stops[i];
+                        if (r.IsSelected)
+                        {
+                            rowFill = rowSel;
+                        }
+                        FillRect(pixels, w, h, 14, rowY, w - 28, 30, rowFill);
+                        if (r.IsSelected)
+                        {
+                            FillRect(pixels, w, h, 14, rowY, 8, 30, gold);
+                        }
+
+                        string cur = r.IsSelected ? ">" : " ";
+                        string yard = Trunc(string.IsNullOrEmpty(r.YardId) ? "---" : r.YardId, 4);
+                        string trk = Trunc(string.IsNullOrEmpty(r.TrackLabel) ? "AUTO" : r.TrackLabel, 11);
+                        string cutStr = r.IsFinal ? "FINAL" : (r.SetOutCutCount > 0 ? string.Format("CUT:{0}C", r.SetOutCutCount) : "CUT:0C");
+                        string dwellStr = r.IsFinal ? "END" : Trunc(string.IsNullOrEmpty(r.DwellLabel) ? "5S" : r.DwellLabel, 5);
+                        string previewStr = r.HasPreview
+                            ? string.Format("{0:F1}KM ${1:N0}", r.PreviewDistanceKm, r.PreviewFee)
+                            : "---";
+
+                        string line = string.Format("{0}{1}. {2,-4} [{3,-11}] {4,-7} {5,-5} {6}",
+                            cur, r.Index, yard, trk, cutStr, dwellStr, previewStr);
+                        DrawText(pixels, w, h, Trunc(line, 80), 28, rowY + 8, 2, r.IsSelected ? white : steel, 20);
+                    }
+                    else
+                    {
+                        FillRect(pixels, w, h, 14, rowY, w - 28, 30, rowFill);
+                    }
+                }
+
+                // Active Stop inspector bar (y = 134..172)
+                FillRect(pixels, w, h, 14, 134, w - 28, 38, inspectorBg);
+                FillRect(pixels, w, h, 14, 134, 8, 38, headerLine);
+                string activeDetail = string.IsNullOrEmpty(snap.ActiveStopDetail) ? "NO ACTIVE STOP SELECTED" : snap.ActiveStopDetail;
+                DrawText(pixels, w, h, Trunc(activeDetail, 80), 28, 146, 2, cyan, 20);
+
+                // Planner note strip (y = 98..128)
+                FillRect(pixels, w, h, 14, 98, w - 28, 30, rowAltA);
+                bool hasNote = !string.IsNullOrEmpty(snap.PlannerNote);
+                string noteText = hasNote
+                    ? snap.PlannerNote
+                    : "AIM & CLICK KEYS BELOW | PRINTED SHEETS LAND ON ELEVATED OUTPUT TRAY";
+                DrawText(pixels, w, h, Trunc(noteText, 81), 24, 106, 2, hasNote ? amber : mutedSlate, 20);
+
+                // Status / Route / Wage footer banner (y = 16..90)
+                if (snap.PreviewPending)
+                {
+                    string dots = snap.PendingDotFrame == 0 ? "." : (snap.PendingDotFrame == 1 ? ".." : "...");
+                    FillRect(pixels, w, h, 14, 16, w - 28, 74, new Color32(90, 62, 8, 255));
+                    DrawRectBorder(pixels, w, h, 14, 16, w - 28, 74, 2, gold);
+                    DrawText(pixels, w, h, "CALCULATING ROUTES & TURNAROUND" + dots, 28, 42, 3, gold, 20);
+                }
+                else if (!string.IsNullOrEmpty(snap.PreviewError))
+                {
+                    FillRect(pixels, w, h, 14, 16, w - 28, 74, new Color32(94, 25, 25, 255));
+                    DrawRectBorder(pixels, w, h, 14, 16, w - 28, 74, 2, coral);
+                    string errFull = "CANNOT PRINT: " + snap.PreviewError;
+                    if (errFull.Length <= 78)
+                    {
+                        DrawText(pixels, w, h, errFull, 28, 46, 2, white, 20);
+                    }
+                    else
+                    {
+                        DrawText(pixels, w, h, errFull.Substring(0, 78), 28, 58, 2, white, 20);
+                        DrawText(pixels, w, h, Trunc(errFull.Substring(78), 78), 28, 30, 2, coral, 20);
+                    }
+                }
+                else if (snap.PreviewReady)
+                {
+                    FillRect(pixels, w, h, 14, 16, w - 28, 74, new Color32(15, 76, 46, 255));
+                    DrawRectBorder(pixels, w, h, 14, 16, w - 28, 74, 2, mint);
+                    string leg1Maneuver = string.IsNullOrEmpty(snap.TurnaroundBadge) ? "DIRECT PULL" : snap.TurnaroundBadge;
+                    string line1 = string.Format("READY: {0:F1}KM | LEG 1: {1} | PRESS [PRINT]", snap.TotalDistanceKm, leg1Maneuver);
+                    string lowFunds = snap.WalletMoney < snap.TotalFee ? " (LOW FUNDS)" : string.Empty;
+                    string line2 = string.Format("ACTIVATION WAGE: ${0:N0} | WALLET: ${1:N0}{2}", snap.TotalFee, snap.WalletMoney, lowFunds);
+                    DrawText(pixels, w, h, Trunc(line1, 79), 28, 58, 2, white, 20);
+                    DrawText(pixels, w, h, Trunc(line2, 79), 28, 30, 2, snap.WalletMoney < snap.TotalFee ? amber : mint, 20);
+                }
+                else
+                {
+                    FillRect(pixels, w, h, 14, 16, w - 28, 74, new Color32(28, 42, 58, 255));
+                    DrawRectBorder(pixels, w, h, 14, 16, w - 28, 74, 2, bezel);
+                    DrawText(pixels, w, h, "SELECT LOCOMOTIVE & STOPS TO COMPUTE ROUTE", 28, 46, 2, steel, 20);
+                }
+            }
+
+            targetTex.SetPixels32(pixels);
+            targetTex.Apply(false, false);
+        }
+
+        public static Texture2D RenderButtonCapTexture(string line1, string line2, Color32 bgColor, Color32 borderColor, Color32 textColor)
+        {
+            const int w = 128;
+            const int h = 64;
             Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
             tex.wrapMode = TextureWrapMode.Clamp;
             tex.filterMode = FilterMode.Bilinear;
 
-            Color32 paperBg = new Color32(246, 241, 226, 255);
-            Color32 navyBar = new Color32(20, 48, 78, 255);
-            Color32 tealAccent = new Color32(36, 148, 168, 255);
-            Color32 inkDark = new Color32(28, 32, 38, 255);
-            Color32 inkMuted = new Color32(82, 90, 102, 255);
-            Color32 white = new Color32(248, 248, 248, 255);
-
             Color32[] pixels = new Color32[w * h];
-            for (int i = 0; i < pixels.Length; i++) pixels[i] = paperBg;
+            for (int i = 0; i < pixels.Length; i++) pixels[i] = bgColor;
+            DrawRectBorder(pixels, w, h, 0, 0, w, h, 4, borderColor);
 
-            DrawRectBorder(pixels, w, h, 10, 10, w - 20, h - 20, 4, navyBar);
-            FillRect(pixels, w, h, 18, h - 110, w - 36, 86, navyBar);
-            FillRect(pixels, w, h, 18, h - 118, w - 36, 8, tealAccent);
+            string l1 = string.IsNullOrEmpty(line1) ? string.Empty : line1.ToUpperInvariant();
+            string l2 = string.IsNullOrEmpty(line2) ? string.Empty : line2.ToUpperInvariant();
 
-            DrawText(pixels, w, h, "AI WORKER DISPATCH", 32, h - 58, 3, white);
-            DrawText(pixels, w, h, "STATION OFFICE TERMINAL", 32, h - 90, 2, tealAccent);
-
-            string stLine = string.Format("OFFICE: {0} [{1}]", Trunc(stationName, 16), Trunc(stationYardId, 6));
-            DrawText(pixels, w, h, stLine, 32, h - 160, 2, inkDark);
-
-            DrawText(pixels, w, h, "MULTI-STOP ITINERARIES", 32, h - 220, 2, navyBar);
-            DrawText(pixels, w, h, "- ORDERED WAYPOINT STOPS", 32, h - 255, 2, inkMuted);
-            DrawText(pixels, w, h, "- INTERMEDIATE TAIL SET-OUTS", 32, h - 285, 2, inkMuted);
-            DrawText(pixels, w, h, "- AUTO-FILL FROM COUPLED JOBS", 32, h - 315, 2, inkMuted);
-            DrawText(pixels, w, h, "- RUN-AROUND & ROUTE PREVIEW", 32, h - 345, 2, inkMuted);
-
-            FillRect(pixels, w, h, 28, 120, w - 56, 70, tealAccent);
-            DrawText(pixels, w, h, "CLICK TO PLAN", 90, 162, 3, white);
-            DrawText(pixels, w, h, "& PRINT SHEET", 96, 132, 3, white);
-
-            DrawText(pixels, w, h, "FREE TO PRINT - PAY ON ACTIVATION", 34, 48, 2, inkMuted);
+            if (string.IsNullOrEmpty(l2))
+            {
+                int scale = l1.Length <= 8 ? 2 : 1;
+                int textH = 7 * scale;
+                int y = (h - textH) / 2;
+                DrawCenteredText(pixels, w, h, l1, 4, w - 4, y, scale, textColor);
+            }
+            else
+            {
+                int maxLen = Mathf.Max(l1.Length, l2.Length);
+                int scale = maxLen <= 8 ? 2 : 1;
+                int lineH = 7 * scale;
+                int gap = scale == 2 ? 6 : 8;
+                int totalH = lineH * 2 + gap;
+                int bottomY = (h - totalH) / 2;
+                int topY = bottomY + lineH + gap;
+                DrawCenteredText(pixels, w, h, l1, 4, w - 4, topY, scale, textColor);
+                DrawCenteredText(pixels, w, h, l2, 4, w - 4, bottomY, scale, textColor);
+            }
 
             tex.SetPixels32(pixels);
             tex.Apply(false, false);
             return tex;
+        }
+
+        public static Texture2D RenderTrayLabelTexture(string text)
+        {
+            const int w = 256;
+            const int h = 48;
+            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+
+            Color32 bg = new Color32(22, 27, 34, 255);
+            Color32 brass = new Color32(198, 156, 62, 255);
+            Color32 white = new Color32(246, 246, 246, 255);
+
+            Color32[] pixels = new Color32[w * h];
+            for (int i = 0; i < pixels.Length; i++) pixels[i] = bg;
+            DrawRectBorder(pixels, w, h, 0, 0, w, h, 3, brass);
+
+            string label = string.IsNullOrEmpty(text) ? "OUTPUT TRAY" : text.ToUpperInvariant();
+            int scale = label.Length <= 18 ? 2 : 1;
+            int y = (h - 7 * scale) / 2;
+            DrawCenteredText(pixels, w, h, label, 4, w - 4, y, scale, white);
+
+            tex.SetPixels32(pixels);
+            tex.Apply(false, false);
+            return tex;
+        }
+
+        private static void DrawCenteredText(Color32[] pixels, int texW, int texH, string text, int xMin, int xMax, int startY, int scale, Color32 col)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            int advance = 6 * scale;
+            int textWidth = text.Length * advance - scale;
+            int startX = Mathf.Max(xMin, xMin + ((xMax - xMin) - textWidth) / 2);
+            int rightMargin = Mathf.Max(4, texW - xMax);
+            DrawText(pixels, texW, texH, text, startX, startY, scale, col, rightMargin);
         }
 
         private static string Trunc(string text, int maxLen)
@@ -374,7 +727,7 @@ namespace AITraffic.Workers.Paperwork
             FillRect(pixels, texW, texH, x + width - thickness, y, thickness, height, col);
         }
 
-        private static void DrawText(Color32[] pixels, int texW, int texH, string text, int startX, int startY, int scale, Color32 col)
+        private static void DrawText(Color32[] pixels, int texW, int texH, string text, int startX, int startY, int scale, Color32 col, int rightMargin = 12)
         {
             if (string.IsNullOrEmpty(text)) return;
             string upper = text.ToUpperInvariant();
@@ -382,6 +735,7 @@ namespace AITraffic.Workers.Paperwork
             int advance = 6 * scale;
             for (int i = 0; i < upper.Length; i++)
             {
+                if (cursorX + 5 * scale > texW - rightMargin) break;
                 char c = upper[i];
                 byte[] rows;
                 if (!Glyphs.TryGetValue(c, out rows))
@@ -400,7 +754,6 @@ namespace AITraffic.Workers.Paperwork
                     }
                 }
                 cursorX += advance;
-                if (cursorX + advance >= texW - 12) break;
             }
         }
     }
@@ -423,6 +776,8 @@ namespace AITraffic.Workers.Paperwork
         private ItemBase _itemBase;
         private InventoryItemSpec _invSpec;
         private Rigidbody _rigidbody;
+        private BoxCollider _boxCollider;
+        private GameObject _visualGo;
         private MeshRenderer _paperRenderer;
         private Material _paperMaterial;
         private Texture2D _paperTexture;
@@ -552,8 +907,12 @@ namespace AITraffic.Workers.Paperwork
         {
             if (data == null) return null;
 
+            int worldItemLayer = LayerMask.NameToLayer("World_Item");
+            if (worldItemLayer < 0) worldItemLayer = 27;
+
             GameObject go = new GameObject("WorkerItinerarySheet_" + (data.SheetId ?? "Draft"));
             go.SetActive(false);
+            go.layer = worldItemLayer;
 
             Transform originParent = WorldMover.OriginShiftParent;
             if (originParent != null)
@@ -569,38 +928,29 @@ namespace AITraffic.Workers.Paperwork
             Vector3 meshLocalScale;
             InventoryItemSpec templateInvSpec;
             DV.CabControls.Spec.Item templateItemSpec;
-            bool hasTemplate = DispatchPaperRenderer.TryExtractJobOverviewTemplate(
+            DispatchPaperRenderer.TryExtractJobOverviewTemplate(
                 out templateMesh, out meshLocalPos, out meshLocalRot, out meshLocalScale,
                 out templateInvSpec, out templateItemSpec);
 
-            // Visual paper surface
-            GameObject visualGo;
-            if (templateMesh != null)
-            {
-                visualGo = new GameObject("SheetPaperVisual");
-                visualGo.transform.SetParent(go.transform, false);
-                visualGo.transform.localPosition = meshLocalPos;
-                visualGo.transform.localRotation = meshLocalRot;
-                visualGo.transform.localScale = meshLocalScale;
-                MeshFilter mf = visualGo.AddComponent<MeshFilter>();
-                mf.sharedMesh = templateMesh;
-                visualGo.AddComponent<MeshRenderer>();
-            }
-            else
-            {
-                visualGo = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                visualGo.name = "SheetPaperVisual";
-                visualGo.transform.SetParent(go.transform, false);
-                visualGo.transform.localPosition = Vector3.zero;
-                visualGo.transform.localRotation = Quaternion.identity;
-                visualGo.transform.localScale = new Vector3(0.24f, 0.006f, 0.32f);
-                Collider primCol = visualGo.GetComponent<Collider>();
-                if (primCol != null) Destroy(primCol);
-            }
+            // Clean procedural upright flat paper visual (0.21m x 0.005m x 0.28m, +Y face UV (0..1), +Z = top of page)
+            GameObject visualGo = new GameObject("SheetPaperVisual");
+            visualGo.layer = worldItemLayer;
+            visualGo.transform.SetParent(go.transform, false);
+            visualGo.transform.localPosition = Vector3.zero;
+            visualGo.transform.localRotation = Quaternion.identity;
+            visualGo.transform.localScale = Vector3.one;
+            MeshFilter mf = visualGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = DispatchPaperRenderer.GetOrCreateItinerarySheetMesh();
+            MeshRenderer paperRenderer = visualGo.AddComponent<MeshRenderer>();
 
             BoxCollider boxCol = go.AddComponent<BoxCollider>();
             boxCol.center = new Vector3(0f, 0.006f, 0f);
-            boxCol.size = new Vector3(0.25f, 0.025f, 0.33f);
+            boxCol.size = new Vector3(0.22f, 0.017f, 0.29f);
+            boxCol.isTrigger = false;
+
+            CustomNonVrGrabAnchor grabAnchor = go.AddComponent<CustomNonVrGrabAnchor>();
+            grabAnchor.customLocalPosition = new Vector3(0f, -0.02f, 0f);
+            grabAnchor.customLocalRotation = new Vector3(-75f, 0f, 0f);
 
             InventoryItemSpec invSpec = go.AddComponent<InventoryItemSpec>();
             if (templateInvSpec != null)
@@ -641,10 +991,15 @@ namespace AITraffic.Workers.Paperwork
             }
 
             WorkerItinerarySheet sheet = go.AddComponent<WorkerItinerarySheet>();
-            sheet.Initialize(data, visualGo.GetComponent<MeshRenderer>(), invSpec);
+            sheet.Initialize(data, paperRenderer, invSpec, visualGo, boxCol);
 
             go.SetActive(true);
             sheet.BindItemBase();
+            if (sheet._rigidbody != null && !sheet._rigidbody.isKinematic)
+            {
+                sheet._rigidbody.velocity = Vector3.zero;
+                sheet._rigidbody.angularVelocity = Vector3.zero;
+            }
 
             if (putInPocket && Inventory.Instance != null)
             {
@@ -672,17 +1027,25 @@ namespace AITraffic.Workers.Paperwork
             }
         }
 
+        private void OnEnable()
+        {
+            BindItemBase();
+            EnsureGrabbableState();
+        }
+
         private void Start()
         {
             BindItemBase();
         }
 
-        private void Initialize(WorkerItinerarySheetData data, MeshRenderer paperRenderer, InventoryItemSpec invSpec)
+        private void Initialize(WorkerItinerarySheetData data, MeshRenderer paperRenderer, InventoryItemSpec invSpec, GameObject visualGo, BoxCollider boxCollider)
         {
             Data = data;
             Status = ItinerarySheetStatus.Draft;
             _paperRenderer = paperRenderer;
             _invSpec = invSpec;
+            _visualGo = visualGo;
+            _boxCollider = boxCollider;
             RefreshVisualTexture();
         }
 
@@ -691,6 +1054,10 @@ namespace AITraffic.Workers.Paperwork
             if (_rigidbody == null)
             {
                 _rigidbody = GetComponent<Rigidbody>();
+            }
+            if (_boxCollider == null)
+            {
+                _boxCollider = GetComponent<BoxCollider>();
             }
             if (_itemBase == null)
             {
@@ -702,6 +1069,47 @@ namespace AITraffic.Workers.Paperwork
                 _itemBase.Grabbed += OnItemGrabbed;
                 _itemBase.Ungrabbed += OnItemUngrabbed;
                 _itemBase.Used += OnItemUsed;
+            }
+            EnsureGrabbableState();
+        }
+
+        private void EnsureGrabbableState()
+        {
+            if (IsGrabbedByPlayer) return;
+
+            int worldItemLayer = LayerMask.NameToLayer("World_Item");
+            if (worldItemLayer < 0) worldItemLayer = 27;
+
+            if (gameObject.layer != worldItemLayer)
+            {
+                gameObject.layer = worldItemLayer;
+            }
+            if (_visualGo != null && _visualGo.layer != worldItemLayer)
+            {
+                _visualGo.layer = worldItemLayer;
+            }
+            if (_boxCollider == null)
+            {
+                _boxCollider = GetComponent<BoxCollider>();
+            }
+            if (_boxCollider != null)
+            {
+                _boxCollider.enabled = true;
+                _boxCollider.isTrigger = false;
+            }
+            if (_itemBase != null)
+            {
+                try
+                {
+                    _itemBase.InteractionAllowed = true;
+                    _itemBase.RefreshLayersExternal();
+                }
+                catch { }
+            }
+            var grabHandler = GetComponent<GrabHandlerItem>();
+            if (grabHandler != null)
+            {
+                grabHandler.interactionAllowed = true;
             }
         }
 
@@ -885,6 +1293,7 @@ namespace AITraffic.Workers.Paperwork
             }
             transform.SetParent(loco.transform, true);
             IsPinnedInCab = true;
+            EnsureGrabbableState();
         }
 
         private void UnpinFromCab()
@@ -899,6 +1308,7 @@ namespace AITraffic.Workers.Paperwork
                 _rigidbody.isKinematic = false;
             }
             SetReparentingEnabled(true);
+            EnsureGrabbableState();
         }
 
         private void SetReparentingEnabled(bool enabled)
