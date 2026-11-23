@@ -11460,6 +11460,127 @@ namespace AITraffic.Driver
 			_workerAltSearchExhausted = true;
 			return false;
 		}
+
+		public bool IsAnyReverseProtocolActive
+		{
+			get
+			{
+				return _reverseProtocolStage != SingleTrackReverseStage.None
+					|| _offRouteReverseStage != OffRouteReverseStage.None;
+			}
+		}
+
+		// CRITICAL INVARIANT [WRK-15]: Resolve live spline travel polarity on CurrentTrack (including reversed cabs and straddled bogies)
+		// for async Goal 4 Comms Radio in-flight destination track changes without blocking the main thread.
+		public bool GetCurrentTravelForwardOnTrack()
+		{
+			bool forward = TargetDirection >= 0f;
+			if (_trainCar != null && _trainCar.FrontBogie != null && _trainCar.RearBogie != null
+				&& _trainCar.FrontBogie.traveller != null && _trainCar.RearBogie.traveller != null
+				&& _trainCar.FrontBogie.track == _trainCar.RearBogie.track)
+			{
+				forward = _trainCar.FrontBogie.traveller.Span >= _trainCar.RearBogie.traveller.Span;
+				if (_ambientLockedReverser < 0f)
+				{
+					forward = !forward;
+				}
+				return forward;
+			}
+
+			if (CurrentPath != null && CurrentPath.Tracks != null && RailGraph.Instance != null)
+			{
+				int idx = (CurrentTrack != null)
+					? CurrentPath.Tracks.IndexOf(CurrentTrack, Mathf.Max(0, CurrentPathTrackIndex - 1))
+					: -1;
+				if (idx < 0) idx = CurrentPathTrackIndex;
+				if (idx >= 0 && idx + 1 < CurrentPath.Tracks.Count)
+				{
+					RailEdge curEdge = RailGraph.Instance.GetEdge(CurrentPath.Tracks[idx]);
+					RailEdge nextEdge = RailGraph.Instance.GetEdge(CurrentPath.Tracks[idx + 1]);
+					if (curEdge != null && nextEdge != null)
+					{
+						if (curEdge.ToNode != null && (curEdge.ToNode == nextEdge.FromNode || curEdge.ToNode == nextEdge.ToNode))
+						{
+							return true;
+						}
+						if (curEdge.FromNode != null && (curEdge.FromNode == nextEdge.FromNode || curEdge.FromNode == nextEdge.ToNode))
+						{
+							return false;
+						}
+					}
+				}
+			}
+			return forward;
+		}
+
+		// CRITICAL INVARIANT [WRK-15]: Atomic mid-flight destination track adoption (Goal 4). Requires liveTrack in newPath before final track,
+		// preserves Co-Pilot/E-Stop/Hold-Loop states, and clears staging/alert/realign state per [WRK-10] without calling Resume().
+		public bool AdoptPlayerSelectedDestinationTrack(RailPath newPath, RailTrack newDestTrack)
+		{
+			if (newPath == null || !newPath.IsValid || newPath.Tracks == null || newPath.Tracks.Count < 2
+				|| newDestTrack == null || newPath.Tracks[newPath.Tracks.Count - 1] != newDestTrack)
+			{
+				return false;
+			}
+			if (IsTurnaroundActive || IsSetOutActive || HasArrivedAtDestination || IsAnyReverseProtocolActive)
+			{
+				return false;
+			}
+
+			RailTrack liveTrack = CurrentTrack;
+			if (liveTrack == null && _trainCar != null)
+			{
+				if (_trainCar.FrontBogie != null && _trainCar.FrontBogie.track != null)
+				{
+					liveTrack = _trainCar.FrontBogie.track;
+				}
+				else if (_trainCar.RearBogie != null && _trainCar.RearBogie.track != null)
+				{
+					liveTrack = _trainCar.RearBogie.track;
+				}
+			}
+			if (liveTrack == null)
+			{
+				return false;
+			}
+
+			int liveIdx = newPath.Tracks.IndexOf(liveTrack);
+			if (liveIdx < 0 || liveIdx >= newPath.Tracks.Count - 1)
+			{
+				return false;
+			}
+
+			CurrentPath = newPath;
+			CurrentPathTrackIndex = liveIdx;
+			_upcomingTracks.Clear();
+			float remainingDist = 0f;
+			for (int i = liveIdx; i < newPath.Tracks.Count; i++)
+			{
+				RailTrack trk = newPath.Tracks[i];
+				_upcomingTracks.Add(trk);
+				if (trk != null && trk.curve != null)
+				{
+					remainingDist += trk.curve.length;
+				}
+			}
+
+			DestinationTrackName = newDestTrack.name;
+			DistanceToDestination = (remainingDist > 0f) ? remainingDist : newPath.TotalDistance;
+			ClearWorkerApproachStaging();
+			ClearRightHandRealignState();
+			ResetWorkerBlockedAlertState(0f);
+			_pathUpdateCooldown = 0f;
+			_speedProfileUpdateCooldown = 0f;
+			_hasPendingDivergingSwitchHold = false;
+			_pendingDivergingSwitchDistance = float.PositiveInfinity;
+			_switchHoldDistance = float.PositiveInfinity;
+			_obstacleTrack = null;
+			DistanceToObstacle = float.PositiveInfinity;
+			_reroutePending = false;
+
+			return true;
+		}
+
 		private static bool IsPassingLoopOrSidingTrack(RailTrack track)
 		{
 			if (track == null)

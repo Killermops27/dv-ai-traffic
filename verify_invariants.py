@@ -399,15 +399,17 @@ MANDATORY_INVARIANTS = [
     },
     {
         "tag": "WRK-15",
-        "description": "Diegetic Station Paperwork, Storage-Save Exclusion & Desk Planner Lifecycle",
+        "description": "Diegetic Station Paperwork, Storage-Save Exclusion, Radio Sheet Activation & In-Flight Track Change",
         "expected_files": [
             "Workers/Paperwork/WorkerItinerarySheet.cs",
             "Workers/Paperwork/StationDispatchDeskManager.cs",
             "Workers/WorkerManager.cs",
+            "Driver/AIEngineer.cs",
+            "Workers/Radio/WorkerRadioStates.cs",
             "Core/TrafficManager.cs",
             "Main.cs"
         ],
-        "min_count": 7,
+        "min_count": 9,
         "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-15]"
     }
 ]
@@ -1641,7 +1643,18 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                [], "WRK-15")
     check_file("Workers/WorkerManager.cs",
                ["public bool ActivateItinerarySheet(",
-                "WorkerItinerarySheet.NotifyTaskFinished("],
+                "WorkerItinerarySheet.NotifyTaskFinished(",
+                "CanChangeDestinationTrack(",
+                "BeginAsyncInFlightTrackChangeSearch(",
+                "ApplyInFlightDestinationTrackChange("],
+               [], "WRK-15")
+    check_file("Driver/AIEngineer.cs",
+               ["GetCurrentTravelForwardOnTrack()",
+                "AdoptPlayerSelectedDestinationTrack("],
+               [], "WRK-15")
+    check_file("Workers/Radio/WorkerRadioStates.cs",
+               ["WorkerRadioActivateSheetState",
+                "WorkerRadioChangeDestTrackState"],
                [], "WRK-15")
     check_file("Core/TrafficManager.cs",
                ["StationDispatchDeskManager.Instance.Update(deltaTime);",

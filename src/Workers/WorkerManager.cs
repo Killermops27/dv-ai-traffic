@@ -3802,6 +3802,165 @@ namespace AITraffic.Workers
             return true;
         }
 
+        public bool CanChangeDestinationTrack(AtoBHaulTask task, out ItineraryLeg targetLeg, out bool isNextLeg)
+        {
+            targetLeg = null;
+            isNextLeg = false;
+            if (task == null || task.LeadLocomotive == null || task.Engineer == null) return false;
+            if (task.Engineer.HasArrivedAtDestination || task.Engineer.IsTurnaroundActive || task.Engineer.IsSetOutActive || task.Engineer.IsAnyReverseProtocolActive) return false;
+
+            if (task.Status == HaulTaskStatus.WaitingAtIntermediate)
+            {
+                if (!task.HasRemainingLegs || task.Legs == null) return false;
+                int nextIdx = task.CurrentLegIndex + 1;
+                if (nextIdx < 0 || nextIdx >= task.Legs.Count) return false;
+                var next = task.Legs[nextIdx];
+                if (next == null || next.DestinationStation == null) return false;
+                targetLeg = next;
+                isNextLeg = true;
+                return true;
+            }
+
+            if (task.Status == HaulTaskStatus.EnRoute)
+            {
+                var cur = task.CurrentLeg;
+                if (cur == null || cur.DestinationStation == null) return false;
+                RailTrack liveTrack = task.Engineer.CurrentTrack ?? GetCurrentTrack(task.LeadLocomotive);
+                if (liveTrack == null) return false;
+                if (cur.DestinationTrack != null && liveTrack == cur.DestinationTrack) return false;
+                targetLeg = cur;
+                isNextLeg = false;
+                return true;
+            }
+
+            return false;
+        }
+
+        public bool UpdateIntermediateNextLegTrack(AtoBHaulTask task, RailTrack newTrack, bool isAutoTrack, out string message)
+        {
+            message = string.Empty;
+            ItineraryLeg nextLeg;
+            bool isNextLeg;
+            if (!CanChangeDestinationTrack(task, out nextLeg, out isNextLeg) || !isNextLeg || nextLeg == null)
+            {
+                message = "Cannot modify upcoming leg track right now.";
+                return false;
+            }
+
+            int nextIdx = task.CurrentLegIndex + 1;
+            bool requiresDoubleEnded = (nextIdx < task.Legs.Count - 1 && nextLeg.SetOutCutCount > 0);
+            if (!isAutoTrack)
+            {
+                if (newTrack == null)
+                {
+                    message = "Selected track is invalid.";
+                    return false;
+                }
+                if (requiresDoubleEnded && !IsDoubleEndedTrack(newTrack))
+                {
+                    message = string.Format("Stop {0}: set-out requires a double-ended siding!", nextIdx + 1);
+                    return false;
+                }
+            }
+
+            task.ClearAdvanceSearch();
+            nextLeg.DestinationTrack = isAutoTrack ? null : newTrack;
+            nextLeg.IsAutoSelectedTrack = isAutoTrack;
+
+            string locoId = ModCompatManager.GetCarId(task.LeadLocomotive);
+            string trackLabel = isAutoTrack ? "[Auto Clear Siding]" : newTrack.name;
+            message = string.Format("Next leg track updated to {0}.", trackLabel);
+            ShowToast(string.Format("AI Worker ({0}): next stop track changed to {1}.", locoId, trackLabel));
+            return true;
+        }
+
+        // CRITICAL INVARIANT [WRK-15]: Non-blocking main-thread snapshotted Pathfinder.FindPathAsync entry for Goal 4 Change Dest. Track ([RGR-03], [RGR-06]).
+        public System.Threading.Tasks.Task<RailPath> BeginAsyncInFlightTrackChangeSearch(AtoBHaulTask task, RailTrack targetTrack)
+        {
+            ItineraryLeg curLeg;
+            bool isNextLeg;
+            if (!CanChangeDestinationTrack(task, out curLeg, out isNextLeg) || isNextLeg || targetTrack == null)
+            {
+                return null;
+            }
+
+            RailTrack curTrack = task.Engineer.CurrentTrack ?? GetCurrentTrack(task.LeadLocomotive);
+            if (curTrack == null || curTrack == targetTrack)
+            {
+                return null;
+            }
+
+            List<TrainCar> consist;
+            float totalLen, totalMass;
+            GetConsistMetrics(task.LeadLocomotive, out consist, out totalLen, out totalMass);
+
+            bool forward = task.Engineer.GetCurrentTravelForwardOnTrack();
+            var opts = new PathfinderOptions
+            {
+                Requester = task.Engineer,
+                RequesterTrainset = task.LeadLocomotive.trainset,
+                ConsistLength = Mathf.Max(12f, totalLen),
+                PreferSpeedOverDistance = true,
+                AvoidOccupiedTracks = true,
+                StrictlyAvoidOccupied = true, // [RGR-06]
+                AvoidReservedTracks = true,
+                StrictlyAvoidReserved = false,
+                PreventPlayerOvertake = false,
+                MaxSearchDistance = 5000000f
+            };
+            return Pathfinder.FindPathAsync(curTrack, targetTrack, forward, opts);
+        }
+
+        // CRITICAL INVARIANT [WRK-15]: Re-verify [RGR-06] occupancy, [WRK-14] double-ended set-out safety, and liveIdx path adoption before mutating task provenance.
+        public bool ApplyInFlightDestinationTrackChange(AtoBHaulTask task, RailTrack newDestTrack, bool isAutoSelected, RailPath newPath, out string message)
+        {
+            message = string.Empty;
+            ItineraryLeg curLeg;
+            bool isNextLeg;
+            if (!CanChangeDestinationTrack(task, out curLeg, out isNextLeg) || isNextLeg || curLeg == null)
+            {
+                message = "Train is no longer eligible for in-flight track change.";
+                return false;
+            }
+            if (newDestTrack == null || newPath == null || !newPath.IsValid || newPath.Tracks == null
+                || newPath.Tracks.Count < 2 || newPath.Tracks[newPath.Tracks.Count - 1] != newDestTrack)
+            {
+                message = "Computed route is invalid or incomplete.";
+                return false;
+            }
+            if (TrafficScheduler.IsTrackOccupied(newDestTrack))
+            {
+                message = string.Format("Track '{0}' became occupied!", newDestTrack.name);
+                return false;
+            }
+
+            bool requiresDoubleEnded = (task.HasRemainingLegs && curLeg.SetOutCutCount > 0 && !curLeg.SetOutCompleted);
+            if (requiresDoubleEnded && !IsDoubleEndedTrack(newDestTrack))
+            {
+                message = string.Format("Set-out stop requires a double-ended siding ('{0}' is dead-end)!", newDestTrack.name);
+                return false;
+            }
+
+            if (!task.Engineer.AdoptPlayerSelectedDestinationTrack(newPath, newDestTrack))
+            {
+                message = "Train passed route origin during calculation.";
+                return false;
+            }
+
+            curLeg.DestinationTrack = newDestTrack;
+            curLeg.IsAutoSelectedTrack = isAutoSelected;
+            string destName = (curLeg.DestinationStation != null && curLeg.DestinationStation.stationInfo != null)
+                ? curLeg.DestinationStation.stationInfo.Name
+                : "Destination";
+            string modeNote = isAutoSelected ? "Auto" : "Manual";
+            task.StatusMessage = string.Format("En route to {0} -> '{1}'", destName, newDestTrack.name);
+
+            string locoId = ModCompatManager.GetCarId(task.LeadLocomotive);
+            message = string.Format("Destination track changed to '{0}' ({1}).", newDestTrack.name, modeNote);
+            ShowToast(string.Format("AI Worker ({0}): destination track changed to '{1}' ({2}).", locoId, newDestTrack.name, modeNote));
+            return true;
+        }
+
         #endregion
 
         #region Update & Toast Notifications
