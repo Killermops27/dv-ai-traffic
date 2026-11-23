@@ -1042,9 +1042,14 @@ namespace AITraffic.Core
                     {
                         purgedCount += carsToDelete.Count;
                         PruneStationLocationCache(carsToDelete);
+
+                        var preCapturedGuids = new List<string>(carsToDelete.Count);
+                        var preCapturedIds = new List<string>(carsToDelete.Count);
                         for (int i = 0; i < carsToDelete.Count; i++)
                         {
                             var c = carsToDelete[i];
+                            preCapturedGuids.Add(c != null ? ModCompatManager.GetCarGuid(c) : string.Empty);
+                            preCapturedIds.Add(c != null ? ModCompatManager.GetCarId(c) : string.Empty);
                             if (c == null) continue;
 
                             var eng = c.GetComponent<AIEngineer>();
@@ -1058,20 +1063,13 @@ namespace AITraffic.Core
                                     AITraffic.Navigation.RailGraph.Instance.ReleaseAllReservationsFor(eng);
                                 UnityEngine.Object.Destroy(eng);
                             }
-
-                            if (c.trainset != null)
-                            {
-                                ModCompatManager.UntagTrain(c.trainset);
-                            }
-                            if (c.gameObject != null)
-                            {
-                                var marker = c.gameObject.GetComponent<AITrafficCarMarker>();
-                                if (marker != null) UnityEngine.Object.Destroy(marker);
-                            }
                         }
 
                         // CRITICAL INVARIANT [FLT-04]: Use SafeDeleteCars to prevent corrupted logicCar NREs (See GRAVEYARD.md)
+                        // CRITICAL INVARIANT [FLT-06]: Keep AITrafficCarMarker and s_aiCars active until after SafeDeleteCars
+                        // so OnDestroyCar / debt / PersistentJobs hooks still recognize deleted cars as ambient AI.
                         AITraffic.Fleet.TrainDespawner.SafeDeleteCars(carsToDelete, true);
+                        ModCompatManager.UntagCars(carsToDelete, preCapturedGuids, preCapturedIds);
                     }
                 }
 
@@ -1145,19 +1143,20 @@ namespace AITraffic.Core
                 {
                     purgedCount = toDelete.Count;
                     PruneStationLocationCache(toDelete);
+
+                    var preCapturedGuids = new List<string>(toDelete.Count);
+                    var preCapturedIds = new List<string>(toDelete.Count);
                     for (int i = 0; i < toDelete.Count; i++)
                     {
                         var c = toDelete[i];
-                        if (c == null) continue;
-                        if (c.trainset != null) ModCompatManager.UntagTrain(c.trainset);
-                        if (c.gameObject != null)
-                        {
-                            var marker = c.gameObject.GetComponent<AITrafficCarMarker>();
-                            if (marker != null) UnityEngine.Object.Destroy(marker);
-                        }
+                        preCapturedGuids.Add(c != null ? ModCompatManager.GetCarGuid(c) : string.Empty);
+                        preCapturedIds.Add(c != null ? ModCompatManager.GetCarId(c) : string.Empty);
                     }
+
                     // CRITICAL INVARIANT [FLT-04]: Use SafeDeleteCars to prevent corrupted logicCar NREs (See GRAVEYARD.md)
+                    // CRITICAL INVARIANT [FLT-06]: Untag AFTER SafeDeleteCars so OnCarDestroyed debt hooks see ambient markers.
                     AITraffic.Fleet.TrainDespawner.SafeDeleteCars(toDelete, true);
+                    ModCompatManager.UntagCars(toDelete, preCapturedGuids, preCapturedIds);
                 }
 
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)

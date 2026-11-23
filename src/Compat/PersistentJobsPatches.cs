@@ -615,6 +615,31 @@ namespace AITraffic.Compat
             }
         }
 
+        /// <summary>
+        /// O(1) allocation-free lookup checking if a specific RailTrack currently holds
+        /// FarCarOpt-suspended rolling stock for snapshot-less IsTrackOccupied queries.
+        /// </summary>
+        public static bool IsTrackOccupiedBySuspendedCars(RailTrack track)
+        {
+            if (track == null || !ModCompatManager.IsPersistentJobsLoaded || s_farCarOptTracksDictField == null)
+                return false;
+
+            try
+            {
+                var dict = s_farCarOptTracksDictField.GetValue(null) as IDictionary;
+                if (dict == null || dict.Count == 0) return false;
+
+                var logicTrack = ModCompatManager.GetLogicTrack(track);
+                if (logicTrack == null) return false;
+
+                return dict.Contains(logicTrack);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         #endregion
     }
 }

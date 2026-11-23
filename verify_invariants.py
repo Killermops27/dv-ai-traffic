@@ -1574,6 +1574,44 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerBypass && !task.Engineer.IsSetOutActive"],
                [], "WRK-14")
 
+    # FLT-15: Career Fee Prevention, Occupied Destination Exclusion & Purge/Cancel Hygiene
+    check_file("Compat/SelfShuntPatches.cs",
+               ["FindObjectsOfType<StationLocoSpawner>()",
+                "GetCarsPartiallyOnTrack()",
+                "track.BogiesOnTrack()",
+                "RailGraph.Instance.IsTrackOccupied(track, null)"],
+               [], "FLT-15")
+    check_file("Compat/PersistentJobsPatches.cs",
+               ["public static bool IsTrackOccupiedBySuspendedCars(RailTrack track)"],
+               [], "FLT-15")
+    check_file("Navigation/RailGraph.cs",
+               ["PersistentJobsPatches.IsTrackOccupiedBySuspendedCars(track)"],
+               [], "FLT-15")
+    check_file("Core/TrafficScheduler.cs",
+               ["TrainSpawner.CanConsistFitOnTrack(liveries, candTrack, startSpan, flipConsist)"],
+               ["if (eligibleAll.Count > 0) return eligibleAll;",
+                "return new List<RailTrack>(staticTracks);"], "FLT-15")
+    check_file("Fleet/TrainSpawner.cs",
+               ["car.frontCoupler.preventAutoCouple = true;",
+                "car.rearCoupler.preventAutoCouple = true;",
+                "ConfigureConsistCouplers(spawnedCars, lockOuterAutoCouple: true);",
+                "bool lockOuterAutoCouple = false",
+                "preventAutoCoupleOnLastCars: true,"],
+               [], "FLT-15")
+    check_file("Core/TrafficManager.cs",
+               ["ModCompatManager.UntagCars(carsToDelete, preCapturedGuids, preCapturedIds);",
+                "ModCompatManager.UntagCars(toDelete, preCapturedGuids, preCapturedIds);"],
+               [], "FLT-15")
+    check_file("Driver/AIEngineer.cs",
+               ["SignalRegistry.TryFindUpcomingObstacle(",
+                "ResolveTurnaroundLeadingAndTrailingCars(revDir"],
+               [], "FLT-15")
+    check_file("Workers/WorkerManager.cs",
+               ["private static void SecureLocomotiveShutdown(TrainCar loco)",
+                "task.Engineer.ShutdownEngine();",
+                "remEng.ShutdownEngine();"],
+               [], "FLT-15")
+
     return len(errors) == 0, errors
 
 

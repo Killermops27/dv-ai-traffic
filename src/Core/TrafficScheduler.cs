@@ -808,6 +808,10 @@ namespace AITraffic.Core
                             }
                         }
 
+                        // Re-verify spawn fit using resolved directional flipConsist & startSpan
+                        if (!TrainSpawner.CanConsistFitOnTrack(liveries, candTrack, startSpan, flipConsist))
+                            continue;
+
                         // Spawn passing train asynchronously with time-slicing (1 car/frame)
                         AIEngineer engineer = null;
                         bool spawnComplete = false;
@@ -2280,7 +2284,6 @@ namespace AITraffic.Core
             bool isPax = (consistType == ConsistType.PassengerCommuter);
             float minLen = isPax ? 125f : 180f;
             var staticTracks = GetStaticDestinationTracks(destStation, isPax);
-            var eligibleAll = new List<RailTrack>();
             if (staticTracks != null)
             {
                 for (int i = 0; i < staticTracks.Count; i++)
@@ -2290,20 +2293,13 @@ namespace AITraffic.Core
                     string name = t.name ?? "";
                     if (!isPax && name.Contains("-SP")) continue;
                     float trackLength = t.curve != null ? t.curve.length : 0f;
-                    if (trackLength >= minLen)
+                    if (trackLength >= minLen && !IsTrackOccupied(t, occupiedSnapshot))
                     {
-                        eligibleAll.Add(t);
-                        if (!IsTrackOccupied(t, occupiedSnapshot))
-                        {
-                            results.Add(t);
-                        }
+                        results.Add(t);
                     }
                 }
             }
 
-            if (results.Count > 0) return results;
-            if (eligibleAll.Count > 0) return eligibleAll;
-            if (staticTracks != null && staticTracks.Count > 0) return new List<RailTrack>(staticTracks);
             return results;
         }
 

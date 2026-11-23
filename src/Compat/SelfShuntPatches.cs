@@ -330,6 +330,19 @@ namespace AITraffic.Compat
                 var spawnOnRailTracks = new Dictionary<RailTrack, List<TrainCarType_v2>>();
                 if (StationController.allStations == null) return false;
 
+                var locoSpawnTracks = new HashSet<RailTrack>();
+                var locoSpawners = UnityEngine.Object.FindObjectsOfType<StationLocoSpawner>();
+                if (locoSpawners != null)
+                {
+                    for (int s = 0; s < locoSpawners.Length; s++)
+                    {
+                        if (locoSpawners[s] != null && locoSpawners[s].locoSpawnTrack != null)
+                        {
+                            locoSpawnTracks.Add(locoSpawners[s].locoSpawnTrack);
+                        }
+                    }
+                }
+
                 for (int i = 0; i < StationController.allStations.Count; i++)
                 {
                     var station = StationController.allStations[i];
@@ -351,15 +364,69 @@ namespace AITraffic.Compat
                         }
                     }
 
+                    var storageTracks = new HashSet<DV.Logic.Job.Track>();
+                    if (station.logicStation != null && station.logicStation.yard != null && station.logicStation.yard.StorageTracks != null)
+                    {
+                        for (int st = 0; st < station.logicStation.yard.StorageTracks.Count; st++)
+                        {
+                            var stTrack = station.logicStation.yard.StorageTracks[st];
+                            if (stTrack != null)
+                            {
+                                storageTracks.Add(stTrack);
+                            }
+                        }
+                    }
+
+                    var eligibleTracks = new List<RailTrack>();
                     if (station.AllStationTracks != null)
                     {
                         for (int t = 0; t < station.AllStationTracks.Count; t++)
                         {
                             var track = station.AllStationTracks[t];
-                            if (track != null && !loadTracks.Contains(track))
+                            if (track == null || loadTracks.Contains(track) || locoSpawnTracks.Contains(track))
+                                continue;
+
+                            string trackName = track.name ?? "";
+                            if (trackName.Contains("-SP") || ModCompatManager.IsPlatformTrack(track))
+                                continue;
+
+                            if (storageTracks.Count > 0)
                             {
-                                spawnOnRailTracks[track] = carTypes;
+                                var logicTrack = ModCompatManager.GetLogicTrack(track);
+                                if (logicTrack != null && storageTracks.Contains(logicTrack))
+                                {
+                                    eligibleTracks.Add(track);
+                                }
                             }
+                            else if (!trackName.Contains("In") && !trackName.Contains("Out") && !trackName.Contains("#I") && !trackName.Contains("#O"))
+                            {
+                                eligibleTracks.Add(track);
+                            }
+                        }
+
+                        // Fallback to non-inbound, non-loco-spawn station tracks only if this yard yielded zero storage tracks
+                        if (eligibleTracks.Count == 0)
+                        {
+                            for (int t = 0; t < station.AllStationTracks.Count; t++)
+                            {
+                                var track = station.AllStationTracks[t];
+                                if (track == null || loadTracks.Contains(track) || locoSpawnTracks.Contains(track) || eligibleTracks.Contains(track))
+                                    continue;
+
+                                string trackName = track.name ?? "";
+                                if (trackName.Contains("-SP") || ModCompatManager.IsPlatformTrack(track))
+                                    continue;
+
+                                if (!trackName.Contains("In") && !trackName.Contains("#I"))
+                                {
+                                    eligibleTracks.Add(track);
+                                }
+                            }
+                        }
+
+                        for (int t = 0; t < eligibleTracks.Count; t++)
+                        {
+                            spawnOnRailTracks[eligibleTracks[t]] = carTypes;
                         }
                     }
                 }
@@ -428,6 +495,15 @@ namespace AITraffic.Compat
                     if (track == null) continue;
                     var logicTrack = ModCompatManager.GetLogicTrack(track);
                     if (logicTrack == null || !logicTrack.IsFree()) continue;
+
+                    var partialCars = logicTrack.GetCarsPartiallyOnTrack();
+                    if (partialCars != null && partialCars.Count > 0) continue;
+
+                    var bogies = track.BogiesOnTrack();
+                    if (bogies != null && bogies.Count > 0) continue;
+
+                    if (AITraffic.Navigation.RailGraph.Instance != null && AITraffic.Navigation.RailGraph.Instance.IsTrackOccupied(track, null))
+                        continue;
 
                     List<TrainCarType_v2> carTypes;
                     if (!railTracks.TryGetValue(track, out carTypes) || carTypes == null || carTypes.Count == 0)

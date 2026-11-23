@@ -2420,6 +2420,36 @@ namespace AITraffic.Workers
                 playWarningSound: true);
         }
 
+        private static void SecureLocomotiveShutdown(TrainCar loco)
+        {
+            if (loco == null) return;
+
+            var controls = loco.GetComponent<BaseControlsOverrider>();
+            if (controls == null && loco.SimController != null)
+            {
+                controls = loco.SimController.controlsOverrider;
+            }
+            if (controls != null)
+            {
+                if (controls.Throttle != null) controls.Throttle.Set(0.0f);
+                if (controls.DynamicBrake != null) controls.DynamicBrake.Set(0.0f);
+                if (controls.Brake != null) controls.Brake.Set(1.0f);
+                if (controls.IndependentBrake != null) controls.IndependentBrake.Set(1.0f);
+                if (controls.Handbrake != null) controls.Handbrake.Set(1.0f);
+                if (controls.Reverser != null) controls.Reverser.Set(0.5f);
+                if (controls.Starter != null) controls.Starter.Set(0.0f);
+                if (controls.PowerOff != null) controls.PowerOff.Set(1.0f);
+                if (controls.HeadlightsFront != null) controls.HeadlightsFront.Set(0.4f);
+                if (controls.HeadlightsRear != null) controls.HeadlightsRear.Set(0.4f);
+                if (controls.CabLight != null) controls.CabLight.Set(0.0f);
+                if (controls.Wipers != null) controls.Wipers.Set(0.0f);
+            }
+            if (loco.brakeSystem != null)
+            {
+                loco.brakeSystem.SetHandbrakePosition(1.0f, true);
+            }
+        }
+
         public void CancelTask(AtoBHaulTask task)
         {
             if (task == null) return;
@@ -2470,6 +2500,7 @@ namespace AITraffic.Workers
                     leftUncoupledWagons = task.Engineer.AbortTurnaroundForCancel();
                     if (task.Engineer.AbortSetOutForCancel()) leftUncoupledWagons = true;
                     task.Engineer.EmergencyStop();
+                    task.Engineer.ShutdownEngine();
                     TrafficManager.Instance.UnregisterEngineer(task.Engineer);
                     UnityEngine.Object.Destroy(task.Engineer);
                     task.Engineer = null;
@@ -2494,6 +2525,8 @@ namespace AITraffic.Workers
                         }
                         leftUncoupledWagons = remEng.AbortTurnaroundForCancel();
                         if (remEng.AbortSetOutForCancel()) leftUncoupledWagons = true;
+                        remEng.EmergencyStop();
+                        remEng.ShutdownEngine();
                         TrafficManager.Instance.UnregisterEngineer(remEng);
                         UnityEngine.Object.Destroy(remEng);
                     }
@@ -2502,17 +2535,17 @@ namespace AITraffic.Workers
                 CleanupWorkerConsistComponents(task, parkedSnapshot);
                 RestorePlayerConsistDamageVulnerability(task, parkedSnapshot);
 
-                // Apply handbrake to prevent rolling
-                if (task.LeadLocomotive != null)
+                // Shut down engine/power/headlights and clamp handbrakes on lead + helper locomotives
+                SecureLocomotiveShutdown(task.LeadLocomotive);
+                if (task.Consist != null)
                 {
-                    var controls = task.LeadLocomotive.GetComponent<BaseControlsOverrider>();
-                    if (controls == null && task.LeadLocomotive.SimController != null)
+                    for (int cIdx = 0; cIdx < task.Consist.Count; cIdx++)
                     {
-                        controls = task.LeadLocomotive.SimController.controlsOverrider;
-                    }
-                    if (controls != null && controls.Handbrake != null)
-                    {
-                        controls.Handbrake.Set(1.0f);
+                        var hCar = task.Consist[cIdx];
+                        if (hCar != null && hCar != task.LeadLocomotive && hCar.IsLoco)
+                        {
+                            SecureLocomotiveShutdown(hCar);
+                        }
                     }
                 }
 
@@ -2723,34 +2756,7 @@ namespace AITraffic.Workers
                 }
 
                 // Extra safety: make sure lead locomotive engine is shut down and brakes secured
-                if (matchedTask.LeadLocomotive != null)
-                {
-                    var lead = matchedTask.LeadLocomotive;
-                    var controls = lead.GetComponent<BaseControlsOverrider>();
-                    if (controls == null && lead.SimController != null)
-                    {
-                        controls = lead.SimController.controlsOverrider;
-                    }
-                    if (controls != null)
-                    {
-                        if (controls.Throttle != null) controls.Throttle.Set(0.0f);
-                        if (controls.DynamicBrake != null) controls.DynamicBrake.Set(0.0f);
-                        if (controls.Brake != null) controls.Brake.Set(1.0f);
-                        if (controls.IndependentBrake != null) controls.IndependentBrake.Set(1.0f);
-                        if (controls.Handbrake != null) controls.Handbrake.Set(1.0f);
-                        if (controls.Reverser != null) controls.Reverser.Set(0.0f);
-                        if (controls.Starter != null) controls.Starter.Set(0.0f);
-                        if (controls.PowerOff != null) controls.PowerOff.Set(1.0f);
-                        if (controls.HeadlightsFront != null) controls.HeadlightsFront.Set(0.4f);
-                        if (controls.HeadlightsRear != null) controls.HeadlightsRear.Set(0.4f);
-                        if (controls.CabLight != null) controls.CabLight.Set(0.0f);
-                        if (controls.Wipers != null) controls.Wipers.Set(0.0f);
-                    }
-                    if (lead.brakeSystem != null)
-                    {
-                        lead.brakeSystem.SetHandbrakePosition(1.0f, true);
-                    }
-                }
+                SecureLocomotiveShutdown(matchedTask.LeadLocomotive);
 
                 // Also shut down helper locomotives in consist and clamp handbrakes
                 if (matchedTask.Consist != null)
@@ -2759,29 +2765,7 @@ namespace AITraffic.Workers
                     {
                         if (car != null && car != matchedTask.LeadLocomotive && car.IsLoco)
                         {
-                            var hControls = car.GetComponent<BaseControlsOverrider>();
-                            if (hControls == null && car.SimController != null)
-                            {
-                                hControls = car.SimController.controlsOverrider;
-                            }
-                            if (hControls != null)
-                            {
-                                if (hControls.Throttle != null) hControls.Throttle.Set(0.0f);
-                                if (hControls.DynamicBrake != null) hControls.DynamicBrake.Set(0.0f);
-                                if (hControls.Brake != null) hControls.Brake.Set(1.0f);
-                                if (hControls.IndependentBrake != null) hControls.IndependentBrake.Set(1.0f);
-                                if (hControls.Handbrake != null) hControls.Handbrake.Set(1.0f);
-                                if (hControls.Reverser != null) hControls.Reverser.Set(0.0f);
-                                if (hControls.Starter != null) hControls.Starter.Set(0.0f);
-                                if (hControls.PowerOff != null) hControls.PowerOff.Set(1.0f);
-                                if (hControls.HeadlightsFront != null) hControls.HeadlightsFront.Set(0.4f);
-                                if (hControls.HeadlightsRear != null) hControls.HeadlightsRear.Set(0.4f);
-                                if (hControls.CabLight != null) hControls.CabLight.Set(0.0f);
-                            }
-                            if (car.brakeSystem != null)
-                            {
-                                car.brakeSystem.SetHandbrakePosition(1.0f, true);
-                            }
+                            SecureLocomotiveShutdown(car);
                         }
                     }
                 }

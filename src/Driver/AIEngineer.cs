@@ -8403,48 +8403,157 @@ namespace AITraffic.Driver
 			{
 				return false;
 			}
-			List<TrainCar> list = ((_registeredConsistCars.Count > 0) ? _registeredConsistCars : ((_trainCar.trainset != null) ? _trainCar.trainset.cars : null));
-			TrainCar trainCar = _trainCar;
-			if (list != null && list.Count > 1)
+
+			float revDir = (_commandedReverser != 0f)
+				? _commandedReverser
+				: ((_desiredReverser != 0f) ? _desiredReverser : ((_ambientLockedReverser != 0f) ? (0f - _ambientLockedReverser) : -1f));
+
+			TrainCar revLeadCar;
+			Bogie revLeadBogie;
+			TrainCar revTrailCar;
+			Bogie revTrailBogie;
+			ResolveTurnaroundLeadingAndTrailingCars(revDir, out revLeadCar, out revLeadBogie, out revTrailCar, out revTrailBogie);
+
+			TrainCar trainCar = revLeadCar ?? _trainCar;
+			RailTrack curTrack = (revLeadBogie != null && revLeadBogie.track != null) ? revLeadBogie.track : null;
+			double curSpan = (revLeadBogie != null && revLeadBogie.traveller != null) ? revLeadBogie.traveller.Span : 0.0;
+
+			if (curTrack == null)
 			{
-				float num = 0f;
-				Vector3 position = _trainCar.transform.position;
-				for (int i = 0; i < list.Count; i++)
+				List<TrainCar> list = ((_registeredConsistCars.Count > 0) ? _registeredConsistCars : ((_trainCar.trainset != null) ? _trainCar.trainset.cars : null));
+				if (list != null && list.Count > 1)
 				{
-					TrainCar trainCar2 = list[i];
-					if (!(trainCar2 == null))
+					float maxDist = 0f;
+					Vector3 position = _trainCar.transform.position;
+					for (int i = 0; i < list.Count; i++)
 					{
-						float num2 = Vector3.Distance(position, trainCar2.transform.position);
-						if (num2 > num)
+						TrainCar candidate = list[i];
+						if (candidate == null) continue;
+						float d = Vector3.Distance(position, candidate.transform.position);
+						if (d > maxDist)
 						{
-							num = num2;
-							trainCar = trainCar2;
+							maxDist = d;
+							trainCar = candidate;
 						}
 					}
 				}
+				if (trainCar == null)
+				{
+					return false;
+				}
+				Bogie fallbackBogie = (trainCar.RearBogie != null && trainCar.RearBogie.track != null)
+					? trainCar.RearBogie
+					: trainCar.FrontBogie;
+				if (fallbackBogie == null || fallbackBogie.track == null)
+				{
+					return false;
+				}
+				curTrack = fallbackBogie.track;
+				curSpan = (fallbackBogie.traveller != null) ? fallbackBogie.traveller.Span : 0.0;
 			}
-			if (trainCar == null)
-			{
-				return false;
-			}
-			RailTrack railTrack = null;
-			if (trainCar.RearBogie != null && trainCar.RearBogie.track != null)
-			{
-				railTrack = trainCar.RearBogie.track;
-			}
-			else if (trainCar.FrontBogie != null && trainCar.FrontBogie.track != null)
-			{
-				railTrack = trainCar.FrontBogie.track;
-			}
-			if (railTrack == null)
-			{
-				return false;
-			}
-			if (RailGraph.Instance != null && RailGraph.Instance.IsTrackOccupied(railTrack, null, _trainCar.trainset))
+
+			Trainset myTrainset = (trainCar.trainset != null) ? trainCar.trainset : _trainCar.trainset;
+			if (RailGraph.Instance != null && RailGraph.Instance.IsTrackOccupied(curTrack, null, myTrainset))
 			{
 				obstDist = 15f;
 				return true;
 			}
+
+			Vector3 worldDir = _trainCar.transform.forward * ((revDir >= 0f) ? 1f : -1f);
+			float scanDir = 1f;
+			if (curTrack.curve != null && curTrack.curve.length > 0.1f)
+			{
+				float tBogie = Mathf.Clamp01((float)(curSpan / (double)curTrack.curve.length));
+				Vector3 trackTan = curTrack.curve.GetTangentAt(tBogie);
+				if (trackTan.sqrMagnitude > 0.001f)
+				{
+					scanDir = (Vector3.Dot(worldDir, trackTan) >= 0f) ? 1f : -1f;
+				}
+			}
+
+			var upcoming = new List<RailTrack>(6);
+			float accumDist = (curTrack.curve != null)
+				? ((scanDir >= 0f) ? Mathf.Max(0f, curTrack.curve.length - (float)curSpan) : Mathf.Max(0f, (float)curSpan))
+				: 0f;
+
+			RailTrack walkTrack = curTrack;
+			bool walkFwd = scanDir >= 0f;
+			for (int step = 0; step < 6 && accumDist <= 100f; step++)
+			{
+				RailTrack nextTrack = null;
+				Junction exitJunc = walkFwd ? walkTrack.outJunction : walkTrack.inJunction;
+				if (exitJunc != null)
+				{
+					if (exitJunc.inBranch != null && exitJunc.inBranch.track == walkTrack)
+					{
+						if (exitJunc.outBranches != null && exitJunc.selectedBranch >= 0 && exitJunc.selectedBranch < exitJunc.outBranches.Count &&
+							exitJunc.outBranches[exitJunc.selectedBranch] != null)
+						{
+							nextTrack = exitJunc.outBranches[exitJunc.selectedBranch].track;
+						}
+					}
+					else if (exitJunc.inBranch != null && exitJunc.inBranch.track != walkTrack)
+					{
+						nextTrack = exitJunc.inBranch.track;
+					}
+				}
+				else if (RailGraph.Instance != null)
+				{
+					RailEdge walkEdge = RailGraph.Instance.GetEdge(walkTrack);
+					RailNode exitNode = (walkEdge != null) ? (walkFwd ? walkEdge.ToNode : walkEdge.FromNode) : null;
+					if (exitNode != null && !exitNode.IsDeadEnd && exitNode.IncidentEdges != null)
+					{
+						for (int e = 0; e < exitNode.IncidentEdges.Count; e++)
+						{
+							RailEdge other = exitNode.IncidentEdges[e];
+							if (other != null && other.Track != null && other.Track != walkTrack)
+							{
+								nextTrack = other.Track;
+								break;
+							}
+						}
+					}
+				}
+
+				if (nextTrack == null || nextTrack.curve == null || nextTrack == curTrack || upcoming.Contains(nextTrack))
+					break;
+
+				upcoming.Add(nextTrack);
+
+				if (RailGraph.Instance != null && RailGraph.Instance.IsTrackOccupied(nextTrack, null, myTrainset))
+				{
+					obstDist = Mathf.Max(1f, accumDist);
+					return true;
+				}
+
+				Vector3 curExitPos = (walkTrack.curve != null)
+					? (walkFwd ? walkTrack.curve.GetPointAt(1f) : walkTrack.curve.GetPointAt(0f))
+					: nextTrack.curve.GetPointAt(0f);
+				walkFwd = Vector3.Distance(curExitPos, nextTrack.curve.GetPointAt(0f)) <= Vector3.Distance(curExitPos, nextTrack.curve.GetPointAt(1f));
+				accumDist += nextTrack.curve.length;
+				walkTrack = nextTrack;
+			}
+
+			float liveObsDist;
+			RailTrack obsTrack;
+			TrainCar obsCar;
+			Vector3 obsDir;
+			if (SignalRegistry.TryFindUpcomingObstacle(
+				curTrack,
+				curSpan,
+				scanDir,
+				upcoming,
+				myTrainset,
+				out liveObsDist,
+				trainCar,
+				out obsTrack,
+				out obsCar,
+				out obsDir) && liveObsDist <= 100f)
+			{
+				obstDist = liveObsDist;
+				return true;
+			}
+
 			return false;
 		}
 

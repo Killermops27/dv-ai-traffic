@@ -2960,7 +2960,10 @@ namespace AITraffic.Navigation
 
             // CRITICAL INVARIANT [RGR-04]: Hybrid Track Occupancy Detection (See GRAVEYARD.md)
             // Catch stationary/distant cars whose Bogie components are disabled by vanilla physics optimization using O(1) per-frame cache.
-            return IsTrackOccupiedInSuspendedFrameCache(track, ignoreTrainset);
+            if (IsTrackOccupiedInSuspendedFrameCache(track, ignoreTrainset))
+                return true;
+
+            return AITraffic.Compat.PersistentJobsPatches.IsTrackOccupiedBySuspendedCars(track);
         }
 
         /// <summary>

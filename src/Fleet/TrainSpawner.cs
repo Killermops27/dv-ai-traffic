@@ -669,7 +669,6 @@ namespace AITraffic.Fleet
             }
 
             List<TrainCar> spawnedCars = new List<TrainCar>(spawnData.carData.Length);
-            IsSpawningAmbientConsist = true;
             float spawnStartTime = Time.realtimeSinceStartup;
             AITraffic.Diagnostics.PerformanceProfiler.RecordSpawnStart(track.name, spawnData.carData.Length);
 
@@ -700,6 +699,7 @@ namespace AITraffic.Fleet
                 TrainCar car = null;
                 try
                 {
+                    IsSpawningAmbientConsist = true;
                     car = CarSpawner.Instance.SpawnCar(
                         cData.prefab,
                         spawnData.track,
@@ -715,6 +715,10 @@ namespace AITraffic.Fleet
                         Main.ModEntry.Logger.Error(string.Format("Error spawning car {0} in consist: {1}", i, spawnEx));
                     spawnFailed = true;
                     break;
+                }
+                finally
+                {
+                    IsSpawningAmbientConsist = false;
                 }
 
                 if (car == null)
@@ -764,6 +768,11 @@ namespace AITraffic.Fleet
                 UnregisterSpawningCars(spawnedCars);
                 if (CarSpawner.Instance != null && spawnedCars.Count > 0)
                 {
+                    for (int r = 0; r < spawnedCars.Count; r++)
+                    {
+                        if (spawnedCars[r] != null)
+                            spawnedCars[r].preventAutoCouple = false;
+                    }
                     try
                     {
                         TrainDespawner.SafeDeleteCars(spawnedCars, true);
@@ -774,7 +783,6 @@ namespace AITraffic.Fleet
                             Main.ModEntry.Logger.Error(string.Format("Error rolling back failed consist: {0}", delEx));
                     }
                 }
-                IsSpawningAmbientConsist = false;
                 if (onComplete != null) onComplete(null);
                 yield break;
             }
@@ -855,7 +863,9 @@ namespace AITraffic.Fleet
                 }
             }
 
-            // Ensure outer end-most couplers have closed angle cocks so brake pipe holds air
+            // Ensure outer end-most couplers have closed angle cocks and preventAutoCouple locked
+            // so live ambient consists cannot couple to parked world rolling stock on impact
+            // (TrainCar.ReturnCarToPool resets Coupler.preventAutoCouple on despawn).
             for (int i = 0; i < spawnedCars.Count; i++)
             {
                 var car = spawnedCars[i];
@@ -864,11 +874,13 @@ namespace AITraffic.Fleet
                 if (car.frontCoupler != null && !car.frontCoupler.IsCoupled())
                 {
                     car.frontCoupler.IsCockOpen = false;
+                    car.frontCoupler.preventAutoCouple = true;
                 }
 
                 if (car.rearCoupler != null && !car.rearCoupler.IsCoupled())
                 {
                     car.rearCoupler.IsCockOpen = false;
+                    car.rearCoupler.preventAutoCouple = true;
                 }
             }
 
@@ -957,7 +969,6 @@ namespace AITraffic.Fleet
 
             // Consist setup complete and registered with active AIEngineer: release from spawning registry
             UnregisterSpawningCars(spawnedCars);
-            IsSpawningAmbientConsist = false;
 
             // Stagger cargo loading across frames in background
             if (engineer != null && specs != null && specs.Count > 0)
@@ -1065,21 +1076,27 @@ namespace AITraffic.Fleet
                 }
 
                 // 1. Spawn cars on track with playerSpawnedCars = true so SimController natively skips debt tracking
-                IsSpawningAmbientConsist = true;
-                spawnedCars = CarSpawner.Instance.SpawnCarTypesOnTrack(
-                    trainCarTypes: liveries,
-                    carsOrientationReversed: orientationList,
-                    railTrack: track,
-                    preventAutoCoupleOnLastCars: false,
-                    applyHandbrakeOnLastCars: false,
-                    startSpan: startSpan,
-                    flipTrainConsist: flipTrainConsist,
-                    playerSpawnedCars: true
-                );
+                try
+                {
+                    IsSpawningAmbientConsist = true;
+                    spawnedCars = CarSpawner.Instance.SpawnCarTypesOnTrack(
+                        trainCarTypes: liveries,
+                        carsOrientationReversed: orientationList,
+                        railTrack: track,
+                        preventAutoCoupleOnLastCars: true,
+                        applyHandbrakeOnLastCars: false,
+                        startSpan: startSpan,
+                        flipTrainConsist: flipTrainConsist,
+                        playerSpawnedCars: true
+                    );
+                }
+                finally
+                {
+                    IsSpawningAmbientConsist = false;
+                }
 
                 if (spawnedCars == null || spawnedCars.Count == 0)
                 {
-                    IsSpawningAmbientConsist = false;
                     if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                         Main.ModEntry.Logger.Error(string.Format("TrainSpawner: CarSpawner returned null or empty car list on track '{0}'.", track.name));
                     return null;
@@ -1095,8 +1112,12 @@ namespace AITraffic.Fleet
                             if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                                 Main.ModEntry.Logger.Error(string.Format("TrainSpawner: Car {0} spawned at Vector3.zero on track '{1}'. Rolling back consist to prevent ocean spawning.", i, track.name));
                             // CRITICAL INVARIANT [FLT-04]: Roll back consist via SafeDeleteCars on invalid position (See GRAVEYARD.md)
+                            for (int r = 0; r < spawnedCars.Count; r++)
+                            {
+                                if (spawnedCars[r] != null)
+                                    spawnedCars[r].preventAutoCouple = false;
+                            }
                             TrainDespawner.SafeDeleteCars(spawnedCars, true);
-                            IsSpawningAmbientConsist = false;
                             return null;
                         }
                         RegisterSpawningCar(c);
@@ -1129,8 +1150,8 @@ namespace AITraffic.Fleet
                     ModCompatManager.TagTrainAsAITraffic(leadLoco.trainset);
                 }
 
-                // 4. Connect couplers, air hoses, open cocks, tighten chains
-                ConfigureConsistCouplers(spawnedCars);
+                // 4. Connect couplers, air hoses, open cocks, tighten chains (lock outer auto-coupling on ambient consists)
+                ConfigureConsistCouplers(spawnedCars, lockOuterAutoCouple: true);
 
                 // 5. Release handbrakes, apply damage immunity, and guarantee debt immunity across all cars
                 for (int i = 0; i < spawnedCars.Count; i++)
@@ -1212,7 +1233,6 @@ namespace AITraffic.Fleet
 
                 // Consist setup complete and registered with active AIEngineer: release from spawning registry
                 UnregisterSpawningCars(spawnedCars);
-                IsSpawningAmbientConsist = false;
 
                 // 8. Time-slice procedural cargo loading across frames to eliminate spawn stutter while maintaining 100% visual/weight fidelity
                 if (engineer != null && specs != null && specs.Count > 0)
@@ -1231,7 +1251,6 @@ namespace AITraffic.Fleet
             catch (Exception ex)
             {
                 UnregisterSpawningCars(spawnedCars);
-                IsSpawningAmbientConsist = false;
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                     Main.ModEntry.Logger.Error(string.Format("Error in TrainSpawner.SpawnAITrain on track '{0}': {1}", track.name, ex));
                 return null;
@@ -1305,7 +1324,7 @@ namespace AITraffic.Fleet
         /// Automatically connects couplers, attaches air hoses, opens angle cocks,
         /// tightens screw chains between adjacent cars, and closes outer end cocks.
         /// </summary>
-        public static void ConfigureConsistCouplers(List<TrainCar> cars)
+        public static void ConfigureConsistCouplers(List<TrainCar> cars, bool lockOuterAutoCouple = false)
         {
             if (cars == null || cars.Count < 2) return;
 
@@ -1321,6 +1340,7 @@ namespace AITraffic.Fleet
             }
 
             // Ensure outer end-most couplers have closed angle cocks so brake pipe holds air
+            // (and optionally lock preventAutoCouple for ambient consists without affecting player Worker consists)
             for (int i = 0; i < cars.Count; i++)
             {
                 var car = cars[i];
@@ -1329,11 +1349,13 @@ namespace AITraffic.Fleet
                 if (car.frontCoupler != null && !car.frontCoupler.IsCoupled())
                 {
                     car.frontCoupler.IsCockOpen = false;
+                    if (lockOuterAutoCouple) car.frontCoupler.preventAutoCouple = true;
                 }
 
                 if (car.rearCoupler != null && !car.rearCoupler.IsCoupled())
                 {
                     car.rearCoupler.IsCockOpen = false;
+                    if (lockOuterAutoCouple) car.rearCoupler.preventAutoCouple = true;
                 }
             }
         }
