@@ -2466,6 +2466,7 @@ namespace AITraffic.Core
             {
                 Vector3 origPos = originStation.transform.position;
                 bool hasMilitaryLicense = IsLicenseAcquired(DV.UserLicenses.JobLicenses.Military1);
+                bool originIsMilitary = originStation.stationInfo != null && IsMilitaryYardId(originStation.stationInfo.YardID);
                 var edges = AITraffic.Navigation.RailGraph.Instance.Edges;
                 for (int i = 0; i < edges.Count; i++)
                 {
@@ -2475,7 +2476,7 @@ namespace AITraffic.Core
                     if (t.curve == null || t.curve.length < 75f) continue;
 
                     // CRITICAL INVARIANT [FLT-11]: Never annex gated military tracks into adjacent civilian station departures (See GRAVEYARD.md)
-                    if (!hasMilitaryLicense && (edge.IsGatedMilitaryTrack || TrainSpawner.IsMilitaryTrack(t)))
+                    if ((!hasMilitaryLicense || !originIsMilitary) && (edge.IsGatedMilitaryTrack || TrainSpawner.IsMilitaryTrack(t)))
                         continue;
 
                     // Spatial distance check using physical curve midpoint FIRST to skip ~98% of tracks immediately

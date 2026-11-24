@@ -1138,9 +1138,9 @@ def verify_flt06_guards(src_dir: Path) -> Tuple[bool, List[str]]:
 def verify_flt11_guards(src_dir: Path) -> Tuple[bool, List[str]]:
     """
     [FLT-11] Verifies:
-    1. TrainSpawner.cs contains EndsWith(" MA" and EndsWith(" MB"
-    2. Pathfinder.cs contains EndsWith(" MA" and EndsWith(" MB"
-    3. RailGraph.cs contains !edge.IsGatedMilitaryTrack
+    1. TrainSpawner.cs contains EndsWith(" MA", EndsWith(" MB", IsMilitaryTrackDirect(, and edge.IsGatedMilitaryTrack
+    2. Pathfinder.cs contains EndsWith(" MA", EndsWith(" MB", and IsGatedMilitaryTrackDirect(
+    3. RailGraph.cs contains !edge.IsGatedMilitaryTrack and PropagateGatedMilitaryEnclosures(
     4. TrafficScheduler.cs contains edge.IsGatedMilitaryTrack || TrainSpawner.IsMilitaryTrack
     """
     print(bold("\n--- 10. Complete Military Base Career License Gating [FLT-11] ---"))
@@ -1151,36 +1151,41 @@ def verify_flt11_guards(src_dir: Path) -> Tuple[bool, List[str]]:
     if spawner_path.exists():
         with open(spawner_path, "r", encoding="utf-8", errors="replace") as f:
             spawner_content = f.read()
-        if 'name.EndsWith(" MA"' not in spawner_content or 'name.EndsWith(" MB"' not in spawner_content:
-            err = f"{red('[FAIL]')} Missing 'EndsWith(\" MA\"' or 'EndsWith(\" MB\"' in Fleet/TrainSpawner.cs [FLT-11]"
+        if ('name.EndsWith(" MA"' not in spawner_content or
+                'name.EndsWith(" MB"' not in spawner_content or
+                'IsMilitaryTrackDirect(' not in spawner_content or
+                'edge.IsGatedMilitaryTrack' not in spawner_content):
+            err = f"{red('[FAIL]')} Missing MA/MB tokens or RailGraph-backed IsMilitaryTrackDirect/edge.IsGatedMilitaryTrack in Fleet/TrainSpawner.cs [FLT-11]"
             errors.append(err)
             print(f"  {err}")
         else:
-            print(f"  {green('[PASS]')} Standalone MA/MB token detection verified in Fleet/TrainSpawner.cs [FLT-11]")
+            print(f"  {green('[PASS]')} Standalone MA/MB tokens & RailGraph-backed gating verified in Fleet/TrainSpawner.cs [FLT-11]")
 
     # 2. Pathfinder.cs
     pathfinder_path = src_dir / "Navigation" / "Pathfinder.cs"
     if pathfinder_path.exists():
         with open(pathfinder_path, "r", encoding="utf-8", errors="replace") as f:
             pf_content = f.read()
-        if 'tName.EndsWith(" MA"' not in pf_content or 'tName.EndsWith(" MB"' not in pf_content:
-            err = f"{red('[FAIL]')} Missing 'EndsWith(\" MA\"' or 'EndsWith(\" MB\"' in Navigation/Pathfinder.cs [FLT-11]"
+        if ('tName.EndsWith(" MA"' not in pf_content or
+                'tName.EndsWith(" MB"' not in pf_content or
+                'IsGatedMilitaryTrackDirect(' not in pf_content):
+            err = f"{red('[FAIL]')} Missing MA/MB tokens or IsGatedMilitaryTrackDirect( in Navigation/Pathfinder.cs [FLT-11]"
             errors.append(err)
             print(f"  {err}")
         else:
-            print(f"  {green('[PASS]')} Standalone MA/MB token detection verified in Navigation/Pathfinder.cs [FLT-11]")
+            print(f"  {green('[PASS]')} Standalone MA/MB tokens & RailGraph-backed gating verified in Navigation/Pathfinder.cs [FLT-11]")
 
     # 3. RailGraph.cs
     rg_path = src_dir / "Navigation" / "RailGraph.cs"
     if rg_path.exists():
         with open(rg_path, "r", encoding="utf-8", errors="replace") as f:
             rg_content = f.read()
-        if "!edge.IsGatedMilitaryTrack" not in rg_content:
-            err = f"{red('[FAIL]')} Missing '!edge.IsGatedMilitaryTrack' guard on isOpenCountryRoad in Navigation/RailGraph.cs [FLT-11]"
+        if "!edge.IsGatedMilitaryTrack" not in rg_content or "PropagateGatedMilitaryEnclosures(" not in rg_content:
+            err = f"{red('[FAIL]')} Missing '!edge.IsGatedMilitaryTrack' or 'PropagateGatedMilitaryEnclosures(' in Navigation/RailGraph.cs [FLT-11]"
             errors.append(err)
             print(f"  {err}")
         else:
-            print(f"  {green('[PASS]')} Military track exclusion from isOpenCountryRoad verified in Navigation/RailGraph.cs [FLT-11]")
+            print(f"  {green('[PASS]')} Topological military enclosure & open-country exclusion verified in Navigation/RailGraph.cs [FLT-11]")
 
     # 4. TrafficScheduler.cs
     sched_path = src_dir / "Core" / "TrafficScheduler.cs"

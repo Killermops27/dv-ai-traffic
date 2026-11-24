@@ -1044,6 +1044,18 @@ namespace AITraffic.Navigation
             // CRITICAL INVARIANT [RGR-03]: Pre-populate station yard GameObject names and edge classifications on the Unity Main Thread (See GRAVEYARD.md)
             Pathfinder.InitializeStationYardCache();
 
+            // CRITICAL INVARIANT [FLT-11]: Seed direct military tracks and propagate topological military compound enclosures
+            // on the Unity Main Thread BEFORE classifying open-country roads or corridors (See GRAVEYARD.md).
+            for (int i = 0; i < Edges.Count; i++)
+            {
+                var edge = Edges[i];
+                if (edge == null) continue;
+                edge.IsGatedMilitaryTrack =
+                    Pathfinder.IsGatedMilitaryTrackDirect(edge.Track) ||
+                    AITraffic.Core.TrafficScheduler.IsMilitaryYardId(edge.StationYardId);
+            }
+            PropagateGatedMilitaryEnclosures();
+
             for (int i = 0; i < Edges.Count; i++)
             {
                 var edge = Edges[i];
@@ -1068,12 +1080,11 @@ namespace AITraffic.Navigation
                 edge.IsStrictlyAvoidedThroughTrack = Pathfinder.IsStrictlyAvoidedThroughTrack(edge.Track);
                 edge.IsPassingLoop = Pathfinder.IsPassingLoopTrack(edge.Track);
                 edge.IsStorageOrShuntingTrack = Pathfinder.IsStorageOrShuntingTrack(edge.Track);
-                edge.IsGatedMilitaryTrack = Pathfinder.IsGatedMilitaryTrack(edge.Track);
                 edge.IsIndustrialYardOrStorageTrack = Pathfinder.IsIndustrialYardOrStorageTrack(edge.Track);
 
                 bool isDeadEnd = (edge.FromNode != null && edge.FromNode.IsDeadEnd) || 
                                  (edge.ToNode != null && edge.ToNode.IsDeadEnd);
-                // CRITICAL INVARIANT [FLT-11]: Never classify gated military "Road ... MA/MB" tracks as open-country mainline roads (See GRAVEYARD.md)
+                // CRITICAL INVARIANT [FLT-11]: Never classify gated military "Road ... MA/MB" tracks or topologically enclosed military compound tracks as open-country mainline roads (See GRAVEYARD.md)
                 bool isOpenCountryRoad = !edge.IsGatedMilitaryTrack &&
                                          (tName.StartsWith("Road ", StringComparison.OrdinalIgnoreCase) ||
                                           tName.StartsWith("[#]", StringComparison.OrdinalIgnoreCase) ||
@@ -1130,6 +1141,322 @@ namespace AITraffic.Navigation
             }
         }
 
+        private struct MilitaryAdjEdge
+        {
+            public int To;
+            public int EdgeIndex; // >= 0 for real Edges[EdgeIndex]; < 0 for virtual superRoot edges
+        }
+
+        private struct MilitaryDfsFrame
+        {
+            public int Node;
+            public int NextAdjIndex;
+        }
+
+        // CRITICAL INVARIANT [FLT-11] & [RGR-03]: Topologically enclose all generic unnamed internal connecting/lead/loop
+        // tracks (e.g. [#] Road 41, [#] Road 34, [#] Road 10A inside HMB/MFMB/MB) behind their civilian entry Switch
+        // using exact iterative Tarjan articulation-point subtree closure + post-cut civilian reachability on the Main Thread.
+        // Never blacklist generic road names globally (reused on civilian lines such as [#] Road 34 near CS).
+        private void PropagateGatedMilitaryEnclosures()
+        {
+            if (Nodes == null || Nodes.Count == 0 || Edges == null || Edges.Count == 0)
+                return;
+
+            var nodeToIndex = new Dictionary<RailNode, int>(Nodes.Count);
+            int nodeCount = 0;
+            for (int n = 0; n < Nodes.Count; n++)
+            {
+                var node = Nodes[n];
+                if (node != null && !nodeToIndex.ContainsKey(node))
+                {
+                    nodeToIndex[node] = nodeCount++;
+                }
+            }
+            if (nodeCount == 0) return;
+
+            int superRoot = nodeCount;
+            int totalNodes = nodeCount + 1;
+
+            bool[] isCivilianAnchor = new bool[nodeCount];
+            int militarySeedCount = 0;
+            int civilianAnchorCount = 0;
+
+            var adj = new List<MilitaryAdjEdge>[totalNodes];
+            for (int i = 0; i < totalNodes; i++)
+            {
+                adj[i] = new List<MilitaryAdjEdge>(4);
+            }
+
+            int[] edgeFromIdx = new int[Edges.Count];
+            int[] edgeToIdx = new int[Edges.Count];
+
+            for (int i = 0; i < Edges.Count; i++)
+            {
+                edgeFromIdx[i] = -1;
+                edgeToIdx[i] = -1;
+                var edge = Edges[i];
+                if (edge == null || edge.FromNode == null || edge.ToNode == null) continue;
+
+                int a, b;
+                if (!nodeToIndex.TryGetValue(edge.FromNode, out a) || !nodeToIndex.TryGetValue(edge.ToNode, out b))
+                    continue;
+
+                edgeFromIdx[i] = a;
+                edgeToIdx[i] = b;
+
+                if (edge.IsGatedMilitaryTrack)
+                {
+                    militarySeedCount++;
+                }
+                else
+                {
+                    bool isCivilianStationEdge = !string.IsNullOrEmpty(edge.StationYardId) &&
+                                                 !AITraffic.Core.TrafficScheduler.IsMilitaryYardId(edge.StationYardId);
+                    if (isCivilianStationEdge || edge.IsDoubleTrackMainline)
+                    {
+                        if (!isCivilianAnchor[a])
+                        {
+                            isCivilianAnchor[a] = true;
+                            civilianAnchorCount++;
+                        }
+                        if (!isCivilianAnchor[b])
+                        {
+                            isCivilianAnchor[b] = true;
+                            civilianAnchorCount++;
+                        }
+                    }
+                }
+
+                if (a != b)
+                {
+                    adj[a].Add(new MilitaryAdjEdge { To = b, EdgeIndex = i });
+                    adj[b].Add(new MilitaryAdjEdge { To = a, EdgeIndex = i });
+                }
+            }
+
+            if (militarySeedCount == 0 || civilianAnchorCount == 0)
+                return;
+
+            // Connect virtual superRoot to all civilian anchor nodes via unique negative edge IDs
+            int virtualEdgeId = -1;
+            for (int v = 0; v < nodeCount; v++)
+            {
+                if (isCivilianAnchor[v])
+                {
+                    adj[superRoot].Add(new MilitaryAdjEdge { To = v, EdgeIndex = virtualEdgeId });
+                    adj[v].Add(new MilitaryAdjEdge { To = superRoot, EdgeIndex = virtualEdgeId });
+                    virtualEdgeId--;
+                }
+            }
+
+            // Pass A: Iterative Tarjan DFS rooted at superRoot.
+            // Any child subtree u of cut-vertex p != superRoot with low[u] >= disc[p] is mathematically guaranteed
+            // to contain ZERO civilian anchors (otherwise a back-edge to superRoot gives low[u] = 1 < disc[p]).
+            // If that branch contains >= 1 military seed edge, every node & edge strictly on the u-side of p is enclosed.
+            int[] disc = new int[totalNodes];
+            int[] low = new int[totalNodes];
+            int[] parent = new int[totalNodes];
+            int[] parentEdgeIdx = new int[totalNodes];
+            bool[] subtreeHasMilitary = new bool[totalNodes];
+            bool[] isMilitaryPocketRoot = new bool[totalNodes];
+            for (int i = 0; i < totalNodes; i++)
+            {
+                parent[i] = -1;
+                parentEdgeIdx[i] = int.MinValue;
+            }
+
+            var dfsOrder = new List<int>(totalNodes);
+            var dfsStack = new Stack<MilitaryDfsFrame>(totalNodes);
+            int timer = 0;
+
+            disc[superRoot] = low[superRoot] = ++timer;
+            dfsOrder.Add(superRoot);
+            dfsStack.Push(new MilitaryDfsFrame { Node = superRoot, NextAdjIndex = 0 });
+
+            while (dfsStack.Count > 0)
+            {
+                MilitaryDfsFrame frame = dfsStack.Pop();
+                int u = frame.Node;
+                var neighbors = adj[u];
+
+                if (frame.NextAdjIndex < neighbors.Count)
+                {
+                    MilitaryAdjEdge adjEdge = neighbors[frame.NextAdjIndex];
+                    frame.NextAdjIndex++;
+                    dfsStack.Push(frame);
+
+                    int v = adjEdge.To;
+                    int eIdx = adjEdge.EdgeIndex;
+
+                    if (disc[v] == 0)
+                    {
+                        parent[v] = u;
+                        parentEdgeIdx[v] = eIdx;
+                        disc[v] = low[v] = ++timer;
+                        dfsOrder.Add(v);
+                        dfsStack.Push(new MilitaryDfsFrame { Node = v, NextAdjIndex = 0 });
+                    }
+                    else if (eIdx != parentEdgeIdx[u])
+                    {
+                        if (disc[v] < disc[u])
+                        {
+                            if (disc[v] < low[u])
+                                low[u] = disc[v];
+
+                            if (eIdx >= 0 && Edges[eIdx].IsGatedMilitaryTrack)
+                            {
+                                subtreeHasMilitary[u] = true;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    int p = parent[u];
+                    if (p >= 0)
+                    {
+                        if (low[u] < low[p])
+                            low[p] = low[u];
+
+                        int pEdge = parentEdgeIdx[u];
+                        bool branchHasMil = subtreeHasMilitary[u] || (pEdge >= 0 && Edges[pEdge].IsGatedMilitaryTrack);
+                        if (p != superRoot && low[u] >= disc[p] && branchHasMil)
+                        {
+                            isMilitaryPocketRoot[u] = true;
+                        }
+                        if (branchHasMil)
+                        {
+                            subtreeHasMilitary[p] = true;
+                        }
+                    }
+                }
+            }
+
+            bool[] nodeInMilitaryPocket = new bool[nodeCount];
+            for (int i = 0; i < dfsOrder.Count; i++)
+            {
+                int v = dfsOrder[i];
+                if (v == superRoot) continue;
+                int p = parent[v];
+                if (isMilitaryPocketRoot[v] || (p >= 0 && p != superRoot && nodeInMilitaryPocket[p]))
+                {
+                    nodeInMilitaryPocket[v] = true;
+                }
+            }
+
+            int passAMarked = 0;
+            var sampleMarkedNames = new List<string>(16);
+            for (int i = 0; i < Edges.Count; i++)
+            {
+                var edge = Edges[i];
+                if (edge == null || edge.IsGatedMilitaryTrack) continue;
+                int a = edgeFromIdx[i];
+                int b = edgeToIdx[i];
+                if (a < 0 || b < 0) continue;
+
+                if (nodeInMilitaryPocket[a] || nodeInMilitaryPocket[b])
+                {
+                    edge.IsGatedMilitaryTrack = true;
+                    passAMarked++;
+                    if (sampleMarkedNames.Count < 16)
+                    {
+                        sampleMarkedNames.Add(edge.TrackName ?? string.Empty);
+                    }
+                }
+            }
+
+            // Pass B: Post-cut civilian reachability closure (handles multi-entrance named-throat bases
+            // and any disconnected military components without touching disconnected civilian scenery tracks).
+            bool[] reachableFromCivilian = new bool[nodeCount];
+            var bfsQueue = new Queue<int>(nodeCount);
+            for (int v = 0; v < nodeCount; v++)
+            {
+                if (isCivilianAnchor[v])
+                {
+                    reachableFromCivilian[v] = true;
+                    bfsQueue.Enqueue(v);
+                }
+            }
+
+            while (bfsQueue.Count > 0)
+            {
+                int u = bfsQueue.Dequeue();
+                var neighbors = adj[u];
+                for (int k = 0; k < neighbors.Count; k++)
+                {
+                    int eIdx = neighbors[k].EdgeIndex;
+                    if (eIdx < 0) continue;
+                    if (Edges[eIdx].IsGatedMilitaryTrack) continue;
+                    int next = neighbors[k].To;
+                    if (next < nodeCount && !reachableFromCivilian[next])
+                    {
+                        reachableFromCivilian[next] = true;
+                        bfsQueue.Enqueue(next);
+                    }
+                }
+            }
+
+            bool[] enclosedMilitaryNode = new bool[nodeCount];
+            bfsQueue.Clear();
+            for (int i = 0; i < Edges.Count; i++)
+            {
+                var edge = Edges[i];
+                if (edge == null || !edge.IsGatedMilitaryTrack) continue;
+                int a = edgeFromIdx[i];
+                int b = edgeToIdx[i];
+                if (a >= 0 && !reachableFromCivilian[a] && !enclosedMilitaryNode[a])
+                {
+                    enclosedMilitaryNode[a] = true;
+                    bfsQueue.Enqueue(a);
+                }
+                if (b >= 0 && !reachableFromCivilian[b] && !enclosedMilitaryNode[b])
+                {
+                    enclosedMilitaryNode[b] = true;
+                    bfsQueue.Enqueue(b);
+                }
+            }
+
+            int passBMarked = 0;
+            while (bfsQueue.Count > 0)
+            {
+                int u = bfsQueue.Dequeue();
+                var neighbors = adj[u];
+                for (int k = 0; k < neighbors.Count; k++)
+                {
+                    int eIdx = neighbors[k].EdgeIndex;
+                    if (eIdx < 0) continue;
+                    int next = neighbors[k].To;
+                    if (next >= nodeCount || reachableFromCivilian[next]) continue;
+
+                    var e = Edges[eIdx];
+                    if (e != null && !e.IsGatedMilitaryTrack)
+                    {
+                        e.IsGatedMilitaryTrack = true;
+                        passBMarked++;
+                        if (sampleMarkedNames.Count < 16)
+                        {
+                            sampleMarkedNames.Add(e.TrackName ?? string.Empty);
+                        }
+                    }
+
+                    if (!enclosedMilitaryNode[next])
+                    {
+                        enclosedMilitaryNode[next] = true;
+                        bfsQueue.Enqueue(next);
+                    }
+                }
+            }
+
+            int totalGated = militarySeedCount + passAMarked + passBMarked;
+            Log(string.Format(
+                "[RailGraph] [FLT-11] Topological military enclosure: {0} seeds + {1} PassA + {2} PassB = {3} gated military edges (sample newly gated: {4}).",
+                militarySeedCount,
+                passAMarked,
+                passBMarked,
+                totalGated,
+                sampleMarkedNames.Count > 0 ? string.Join(", ", sampleMarkedNames.ToArray()) : "none"));
+        }
+
         /// <summary>
         /// Seamlessly detects parallel double-track mainline corridors and designates right-hand running direction.
         /// </summary>
@@ -1181,7 +1508,7 @@ namespace AITraffic.Navigation
                         edge.ToLookaheadTangent = blendTo.normalized;
                 }
 
-                if (edge.Track != null && edge.Track.name != null)
+                if (!edge.IsGatedMilitaryTrack && edge.Track != null && edge.Track.name != null)
                 {
                     if (edge.Track.name.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         edge.Track.name.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -1205,7 +1532,7 @@ namespace AITraffic.Navigation
             for (int e = 0; e < Edges.Count; e++)
             {
                 var edge = Edges[e];
-                if (edge == null || edge.Track == null || edge.Track.curve == null || edge.IsStrictlyAvoidedThroughTrack)
+                if (edge == null || edge.Track == null || edge.Track.curve == null || edge.IsStrictlyAvoidedThroughTrack || edge.IsGatedMilitaryTrack)
                     continue;
                 if (edge.Length < 10f)
                     continue;
@@ -1631,7 +1958,7 @@ namespace AITraffic.Navigation
                             }
                         }
 
-                        if (leadEdge == null || leadEdge.ParallelEdge != null || leadEdge.IsStrictlyAvoidedThroughTrack || leadEdge.Length > 150f)
+                        if (leadEdge == null || leadEdge.ParallelEdge != null || leadEdge.IsStrictlyAvoidedThroughTrack || leadEdge.IsGatedMilitaryTrack || leadEdge.Length > 150f)
                             continue;
                         if (IsCrossoverTrackName(leadEdge.TrackDisplayName) || IsDivergingSwitchEdge(leadEdge))
                             continue;
@@ -1879,7 +2206,7 @@ namespace AITraffic.Navigation
                 for (int inIdx = 0; inIdx < splitNode.IncidentEdges.Count; inIdx++)
                 {
                     RailEdge inEdge = splitNode.IncidentEdges[inIdx];
-                    if (inEdge == null || inEdge.IsStrictlyAvoidedThroughTrack || inEdge.IsIndustrialYardOrStorageTrack)
+                    if (inEdge == null || inEdge.IsStrictlyAvoidedThroughTrack || inEdge.IsIndustrialYardOrStorageTrack || inEdge.IsGatedMilitaryTrack)
                         continue;
 
                     // Do not treat a switch on an already-paired double-track mainline as a single-to-double split.
@@ -1904,7 +2231,7 @@ namespace AITraffic.Navigation
                     for (int b = 0; b < splitNode.IncidentEdges.Count; b++)
                     {
                         RailEdge cand = splitNode.IncidentEdges[b];
-                        if (cand == null || cand == inEdge || cand.IsStrictlyAvoidedThroughTrack || cand.IsIndustrialYardOrStorageTrack)
+                        if (cand == null || cand == inEdge || cand.IsStrictlyAvoidedThroughTrack || cand.IsIndustrialYardOrStorageTrack || cand.IsGatedMilitaryTrack)
                             continue;
                         if (IsCrossoverTrackName(cand.TrackDisplayName))
                             continue;
@@ -2104,7 +2431,7 @@ namespace AITraffic.Navigation
                 {
                     RailEdge cand = currentNode.IncidentEdges[idx];
                     if (cand == null || cand == currentEdge) continue;
-                    if (cand.IsIndustrialYardOrStorageTrack || cand.IsStrictlyAvoidedThroughTrack) continue;
+                    if (cand.IsIndustrialYardOrStorageTrack || cand.IsStrictlyAvoidedThroughTrack || cand.IsGatedMilitaryTrack) continue;
                     if (traversableCands != null && traversableCands.Count > 0 && !traversableCands.Contains(cand)) continue;
 
                     string cName = cand.TrackDisplayName;
@@ -3718,7 +4045,7 @@ namespace AITraffic.Navigation
                     if (visitedEdges.Contains(startEdge)) continue;
 
                     // Only consider through mainline single tracks
-                    if (startEdge.IsDoubleTrackMainline || startEdge.IsPassingLoop || startEdge.IsYardTrack || startEdge.IsStorageOrShuntingTrack)
+                    if (startEdge.IsDoubleTrackMainline || startEdge.IsPassingLoop || startEdge.IsYardTrack || startEdge.IsStorageOrShuntingTrack || startEdge.IsGatedMilitaryTrack)
                     {
                         continue;
                     }
@@ -3742,7 +4069,7 @@ namespace AITraffic.Navigation
                                 var neighbor = curr.FromNode.IncidentEdges[e];
                                 if (neighbor != null && neighbor != curr && !visitedEdges.Contains(neighbor))
                                 {
-                                    if (!neighbor.IsDoubleTrackMainline && !neighbor.IsPassingLoop && !neighbor.IsYardTrack && !neighbor.IsStorageOrShuntingTrack)
+                                    if (!neighbor.IsDoubleTrackMainline && !neighbor.IsPassingLoop && !neighbor.IsYardTrack && !neighbor.IsStorageOrShuntingTrack && !neighbor.IsGatedMilitaryTrack)
                                     {
                                         visitedEdges.Add(neighbor);
                                         queue.Enqueue(neighbor);
@@ -3759,7 +4086,7 @@ namespace AITraffic.Navigation
                                 var neighbor = curr.ToNode.IncidentEdges[e];
                                 if (neighbor != null && neighbor != curr && !visitedEdges.Contains(neighbor))
                                 {
-                                    if (!neighbor.IsDoubleTrackMainline && !neighbor.IsPassingLoop && !neighbor.IsYardTrack && !neighbor.IsStorageOrShuntingTrack)
+                                    if (!neighbor.IsDoubleTrackMainline && !neighbor.IsPassingLoop && !neighbor.IsYardTrack && !neighbor.IsStorageOrShuntingTrack && !neighbor.IsGatedMilitaryTrack)
                                     {
                                         visitedEdges.Add(neighbor);
                                         queue.Enqueue(neighbor);
@@ -3812,7 +4139,7 @@ namespace AITraffic.Navigation
                 for (int i = 0; i < node.IncidentEdges.Count; i++)
                 {
                     var edge = node.IncidentEdges[i];
-                    if (edge != null && (edge.IsDoubleTrackMainline || edge.IsPassingLoop || edge.IsYardTrack || edge.IsStorageOrShuntingTrack))
+                    if (edge != null && (edge.IsDoubleTrackMainline || edge.IsPassingLoop || edge.IsYardTrack || edge.IsStorageOrShuntingTrack || edge.IsGatedMilitaryTrack))
                     {
                         return true;
                     }

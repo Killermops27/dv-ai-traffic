@@ -175,8 +175,22 @@ namespace AITraffic.Fleet
         /// 2. Harbor Military Base (HMB) / Harbor Town (HB) military spur
         /// 3. Machine Factory Military Base (MFMB) / Machine Factory (MF) gated military section
         /// </summary>
-        // CRITICAL INVARIANT [FLT-11]: Gate all three military bases (MB, HMB, MFMB) and generic "Road ... MA/MB" tracks behind Military1 license (See GRAVEYARD.md)
+        // CRITICAL INVARIANT [FLT-11]: Gate all three military bases (MB, HMB, MFMB), generic "Road ... MA/MB" tracks,
+        // and topologically enclosed military compound tracks behind Military1 license (See GRAVEYARD.md)
         public static bool IsMilitaryTrack(RailTrack track)
+        {
+            if (track == null) return false;
+            var graph = AITraffic.Navigation.RailGraph.Instance;
+            if (graph != null && graph.IsInitialized)
+            {
+                var edge = graph.GetEdge(track);
+                if (edge != null && edge.IsGatedMilitaryTrack)
+                    return true;
+            }
+            return IsMilitaryTrackDirect(track);
+        }
+
+        internal static bool IsMilitaryTrackDirect(RailTrack track)
         {
             if (track == null) return false;
 
