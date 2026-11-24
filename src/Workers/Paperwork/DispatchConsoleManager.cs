@@ -1810,36 +1810,44 @@ namespace AITraffic.Workers.Paperwork
             return false;
         }
 
-        private static bool HasBackWallClearance(Vector3 deskPoint, Vector3 deskBack, Vector3 deskRight, float requiredBackDist)
+        private static bool IsWallClearAlongBox(Vector3 center, Vector3 halfExtents, Vector3 deskBack, Quaternion orientation, float castDist)
         {
-            float[] heights = { 0.12f, 0.21f, 0.32f };
-            float[] lateralOffsets = { -0.22f, 0.0f, 0.22f, 0.46f };
-            float rayPullback = 0.04f;
-            float rayLen = rayPullback + requiredBackDist;
+            RaycastHit[] hits = Physics.BoxCastAll(center, halfExtents, deskBack, orientation, castDist, ~0, QueryTriggerInteraction.Ignore);
+            if (hits == null || hits.Length == 0) return true;
 
-            for (int h = 0; h < heights.Length; h++)
+            for (int i = 0; i < hits.Length; i++)
             {
-                for (int l = 0; l < lateralOffsets.Length; l++)
+                Collider col = hits[i].collider;
+                if (col == null) continue;
+                if (col.GetComponentInParent<TrainCar>() != null
+                    || col.GetComponentInParent<ItemBase>() != null
+                    || col.GetComponentInParent<JobOverview>() != null)
                 {
-                    Vector3 origin = deskPoint + Vector3.up * heights[h] + deskRight * lateralOffsets[l] - deskBack * rayPullback;
-                    RaycastHit[] hits = Physics.RaycastAll(origin, deskBack, rayLen, ~0, QueryTriggerInteraction.Ignore);
-                    if (hits == null || hits.Length == 0) continue;
-
-                    for (int i = 0; i < hits.Length; i++)
-                    {
-                        Collider col = hits[i].collider;
-                        if (col == null) continue;
-                        if (col.GetComponentInParent<TrainCar>() != null
-                            || col.GetComponentInParent<ItemBase>() != null
-                            || col.GetComponentInParent<JobOverview>() != null)
-                        {
-                            continue;
-                        }
-                        return false;
-                    }
+                    continue;
                 }
+                return false;
             }
             return true;
+        }
+
+        private static bool HasBackWallClearance(Vector3 deskPoint, Vector3 deskBack, Vector3 deskRight, float requiredBackDist)
+        {
+            Quaternion orientation = Quaternion.LookRotation(deskBack, Vector3.up);
+            float pullback = 0.04f;
+            float castDist = pullback + requiredBackDist;
+
+            // 1. Console housing + tilted screen volume (x: [-0.26, +0.26], y: [0.08, 0.35])
+            Vector3 consoleCenter = deskPoint + Vector3.up * 0.215f - deskBack * pullback;
+            Vector3 consoleHalfExtents = new Vector3(0.26f, 0.135f, 0.01f);
+            if (!IsWallClearAlongBox(consoleCenter, consoleHalfExtents, deskBack, orientation, castDist))
+            {
+                return false;
+            }
+
+            // 2. Elevated Output Tray volume (x: [+0.25, +0.53], y: [0.16, 0.24])
+            Vector3 trayCenter = deskPoint + deskRight * 0.39f + Vector3.up * 0.20f - deskBack * pullback;
+            Vector3 trayHalfExtents = new Vector3(0.14f, 0.04f, 0.01f);
+            return IsWallClearAlongBox(trayCenter, trayHalfExtents, deskBack, orientation, castDist);
         }
 
         private static Vector3 FindConsoleDeskPose(PointOnPlane surface)
@@ -1852,22 +1860,25 @@ namespace AITraffic.Workers.Paperwork
             {
                 new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.5f + 0.12f),
                 new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f + 0.12f, 0.02f, surface.zSize * 0.5f + 0.12f),
-                new Vector3(surface.xSize * 0.5f + 0.12f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f + 0.14f, 0.02f, surface.zSize * 0.5f + 0.12f),
+                new Vector3(surface.xSize * 0.5f + 0.14f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f + 0.10f, 0.02f, surface.zSize * 0.5f - 0.04f),
                 new Vector3(surface.xSize * 0.5f + 0.06f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f,         0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f + 0.02f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f - 0.02f, 0.02f, surface.zSize * 0.5f - 0.04f),
                 new Vector3(surface.xSize * 0.5f - 0.06f, 0.02f, surface.zSize * 0.5f - 0.04f),
                 new Vector3(surface.xSize * 0.5f - 0.10f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f,         0.02f, surface.zSize * 0.25f),
+                new Vector3(surface.xSize * 0.5f - 0.14f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f + 0.02f, 0.02f, surface.zSize * 0.25f),
                 new Vector3(surface.xSize * 0.5f - 0.06f, 0.02f, surface.zSize * 0.25f),
-                new Vector3(surface.xSize * 0.5f,         0.02f, 0.04f)
+                new Vector3(surface.xSize * 0.5f - 0.02f, 0.02f, 0.04f)
             };
 
             float surfaceY = surface.transform.position.y;
             Vector3 deskLeft = surface.transform.forward;
             Vector3 deskBack = surface.transform.right;
             Vector3 deskRight = -deskLeft;
-            const float requiredBackClearance = 0.20f;
+            const float requiredBackClearance = 0.23f;
 
             // Pass 1: Require pedestal support on desk surface AND full back-wall/corkboard clearance
             for (int c = 0; c < candidates.Length; c++)

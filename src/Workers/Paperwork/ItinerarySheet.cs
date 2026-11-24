@@ -949,7 +949,7 @@ namespace AITraffic.Workers.Paperwork
             boxCol.isTrigger = false;
 
             CustomNonVrGrabAnchor grabAnchor = go.AddComponent<CustomNonVrGrabAnchor>();
-            grabAnchor.customLocalPosition = new Vector3(0f, -0.02f, 0f);
+            grabAnchor.customLocalPosition = new Vector3(0f, 0.03f, -0.065f);
             grabAnchor.customLocalRotation = new Vector3(-75f, 0f, 0f);
 
             InventoryItemSpec invSpec = go.AddComponent<InventoryItemSpec>();
