@@ -5,8 +5,8 @@ using AITraffic.Navigation;
 namespace AITraffic.Compat
 {
     /// <summary>
-    /// Harmony patches preventing player manual switching (lever or Comms Radio) on junctions
-    /// currently locked and approached/traversed by active AI trains moving at speed.
+    /// Harmony patches preventing player manual switching (lever or Comms Radio) on switches
+    /// currently held under a Switch Lock and approached/traversed by active AI consists moving at speed.
     /// </summary>
     public static class PlayerSwitchLockPatches
     {
@@ -17,17 +17,17 @@ namespace AITraffic.Compat
             public static void Postfix(Junction junction, ref bool __result)
             {
                 if (!__result || junction == null) return;
-                if (JunctionController.IsInternalAISwitchCall) return;
+                if (SwitchController.IsInternalAISwitchCall) return;
 
-                if (JunctionController.Instance != null)
+                if (SwitchController.Instance != null)
                 {
-                    // Strict protection against player switching under AI trains or non-yieldable AI route reservations:
-                    if (JunctionController.IsJunctionPhysicallyOccupiedByAI(junction))
+                    // Strict protection against player switching under AI consists or non-yieldable AI Switch Locks:
+                    if (SwitchController.IsSwitchPhysicallyOccupiedByAI(junction))
                     {
                         __result = false;
                     }
-                    else if (JunctionController.Instance.IsJunctionLockedByAI(junction) &&
-                             !JunctionController.Instance.CanAIYieldJunctionToPlayer(junction))
+                    else if (SwitchController.Instance.IsSwitchLockedByAI(junction) &&
+                             !SwitchController.Instance.CanAIYieldSwitchToPlayer(junction))
                     {
                         __result = false;
                     }
@@ -42,19 +42,19 @@ namespace AITraffic.Compat
             public static bool Prefix(Junction __instance, Junction.SwitchMode mode)
             {
                 if (__instance == null) return true;
-                if (mode == Junction.SwitchMode.FORCED || JunctionController.IsInternalAISwitchCall) return true; // AI alignment and trailing spring-switch moves always allowed
+                if (mode == Junction.SwitchMode.FORCED || SwitchController.IsInternalAISwitchCall) return true; // AI alignment and trailing spring-switch moves always allowed
 
-                if (JunctionController.Instance != null)
+                if (SwitchController.Instance != null)
                 {
-                    // Strict protection against player switching under AI trains:
-                    if (JunctionController.IsJunctionPhysicallyOccupiedByAI(__instance))
+                    // Strict protection against player switching under AI consists:
+                    if (SwitchController.IsSwitchPhysicallyOccupiedByAI(__instance))
                     {
                         return false;
                     }
-                    if (JunctionController.Instance.IsJunctionLockedByAI(__instance) &&
-                        !JunctionController.Instance.TryYieldJunctionToPlayer(__instance))
+                    if (SwitchController.Instance.IsSwitchLockedByAI(__instance) &&
+                        !SwitchController.Instance.TryYieldSwitchToPlayer(__instance))
                     {
-                        return false; // Deny regular player switch attempt when AI cannot safely yield at a main signal
+                        return false; // Deny regular player switch attempt when AI cannot enter a Player Yield Hold at a Main Signal
                     }
                 }
 
@@ -69,19 +69,19 @@ namespace AITraffic.Compat
             public static bool Prefix(Junction __instance, Junction.SwitchMode mode)
             {
                 if (__instance == null) return true;
-                if (mode == Junction.SwitchMode.FORCED || JunctionController.IsInternalAISwitchCall) return true; // AI alignment and trailing spring-switch moves always allowed
+                if (mode == Junction.SwitchMode.FORCED || SwitchController.IsInternalAISwitchCall) return true; // AI alignment and trailing spring-switch moves always allowed
 
-                if (JunctionController.Instance != null)
+                if (SwitchController.Instance != null)
                 {
-                    // Strict protection against player switching under AI trains:
-                    if (JunctionController.IsJunctionPhysicallyOccupiedByAI(__instance))
+                    // Strict protection against player switching under AI consists:
+                    if (SwitchController.IsSwitchPhysicallyOccupiedByAI(__instance))
                     {
                         return false;
                     }
-                    if (JunctionController.Instance.IsJunctionLockedByAI(__instance) &&
-                        !JunctionController.Instance.TryYieldJunctionToPlayer(__instance))
+                    if (SwitchController.Instance.IsSwitchLockedByAI(__instance) &&
+                        !SwitchController.Instance.TryYieldSwitchToPlayer(__instance))
                     {
-                        return false; // Deny regular player switch attempt when AI cannot safely yield at a main signal
+                        return false; // Deny regular player switch attempt when AI cannot enter a Player Yield Hold at a Main Signal
                     }
                 }
 

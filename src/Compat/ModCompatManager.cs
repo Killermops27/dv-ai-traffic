@@ -497,7 +497,7 @@ namespace AITraffic.Compat
         #region AI Train Tagging & Save Isolation
 
         /// <summary>
-        /// Tags a single <see cref="TrainCar"/> as dynamic AI traffic immediately upon instantiation.
+        /// Tags a single <see cref="TrainCar"/> as an Ambient Train immediately upon instantiation.
         /// </summary>
         public static void TagCarAsAITraffic(TrainCar car)
         {
@@ -510,7 +510,7 @@ namespace AITraffic.Compat
                     // Ensure only cars actively being spawned by TrainSpawner are tagged
                     if (!AITraffic.Fleet.TrainSpawner.IsCarSpawning(car) &&
                         (string.IsNullOrEmpty(carId) || !AITraffic.Fleet.TrainSpawner.IsCarSpawning(carId)) &&
-                        !AITraffic.Fleet.TrainSpawner.IsSpawningAmbientConsist)
+                        !AITraffic.Fleet.TrainSpawner.IsSpawningAmbientTrain)
                     {
                         return;
                     }
@@ -540,12 +540,12 @@ namespace AITraffic.Compat
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Error(string.Format("Error tagging car as AI traffic: {0}", ex));
+                    Main.ModEntry.Logger.Error(string.Format("Error tagging car as Ambient Train: {0}", ex));
             }
         }
 
         /// <summary>
-        /// Tags a list of <see cref="TrainCar"/>s as dynamic AI traffic immediately upon spawning.
+        /// Tags a list of <see cref="TrainCar"/>s as an Ambient Train immediately upon spawning.
         /// </summary>
         public static void TagCarsAsAITraffic(List<TrainCar> cars)
         {
@@ -562,7 +562,7 @@ namespace AITraffic.Compat
                         string carId = GetCarId(car);
                         if (!AITraffic.Fleet.TrainSpawner.IsCarSpawning(car) &&
                             (string.IsNullOrEmpty(carId) || !AITraffic.Fleet.TrainSpawner.IsCarSpawning(carId)) &&
-                            !AITraffic.Fleet.TrainSpawner.IsSpawningAmbientConsist)
+                            !AITraffic.Fleet.TrainSpawner.IsSpawningAmbientTrain)
                         {
                             continue;
                         }
@@ -593,17 +593,17 @@ namespace AITraffic.Compat
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Error(string.Format("Error tagging cars as AI traffic: {0}", ex));
+                    Main.ModEntry.Logger.Error(string.Format("Error tagging cars as Ambient Train: {0}", ex));
             }
         }
 
         /// <summary>
-        /// Tags an entire <see cref="Trainset"/> and its constituent <see cref="TrainCar"/>s as dynamic AI traffic.
-        /// Sets playerSpawnedCar=true so PersistentJobs ignores them during procedural job generation,
+        /// Tags an entire <see cref="Trainset"/> and its constituent <see cref="TrainCar"/>s as an Ambient Train.
+        /// Sets playerSpawnedCar=true so PersistentJobs ignores them during procedural Job generation,
         /// attaches <see cref="AITrafficCarMarker"/>, and registers them to be skipped by save serializers.
-        /// Strictly tags only newly instantiated AI cars from TrainSpawner, never pre-existing world equipment.
+        /// Strictly tags only newly instantiated Ambient Train cars from TrainSpawner, never pre-existing world equipment.
         /// </summary>
-        /// <param name="trainset">The trainset to tag.</param>
+        /// <param name="trainset">The Trainset to tag.</param>
         public static void TagTrainAsAITraffic(Trainset trainset)
         {
             if (trainset == null || trainset.cars == null) return;
@@ -618,7 +618,7 @@ namespace AITraffic.Compat
                         if (car == null) continue;
 
                         string carId = GetCarId(car);
-                        // Ensure it only tags newly instantiated AI cars from TrainSpawner, never pre-existing world equipment
+                        // Ensure it only tags newly instantiated Ambient Train cars from TrainSpawner, never pre-existing world equipment
                         bool isNewlySpawnedAi = AITraffic.Fleet.TrainSpawner.IsCarSpawning(car) ||
                                                 (!string.IsNullOrEmpty(carId) && AITraffic.Fleet.TrainSpawner.IsCarSpawning(carId)) ||
                                                 (car.gameObject != null && car.gameObject.GetComponent<AITrafficCarMarker>() != null) ||
@@ -629,10 +629,10 @@ namespace AITraffic.Compat
                             continue;
                         }
 
-                        // 1. Tag as playerSpawned so PersistentJobs treats it as a non-job car
+                        // 1. Tag as playerSpawnedCar so PersistentJobs treats it as a non-Job car
                         car.playerSpawnedCar = true;
 
-                        // 2. Prevent debt display / damage copay charging the player for AI movements
+                        // 2. Apply Debt Exemption so Ambient Train movements never charge career fees to the player
                         car.preventDebtDisplay = true;
 
                         // 3. Attach runtime marker component
@@ -665,14 +665,14 @@ namespace AITraffic.Compat
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Error(string.Format("Error tagging trainset '{0}' as AI traffic: {1}", trainset != null ? trainset.id.ToString() : "null", ex));
+                    Main.ModEntry.Logger.Error(string.Format("Error tagging Trainset '{0}' as Ambient Train: {1}", trainset != null ? trainset.id.ToString() : "null", ex));
             }
         }
 
         /// <summary>
-        /// Untags a <see cref="Trainset"/> when it is despawned or returned to normal pool.
+        /// Untags a <see cref="Trainset"/> when it is despawned or returned to the normal pool.
         /// </summary>
-        /// <param name="trainset">The trainset to untag.</param>
+        /// <param name="trainset">The Trainset to untag.</param>
         public static void UntagTrain(Trainset trainset)
         {
             if (trainset == null || trainset.cars == null) return;
@@ -714,7 +714,7 @@ namespace AITraffic.Compat
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Error(string.Format("Error untagging trainset '{0}': {1}", trainset != null ? trainset.id.ToString() : "null", ex));
+                    Main.ModEntry.Logger.Error(string.Format("Error untagging Trainset '{0}': {1}", trainset != null ? trainset.id.ToString() : "null", ex));
             }
         }
 
@@ -768,7 +768,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Checks if a <see cref="TrainCar"/> belongs to an AI Traffic consist.
+        /// Checks if a <see cref="TrainCar"/> belongs to an AI-operated Consist (Ambient Train or Worker Train).
         /// </summary>
         private static readonly Dictionary<int, int> s_nonAiCarInstanceFrameCache = new Dictionary<int, int>();
 
@@ -783,8 +783,8 @@ namespace AITraffic.Compat
                     return true;
             }
 
-            // CRITICAL INVARIANT [WRK-13]: Uncoupled parked worker wagons during Run-Around remain protected under
-            // AIDamageImmunityPatches and ZCouplers without being misclassified as ambient AI (IsAmbientAITrain still exits early via IsWorkerTrain).
+            // CRITICAL INVARIANT [WRK-13]: Uncoupled parked Worker Train wagons during Locomotive Run-Around remain protected under
+            // AIDamageImmunityPatches and ZCouplers without being misclassified as Ambient Train (IsAmbientTrain still exits early via IsWorkerTrain).
             if (AITraffic.Workers.WorkerManager.IsTrainCarInActiveWorkerTask(car))
             {
                 return true;
@@ -816,7 +816,7 @@ namespace AITraffic.Compat
             if (car.GetComponent<AITraffic.Driver.AIEngineer>() != null) return true;
             if (car.gameObject != null && car.gameObject.GetComponent<AITrafficCarMarker>() != null) return true;
 
-            // Check if any car in the same trainset has an AIEngineer or AI marker
+            // Check if any car in the same Trainset has an AIEngineer or AI marker
             if (car.trainset != null && car.trainset.cars != null)
             {
                 for (int i = 0; i < car.trainset.cars.Count; i++)
@@ -839,7 +839,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Checks if a <see cref="Trainset"/> belongs to an AI Traffic consist.
+        /// Checks if a <see cref="Trainset"/> belongs to an AI-operated Consist (Ambient Train or Worker Train).
         /// </summary>
         public static bool IsAITrain(Trainset trainset)
         {
@@ -854,8 +854,8 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Checks if a <see cref="TrainCar"/> is part of a train driven by an AI worker employed by the player.
-        /// Worker-driven trains are player consists with legitimate jobs, and must be saved in the game save file.
+        /// Checks if a <see cref="TrainCar"/> belongs to a Worker Train driven by a player-employed AI worker.
+        /// Worker Trains carry Despawn Immunity, haul legitimate vanilla Jobs, and must be saved in the game save file.
         /// </summary>
         public static bool IsWorkerTrain(TrainCar car)
         {
@@ -883,13 +883,13 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Checks if a <see cref="TrainCar"/> is an ambient procedural AI train (not a player-employed worker train).
-        /// Only ambient procedural AI trains are excluded from saves and exempted from player career debt.
+        /// Checks if a <see cref="TrainCar"/> belongs to an Ambient Train (not a Worker Train).
+        /// Only Ambient Trains are excluded from saves and granted player career Debt Exemption.
         /// </summary>
-        public static bool IsAmbientAITrain(TrainCar car)
+        public static bool IsAmbientTrain(TrainCar car)
         {
             if (car == null) return false;
-            // CRITICAL INVARIANT [FLT-12]: Never use the global IsSpawningAmbientConsist flag to classify a specific car.
+            // CRITICAL INVARIANT [FLT-12]: Never use the global IsSpawningAmbientTrain flag to classify a specific car.
             // Spawn-time debt suppression lives in the [FLT-06] registration prefixes, which check the flag explicitly.
             if (AITraffic.Fleet.TrainSpawner.IsCarSpawning(car)) return true;
             if (IsWorkerTrain(car)) return false;
@@ -897,11 +897,11 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Checks if a train car ID belongs to an ambient procedural AI train (active or historical).
-        /// Used by debt controllers to ensure ambient AI rolling stock never generates player fees.
+        /// Checks if a train car ID belongs to an Ambient Train (active or historical).
+        /// Used by debt controllers to enforce Debt Exemption so Ambient Trains never generate player career fees.
         /// </summary>
-        // CRITICAL INVARIANT [FLT-06]: Never populate s_knownNonAiCarIds on transient false lookups in IsAmbientAITrainId.
-        // Querying IsAmbientAITrainId during CarSpawner.SpawnCar (before TagCarAsAITraffic) or during despawn poisons the negative cache.
+        // CRITICAL INVARIANT [FLT-06]: Never populate s_knownNonAiCarIds on transient false lookups in IsAmbientTrainId.
+        // Querying IsAmbientTrainId during CarSpawner.SpawnCar (before TagCarAsAITraffic) or during despawn poisons the negative cache.
         private static int s_frameLiveCarsByIdFrame = -1;
         private static readonly Dictionary<string, TrainCar> s_frameLiveCarsById = new Dictionary<string, TrainCar>(StringComparer.OrdinalIgnoreCase);
 
@@ -932,7 +932,7 @@ namespace AITraffic.Compat
             }
         }
 
-        public static bool IsAmbientAITrainId(string carId)
+        public static bool IsAmbientTrainId(string carId)
         {
             if (string.IsNullOrEmpty(carId)) return false;
             if (AITraffic.Fleet.TrainSpawner.IsCarSpawning(carId)) return true;
@@ -943,7 +943,7 @@ namespace AITraffic.Compat
             TrainCar liveCar;
             if (s_frameLiveCarsById.TryGetValue(carId, out liveCar) && liveCar != null)
             {
-                bool isAi = IsAmbientAITrain(liveCar);
+                bool isAi = IsAmbientTrain(liveCar);
                 if (isAi)
                 {
                     lock (s_aiCarsLock)
@@ -1002,8 +1002,8 @@ namespace AITraffic.Compat
     #region Save Game Harmony Patches
 
     /// <summary>
-    /// Ensures that dynamic transient AI cars are omitted from game save files,
-    /// preventing save corruption or ghost trains on reload.
+    /// Ensures that transient Ambient Train cars are omitted from game save files,
+    /// preventing save corruption or ghost Consists on reload.
     /// </summary>
     [HarmonyPatch(typeof(CarsSaveManager), "GetCarSaveData")]
     internal static class CarsSaveManager_GetCarSaveData_Patch
@@ -1013,9 +1013,9 @@ namespace AITraffic.Compat
         {
             try
             {
-                if (car != null && ModCompatManager.IsAmbientAITrain(car))
+                if (car != null && ModCompatManager.IsAmbientTrain(car))
                 {
-                    // Return null to skip saving this ambient AI car
+                    // Return null to skip saving this Ambient Train car
                     __result = null;
                     return false;
                 }
@@ -1032,7 +1032,7 @@ namespace AITraffic.Compat
 
     /// <summary>
     /// Sanitizes the 'carsData' JArray in save data by removing any null elements produced
-    /// by skipped AI cars, preventing NullReferenceExceptions and save recovery resets during load.
+    /// by skipped Ambient Train cars, preventing NullReferenceExceptions and save recovery resets during load.
     /// </summary>
     [HarmonyPatch(typeof(CarsSaveManager), "GetCarsSaveData")]
     internal static class CarsSaveManager_GetCarsSaveData_Patch
@@ -1058,7 +1058,7 @@ namespace AITraffic.Compat
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Error(string.Format("Error cleaning AI cars from save data in GetCarsSaveData: {0}", ex));
+                    Main.ModEntry.Logger.Error(string.Format("Error cleaning Ambient Train cars from save data in GetCarsSaveData: {0}", ex));
             }
         }
     }
@@ -1095,8 +1095,8 @@ namespace AITraffic.Compat
     }
 
     /// <summary>
-    /// Purges all transient ambient AI cars and orphaned crash fragments before a save game is loaded.
-    /// Ensures that the world state is clean and zero ambient AI cars persist into the loaded savegame.
+    /// Purges all transient Ambient Train cars and orphaned crash fragments before a save game is loaded.
+    /// Ensures that the world state is clean and zero Ambient Train cars persist into the loaded savegame.
     /// </summary>
     [HarmonyPatch(typeof(CarsSaveManager), "Load")]
     internal static class CarsSaveManager_Load_Patch
@@ -1120,7 +1120,7 @@ namespace AITraffic.Compat
     }
 
     /// <summary>
-    /// Despawns all AI trains when returning to the main menu.
+    /// Despawns all Ambient Trains when returning to the main menu.
     /// </summary>
     [HarmonyPatch(typeof(DV.UI.MainMenu), "GoBackToMainMenu")]
     internal static class MainMenu_GoBackToMainMenu_Patch
@@ -1144,7 +1144,7 @@ namespace AITraffic.Compat
     }
 
     /// <summary>
-    /// Despawns all AI trains when quit is requested from the main menu.
+    /// Despawns all Ambient Trains when quit is requested from the main menu.
     /// </summary>
     [HarmonyPatch(typeof(DV.UI.MainMenu), "OnQuitRequested")]
     internal static class MainMenu_OnQuitRequested_Patch
@@ -1169,7 +1169,7 @@ namespace AITraffic.Compat
     }
 
     /// <summary>
-    /// Despawns all AI trains when the application begins quitting to ensure zero orphaned cars on disk.
+    /// Despawns all Ambient Trains when the application begins quitting to ensure zero orphaned cars on disk.
     /// </summary>
     [HarmonyPatch(typeof(SaveGameManager), "OnApplicationQuitting")]
     internal static class SaveGameManager_OnApplicationQuitting_Patch

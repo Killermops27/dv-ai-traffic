@@ -10,7 +10,7 @@ namespace AITraffic.Workers
     {
         Preparing,
         EnRoute,
-        WaitingAtIntermediate,
+        WaypointDwell,
         Arrived,
         Cancelled,
         Failed
@@ -26,7 +26,7 @@ namespace AITraffic.Workers
     }
 
     /// <summary>
-    /// Represents a single station-to-station leg within a worker haul itinerary.
+    /// Represents a single station-to-station Itinerary Leg within a Worker Train Haul Task Itinerary.
     /// </summary>
     public class ItineraryLeg
     {
@@ -40,7 +40,7 @@ namespace AITraffic.Workers
         public double LegFee { get; internal set; }
         public float DwellSeconds { get; internal set; }
         public ItineraryLegStatus Status { get; internal set; }
-        // CRITICAL INVARIANT [WRK-14]: Number of trailing cars to set out upon arrival at an intermediate stop (0 on final leg or dwell-only legs).
+        // CRITICAL INVARIANT [WRK-14]: Number of trailing cars in the Wagon Cut for a Set-Out upon arrival at an intermediate stop (0 on final Itinerary Leg or dwell-only legs).
         public int SetOutCutCount { get; internal set; }
         public bool SetOutCompleted { get; internal set; }
 
@@ -73,10 +73,10 @@ namespace AITraffic.Workers
     }
 
     /// <summary>
-    /// Represents an active or completed single-leg or multi-leg mainline haul executed by an employed AI driver.
+    /// Represents an active or completed single-leg or multi-leg Haul Task Itinerary executed by a Worker Train.
     /// </summary>
     // CRITICAL INVARIANT [WRK-07]: Unified Multi-Leg Itinerary & Pro-Rated Refund Ledger (See GRAVEYARD.md)
-    public class AtoBHaulTask
+    public class HaulTask
     {
         private readonly List<ItineraryLeg> _legs = new List<ItineraryLeg>();
         private readonly List<TrainCar> _droppedCars = new List<TrainCar>();
@@ -138,14 +138,14 @@ namespace AITraffic.Workers
             get { return CurrentLeg != null ? CurrentLeg.RouteDistance : 0f; }
         }
 
-        public double HiringFee { get; private set; }
-        public double TotalHiringFee { get { return HiringFee; } }
+        public double DispatchFee { get; private set; }
+        public double TotalDispatchFee { get { return DispatchFee; } }
         public double BaseFeeCharged { get; private set; }
         public double RefundedAmount { get; internal set; }
         public float TotalRouteDistance { get; private set; }
         public float StartTime { get; private set; }
         public float CompletedTime { get; internal set; }
-        public float IntermediateDwellExpireTime { get; internal set; }
+        public float WaypointDwellExpireTime { get; internal set; }
 
         // CRITICAL INVARIANT [WRK-12, WRK-13]: Non-blocking waypoint exit & turnaround search state. Only WorkerManager mutates it; CancelTask and every terminal path must call ClearAdvanceSearch().
         public System.Threading.Tasks.Task<RailPath> AdvancePathTask { get; internal set; }
@@ -194,7 +194,7 @@ namespace AITraffic.Workers
             Consist = (updatedConsist != null) ? new List<TrainCar>(updatedConsist) : new List<TrainCar>();
         }
 
-        // CRITICAL INVARIANT [WRK-14]: Track set-out cars separately from active Consist so IsTrainCarInActiveWorkerTask immediately returns false ([WRK-04])
+        // CRITICAL INVARIANT [WRK-14]: Track Set-Out Wagon Cut cars separately from active Consist so IsTrainCarInActiveWorkerTask immediately returns false ([WRK-04])
         // while IsTrainCarInAnyWorkerTask preserves despawn/yard-refresh safety.
         internal void RecordDroppedCars(IList<TrainCar> dropped)
         {
@@ -218,7 +218,7 @@ namespace AITraffic.Workers
         {
             get
             {
-                return (Status == HaulTaskStatus.EnRoute || Status == HaulTaskStatus.WaitingAtIntermediate)
+                return (Status == HaulTaskStatus.EnRoute || Status == HaulTaskStatus.WaypointDwell)
                     ? (Time.time - StartTime)
                     : (CompletedTime - StartTime);
             }
@@ -245,11 +245,11 @@ namespace AITraffic.Workers
             get { return Engineer != null && Engineer.HasPendingWorkerBlockedAlert; }
         }
 
-        public bool IsInfiniteIntermediateHold
+        public bool IsManualWaypointHold
         {
             get
             {
-                return Status == HaulTaskStatus.WaitingAtIntermediate && float.IsPositiveInfinity(IntermediateDwellExpireTime);
+                return Status == HaulTaskStatus.WaypointDwell && float.IsPositiveInfinity(WaypointDwellExpireTime);
             }
         }
 
@@ -268,7 +268,7 @@ namespace AITraffic.Workers
             }
         }
 
-        public AtoBHaulTask(
+        public HaulTask(
             string id,
             TrainCar leadLoco,
             List<TrainCar> consist,
@@ -305,7 +305,7 @@ namespace AITraffic.Workers
         {
         }
 
-        public AtoBHaulTask(
+        public HaulTask(
             string id,
             TrainCar leadLoco,
             List<TrainCar> consist,
@@ -336,7 +336,7 @@ namespace AITraffic.Workers
                 _legs[0].Status = ItineraryLegStatus.EnRoute;
             }
 
-            HiringFee = totalFee;
+            DispatchFee = totalFee;
             BaseFeeCharged = baseFeeCharged;
             RefundedAmount = 0.0;
 
@@ -348,7 +348,7 @@ namespace AITraffic.Workers
             TotalRouteDistance = sumDist;
 
             StartTime = Time.time;
-            IntermediateDwellExpireTime = 0f;
+            WaypointDwellExpireTime = 0f;
             InitialWorldPosition = leadLoco != null ? leadLoco.transform.position : Vector3.zero;
             Engineer = engineer;
             Status = HaulTaskStatus.EnRoute;

@@ -9,8 +9,8 @@ using AITraffic.Compat;
 namespace AITraffic.Workers
 {
     /// <summary>
-    /// Coordinates dynamic station wake-up (generating procedural jobs and yard cars)
-    /// when player-employed AI workers or AI trains approach a destination station.
+    /// Coordinates dynamic Station Wake-Up (generating procedural Jobs and yard cars)
+    /// when Worker Trains or Ambient Trains approach a destination station.
     /// Fully compatible with PersistentJobsMod, SelfShunt, PassengerJobs, and DVSignals.
     /// </summary>
     public class StationWakeUpManager
@@ -73,8 +73,8 @@ namespace AITraffic.Workers
         }
 
         /// <summary>
-        /// Evaluates whether an approaching AI train or player-employed worker should trigger
-        /// procedural job and yard car generation for this station.
+        /// Evaluates whether an approaching Ambient Train or Worker Train should trigger
+        /// procedural Job and yard car generation for this station.
         /// </summary>
         public bool ShouldWakeStation(StationJobGenerationRange range)
         {
@@ -87,7 +87,7 @@ namespace AITraffic.Workers
             Vector3 center = range.stationCenterAnchor != null ? range.stationCenterAnchor.position : station.transform.position;
             float wakeSqrDist = Mathf.Max(range.generateJobsSqrDistance, 1440000f); // at least 1200m (1200^2 = 1,440,000)
 
-            // 1. Check Player-Employed Workers
+            // 1. Check Worker Trains
             if (Main.Settings.StationWakeUp == StationWakeUpMode.WorkerTrainsOnly || Main.Settings.StationWakeUp == StationWakeUpMode.AllAITrains)
             {
                 var activeTasks = WorkerManager.Instance.ActiveTasks;
@@ -112,7 +112,7 @@ namespace AITraffic.Workers
                             }
                         }
 
-                        // Check if this station is the worker's destination or origin across any itinerary leg
+                        // Check if this station is the Worker Train's destination or origin across any Itinerary Leg
                         if (matchesStation)
                         {
                             float distSq = (task.LeadLocomotive.transform.position - center).sqrMagnitude;
@@ -124,7 +124,7 @@ namespace AITraffic.Workers
                                     if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                                     {
                                         string sName = station.stationInfo != null ? station.stationInfo.Name : station.name;
-                                        Main.ModEntry.Logger.Log(string.Format("[StationWakeUp] Waking station '{0}' for approaching worker train '{1}' (dist: {2:F0}m).",
+                                        Main.ModEntry.Logger.Log(string.Format("[StationWakeUp] Waking station '{0}' for approaching Worker Train '{1}' (dist: {2:F0}m).",
                                             sName, ModCompatManager.GetCarId(task.LeadLocomotive), Mathf.Sqrt(distSq)));
                                     }
                                 }
@@ -135,7 +135,7 @@ namespace AITraffic.Workers
                 }
             }
 
-            // 2. Check Ambient AI Trains (if AllAITrains mode is selected)
+            // 2. Check Ambient Trains (if AllAITrains mode is selected)
             if (Main.Settings.StationWakeUp == StationWakeUpMode.AllAITrains && TrafficManager.Instance != null)
             {
                 var engineers = TrafficManager.Instance.ActiveEngineers;
@@ -155,7 +155,7 @@ namespace AITraffic.Workers
                                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                                 {
                                     string sName = station.stationInfo != null ? station.stationInfo.Name : station.name;
-                                    Main.ModEntry.Logger.Log(string.Format("[StationWakeUp] Waking station '{0}' for approaching ambient train '{1}' (dist: {2:F0}m).",
+                                    Main.ModEntry.Logger.Log(string.Format("[StationWakeUp] Waking station '{0}' for approaching Ambient Train '{1}' (dist: {2:F0}m).",
                                         sName, ModCompatManager.GetCarId(eng.TrainCar), Mathf.Sqrt(distSq)));
                                 }
                             }
@@ -169,8 +169,8 @@ namespace AITraffic.Workers
         }
 
         /// <summary>
-        /// Prevents premature destruction/despawning of un-taken jobs and yard cars
-        /// while an AI worker train or ambient train is operating in or approaching the station.
+        /// Prevents premature destruction/despawning of un-taken Jobs and yard cars
+        /// while a Worker Train or Ambient Train is operating in or approaching the station.
         /// Maintains an outer hysteresis zone (1600m) to prevent destruction/regeneration loops.
         /// </summary>
         public bool ShouldInhibitJobDestroy(StationJobGenerationRange range)
@@ -184,7 +184,7 @@ namespace AITraffic.Workers
             Vector3 center = range.stationCenterAnchor != null ? range.stationCenterAnchor.position : station.transform.position;
             float destroySqrDist = Mathf.Max(range.destroyGeneratedJobsSqrDistanceRegular, 2560000f); // 1600m^2
 
-            // 1. Check Player-Employed Workers (Active)
+            // 1. Check Worker Trains (Active Haul Tasks)
             var activeTasks = WorkerManager.Instance.ActiveTasks;
             if (activeTasks != null && activeTasks.Count > 0)
             {
@@ -204,7 +204,7 @@ namespace AITraffic.Workers
                 }
             }
 
-            // 2. Check Player-Employed Workers (Completed at Destination)
+            // 2. Check Worker Trains (Completed Haul Tasks at Destination)
             var completedTasks = WorkerManager.Instance.CompletedTasks;
             if (completedTasks != null && completedTasks.Count > 0)
             {
@@ -224,7 +224,7 @@ namespace AITraffic.Workers
                 }
             }
 
-            // 3. Check Ambient AI Trains (if AllAITrains mode is selected)
+            // 3. Check Ambient Trains (if AllAITrains mode is selected)
             if (Main.Settings.StationWakeUp == StationWakeUpMode.AllAITrains && TrafficManager.Instance != null)
             {
                 var engineers = TrafficManager.Instance.ActiveEngineers;
@@ -251,8 +251,8 @@ namespace AITraffic.Workers
         }
 
         /// <summary>
-        /// Checks if a track is the reserved arrival track for an active worker task.
-        /// Used by track reservation filters to direct procedural car generation to other sidings.
+        /// Checks if a track is the reserved arrival track for an active Haul Task.
+        /// Used by track reservation filters to direct procedural car generation to other Yard Tracks.
         /// </summary>
         public bool IsArrivalTrackReserved(RailTrack track)
         {

@@ -14,7 +14,7 @@ using DVSignal = Signals.Game.Signal;
 namespace AITraffic.Core
 {
     /// <summary>
-    /// Represents a corridor between two stations for scheduled ambient or freight traffic.
+    /// Represents a corridor between two stations for scheduled Ambient Train traffic.
     /// </summary>
     public struct TrafficCorridor
     {
@@ -32,7 +32,7 @@ namespace AITraffic.Core
 
     /// <summary>
     /// Schedules and coordinates periodic train departures across major stations in the valley.
-    /// Dispatches Tier 1 ambient runs according to user settings and traffic density.
+    /// Dispatches Tier 1 Ambient Trains according to user settings and traffic density.
     /// </summary>
     public class TrafficScheduler
     {
@@ -356,7 +356,7 @@ namespace AITraffic.Core
         /// Periodic scheduler tick called by TrafficManager.
         /// </summary>
         /// <param name="deltaTime">Elapsed delta time.</param>
-        /// <param name="activeTrainCount">Current count of active AI trains.</param>
+        /// <param name="activeTrainCount">Current count of active AI Consists.</param>
         /// <param name="maxTrains">Target maximum trains allowed by density setting.</param>
         /// <param name="settings">User configuration settings.</param>
         public void UpdateScheduler(float deltaTime, int activeTrainCount, int maxTrains, AITrafficSettings settings)
@@ -386,14 +386,14 @@ namespace AITraffic.Core
             if (_isFirstSchedulerTick)
             {
                 _isFirstSchedulerTick = false;
-                // Grace period: allow player and world 15 seconds to settle before first scheduled ambient dispatch
+                // Grace period: allow player and world 15 seconds to settle before first scheduled Ambient Train dispatch
                 _lastDispatchTime = Time.time - _dispatchIntervalSeconds + 15f;
             }
 
             if (Time.time - _lastDispatchTime >= _dispatchIntervalSeconds)
             {
                 _lastDispatchTime = Time.time;
-                TryDispatchTrain(settings, activeTrainCount, maxTrains);
+                TryDispatchAmbientTrain(settings, activeTrainCount, maxTrains);
             }
 #if DEBUG
             } finally {
@@ -403,7 +403,7 @@ namespace AITraffic.Core
         }
 
         /// <summary>
-        /// Forces an immediate dispatch of an AI train regardless of interval.
+        /// Forces an immediate dispatch of an Ambient Train regardless of interval.
         /// </summary>
         public bool ForceDispatch(AITrafficSettings settings)
         {
@@ -411,7 +411,7 @@ namespace AITraffic.Core
             return DispatchTier1Ambient();
         }
 
-        private void TryDispatchTrain(AITrafficSettings settings, int currentCount, int maxCount)
+        private void TryDispatchAmbientTrain(AITrafficSettings settings, int currentCount, int maxCount)
         {
             try
             {
@@ -423,15 +423,15 @@ namespace AITraffic.Core
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Error(string.Format("Error in TrafficScheduler.TryDispatchTrain: {0}", ex));
+                    Main.ModEntry.Logger.Error(string.Format("Error in TrafficScheduler.TryDispatchAmbientTrain: {0}", ex));
             }
         }
 
         private bool _isDispatching = false;
 
         /// <summary>
-        /// Dispatches a Tier 1 ambient AI train along a major corridor asynchronously, time-slicing
-        /// pathfinding and consist instantiation across multiple frames to eliminate main-thread lag spikes.
+        /// Dispatches a Tier 1 Ambient Train along a major corridor asynchronously, time-slicing
+        /// pathfinding and Consist instantiation across multiple frames to eliminate main-thread lag spikes.
         /// </summary>
         public bool DispatchTier1Ambient(Action<bool> onComplete = null)
         {
@@ -478,7 +478,7 @@ namespace AITraffic.Core
             return Mathf.Min(d0, Mathf.Min(d1, Mathf.Min(d2, Mathf.Min(d3, d4))));
         }
 
-        private System.Collections.IEnumerator DispatchPassingTrainCoroutine(
+        private System.Collections.IEnumerator DispatchPassingEncounterCoroutine(
             HashSet<RailTrack> occupiedSnapshot,
             Vector3 playerPos,
             Action<bool> onComplete)
@@ -510,7 +510,7 @@ namespace AITraffic.Core
                 var trk = rawTracks[i];
                 if (trk == null || trk.curve == null) continue;
 
-                // 1. Length gate (must fit minimum viable consist)
+                // 1. Length gate (must fit minimum viable Consist)
                 if (trk.curve.length < 80f) continue;
 
                 // 2. Physical occupancy gate (O(1) snapshot lookup)
@@ -547,9 +547,9 @@ namespace AITraffic.Core
                                  (trk.outJunction == null && (edge.ToNode == null || edge.ToNode.IncidentEdges.Count <= 1));
                 if (isDeadEnd) continue;
 
-                // 5. Yard storage, industrial loading, and stub track gate:
-                // Passing trains must spawn on through-running sidings, passing loops, or mainline corridors,
-                // never trapped inside dead-end yard storage ladders or loading bays.
+                // 5. Storage Track, Loading Track, and Stub Track gate:
+                // Passing Encounters must spawn on Through Tracks, Passing Loops, or Double-Track Corridors,
+                // never trapped inside dead-end Yard Track storage ladders or Loading Tracks.
                 string tName = trk.name ?? "";
                 bool isDoubleTrackOrMain = edge.IsDoubleTrackMainline || 
                                            tName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -723,7 +723,7 @@ namespace AITraffic.Core
                         if (path == null || !path.IsValid || path.Tracks == null || path.Tracks.Count < 3)
                             continue;
 
-                        // Never spawn a passing encounter train wrong-way onto a center/left parallel track.
+                        // Never spawn a Passing Encounter Consist wrong-way onto a center/left parallel track.
                         if (candEdge != null && candEdge.IsDoubleTrackMainline && candEdge.ParallelEdge != null &&
                             path.Edges != null && path.Nodes != null && path.Edges.Count > 0 && path.Nodes.Count > 1)
                         {
@@ -732,8 +732,8 @@ namespace AITraffic.Core
                                 continue;
                         }
 
-                        // Intermediate track avoidance check: Ensure passing train routes never cut through foreign loading/storage/turntable tracks,
-                        // while allowing immediate origin/destination station ladder tracks matching Pathfinder.EvaluateEdgeCost.
+                        // Intermediate track avoidance check: Ensure Passing Encounter routes never cut through foreign Loading/Storage/Turntable Tracks,
+                        // while allowing immediate origin/destination Station Throat ladder tracks matching Pathfinder.EvaluateEdgeCost.
                         bool traversesStrictlyAvoided = DoesRouteTraverseDisallowedYardTrack(path, candTrack, destTrack);
                         if (traversesStrictlyAvoided || path.TotalDistance >= 500000f)
                         {
@@ -805,7 +805,7 @@ namespace AITraffic.Core
                         if (!TrainSpawner.CanConsistFitOnTrack(liveries, candTrack, startSpan, flipConsist))
                             continue;
 
-                        // Spawn passing train asynchronously with time-slicing (1 car/frame)
+                        // Spawn Passing Encounter Consist asynchronously with time-slicing (1 car/frame)
                         AIEngineer engineer = null;
                         bool spawnComplete = false;
 
@@ -821,7 +821,7 @@ namespace AITraffic.Core
                         if (IsTrackOccupied(candTrack))
                             continue;
 
-                        AITraffic.Diagnostics.PerformanceProfiler.SetSchedulerState(string.Format("Spawning Passing Train on '{0}'", candTrack.name));
+                        AITraffic.Diagnostics.PerformanceProfiler.SetSchedulerState(string.Format("Spawning Passing Encounter on '{0}'", candTrack.name));
                         yield return TrafficManager.Instance.StartCoroutine(TrainSpawner.SpawnAITrainCoroutine(
                             candTrack,
                             specs,
@@ -843,7 +843,7 @@ namespace AITraffic.Core
                             continue;
 
                         engineer.CurrentPath = path;
-                        engineer.IsEncounterTrain = true;
+                        engineer.IsPassingEncounter = true;
 
                         string origName = (nearestStation != null && nearestStation.stationInfo != null && !string.IsNullOrEmpty(nearestStation.stationInfo.Name))
                             ? string.Format("Line near {0}", nearestStation.stationInfo.Name)
@@ -870,7 +870,7 @@ namespace AITraffic.Core
 
                         if (Main.IsDebugLoggingEnabled)
                         {
-                            Main.LogDebug(string.Format("[TrafficScheduler] Dispatched Omnipresent Passing Train ({0} -> {1}, Consist: {2}) on track '{3}' (Route: {4:F0}m, Closest to Player: {5:F0}m).",
+                            Main.LogDebug(string.Format("[TrafficScheduler] Dispatched Omnipresent Passing Encounter ({0} -> {1}, Consist: {2}) on track '{3}' (Route: {4:F0}m, Closest to Player: {5:F0}m).",
                                 origName, destName, consistType, candTrack.name, path.TotalDistance, closestDist));
                         }
 
@@ -884,7 +884,7 @@ namespace AITraffic.Core
 
             if (Main.IsDebugLoggingEnabled)
             {
-                Main.LogDebug(string.Format("[TrafficScheduler] Passing train check: Evaluated {0} tracks ({1} path searches) near player but found no viable deadlock-free route.",
+                Main.LogDebug(string.Format("[TrafficScheduler] Passing Encounter check: Evaluated {0} tracks ({1} path searches) near player but found no viable deadlock-free route.",
                     maxTracksToCheck, pathSearches));
             }
 
@@ -893,7 +893,7 @@ namespace AITraffic.Core
 
         /// <summary>
         /// Mathematically predicts and validates whether a proposed route is 100% free of head-on traps
-        /// or unresolvable single-track bottlenecks with the player and active AI trains.
+        /// or unresolvable Single-Track Corridor bottlenecks with the player and active AI Consists.
         /// </summary>
         public static bool PredictDeadlockConflict(
             RailTrack spawnTrack,
@@ -962,13 +962,13 @@ namespace AITraffic.Core
                         bool isDouble = (edge != null && edge.IsDoubleTrackMainline);
                         if (!isDouble)
                         {
-                            // Opposing traffic on single track! Ensure a passing siding or double-track section exists between them
+                            // Opposing traffic on Single-Track Corridor! Ensure a Passing Loop or Double-Track Corridor exists between them
                             int meetIdx = routePath.Tracks.IndexOf(projTrack);
                             bool hasPassingLoopBetween = false;
                             for (int i = 0; i < meetIdx; i++)
                             {
                                 var intermediate = routePath.Tracks[i];
-                                if (AITraffic.Navigation.Pathfinder.IsPassingOrSidingTrack(intermediate))
+                                if (AITraffic.Navigation.Pathfinder.IsPassingLoopTrack(intermediate))
                                 {
                                     hasPassingLoopBetween = true;
                                     break;
@@ -983,14 +983,14 @@ namespace AITraffic.Core
 
                             if (!hasPassingLoopBetween)
                             {
-                                return false; // Deadlock: Opposing traffic on single track without passing loop!
+                                return false; // Deadlock: Opposing traffic on Single-Track Corridor without Passing Loop!
                             }
                         }
                     }
                 }
             }
 
-            // Rule C: Active AI Train Interlock
+            // Rule C: Active AI Consist Interlock
             if (TrafficManager.Instance != null && TrafficManager.Instance.ActiveEngineers != null)
             {
                 var engineers = TrafficManager.Instance.ActiveEngineers;
@@ -1047,11 +1047,11 @@ namespace AITraffic.Core
                                 if (isOpposing)
                                 {
                                     bool hasIntermediateLoop = false;
-                                    // Intermediate passing loop must be along the line between station exit (m >= 2) and meeting point
+                                    // Intermediate Passing Loop must be along the line between station exit (m >= 2) and meeting point
                                     for (int m = 2; m < meetIdx - 1; m++)
                                     {
                                         var intermediate = routePath.Tracks[m];
-                                        if (AITraffic.Navigation.Pathfinder.IsPassingOrSidingTrack(intermediate))
+                                        if (AITraffic.Navigation.Pathfinder.IsPassingLoopTrack(intermediate))
                                         {
                                             hasIntermediateLoop = true;
                                             break;
@@ -1066,7 +1066,7 @@ namespace AITraffic.Core
 
                                     if (!hasIntermediateLoop)
                                     {
-                                        return false; // Deadlock conflict: Opposing active AI train on single track without passing loop!
+                                        return false; // Deadlock conflict: Opposing active AI Consist on Single-Track Corridor without Passing Loop!
                                     }
                                 }
                             }
@@ -1149,15 +1149,15 @@ namespace AITraffic.Core
                     ? AITraffic.Navigation.RailGraph.BuildOccupiedTracksSnapshot()
                     : new HashSet<RailTrack>();
 
-                // --- PASSING TRAIN DISPATCH ---
-                // Spawns omnipresent passing trains on any valid track within 500m-1400m of the player,
+                // --- PASSING ENCOUNTER DISPATCH ---
+                // Spawns omnipresent Passing Encounters on any valid track within 500m-1400m of the player,
                 // backed by the Predictive Deadlock Engine to guarantee zero head-on traps or blockages.
                 // CRITICAL INVARIANT [FLT-10]: Gate omnipresent passing encounters with && _nextDispatchIsEncounter so standard corridor traffic is never starved.
                 bool shouldTryPassing = (playerPos != Vector3.zero && (Main.Settings == null || Main.Settings.MoreTrainEncounters) && _nextDispatchIsEncounter);
                 if (shouldTryPassing)
                 {
                     bool passingSuccess = false;
-                    yield return DispatchPassingTrainCoroutine(occupiedSnapshot, playerPos, (ok) =>
+                    yield return DispatchPassingEncounterCoroutine(occupiedSnapshot, playerPos, (ok) =>
                     {
                         passingSuccess = ok;
                     });
@@ -1231,7 +1231,7 @@ namespace AITraffic.Core
                     RailPath routePath = null;
                     RailTrack spawnTrack = null;
 
-                    // Deterministically generate consist specs once so length check and spawn are 100% identical
+                    // Deterministically generate Consist specs once so length check and spawn are 100% identical
                     List<ConsistCarSpec> specs = ConsistDefinitions.GetConsistSpecs(corridor.PreferredConsist, corridor.OriginYardId, corridor.DestinationYardId, _rng);
                     if (specs == null || specs.Count == 0) continue;
 
@@ -1284,18 +1284,18 @@ namespace AITraffic.Core
                         flipConsist = !forward;
                     }
 
-                    // Query if candidate spawn track has a governing main signal facing departure
+                    // Query if candidate spawn track has a Governing Main Signal facing departure
                     DVSignal govSig;
                     double sigSpan;
                     bool hasMainSig = AITraffic.Navigation.SignalRegistry.TryGetGoverningMainSignal(spawnTrack, isForwardDeparture, out govSig, out sigSpan);
                     var spawnEdge = (AITraffic.Navigation.RailGraph.Instance != null) ? AITraffic.Navigation.RailGraph.Instance.GetEdge(spawnTrack) : null;
                     bool isYardOrStorage = (spawnEdge != null && spawnEdge.IsYardTrack) || AITraffic.Navigation.Pathfinder.IsIndustrialYardOrStorageTrack(spawnTrack);
-                    bool startInShuntingMode = isYardOrStorage && !hasMainSig;
+                    bool startInOnSightShuntingMode = isYardOrStorage && !hasMainSig;
                     float trackLen = (spawnTrack.curve != null) ? spawnTrack.curve.length : 0f;
 
                     if (hasMainSig && trackLen > 0f)
                     {
-                        // Place consist safely behind the governing main signal mast (>= 20-25m buffer)
+                        // Place Consist safely behind the Governing Main Signal mast (>= 20-25m buffer)
                         if (isForwardDeparture)
                         {
                             startSpan = Math.Max(15.0, sigSpan - consistLen - 25.0);
@@ -1307,7 +1307,7 @@ namespace AITraffic.Core
                     }
                     else
                     {
-                        // Default siding placement
+                        // Default Yard Track / Passing Loop placement
                         if (trackLen >= consistLen + 30f)
                         {
                             startSpan = Math.Max(15.0, (trackLen - consistLen) * 0.5);
@@ -1324,8 +1324,8 @@ namespace AITraffic.Core
                         continue;
                     }
 
-                    // Yield a frame right before consist instantiation so frame starts with clean GPU/CPU budget
-                    // Spawn ambient consist asynchronously, time-slicing 1 car per frame across multiple frames
+                    // Yield a frame right before Consist instantiation so frame starts with clean GPU/CPU budget
+                    // Spawn Ambient Train Consist asynchronously, time-slicing 1 car per frame across multiple frames
                     AIEngineer engineer = null;
                     bool spawnComplete = false;
 
@@ -1345,7 +1345,7 @@ namespace AITraffic.Core
                             spawnComplete = true;
                         },
                         consistType: corridor.PreferredConsist,
-                        startInShuntingMode: startInShuntingMode));
+                        startInOnSightShuntingMode: startInOnSightShuntingMode));
 
                     while (!spawnComplete)
                     {
@@ -1375,8 +1375,8 @@ namespace AITraffic.Core
                     RecordOrigin(corridor.OriginYardId);
 
                     if (Main.IsDebugLoggingEnabled)
-                        Main.LogDebug(string.Format("[TrafficScheduler] Dispatched Tier 1 Ambient Train ({0} -> {1}, Consist: {2}) on track '{3}' (Route: {4:F0}m, ShuntingMode: {5}).",
-                            corridor.OriginYardId, corridor.DestinationYardId, corridor.PreferredConsist, spawnTrack.name, routePath.TotalDistance, startInShuntingMode));
+                        Main.LogDebug(string.Format("[TrafficScheduler] Dispatched Tier 1 Ambient Train ({0} -> {1}, Consist: {2}) on track '{3}' (Route: {4:F0}m, OnSightShuntingMode: {5}).",
+                            corridor.OriginYardId, corridor.DestinationYardId, corridor.PreferredConsist, spawnTrack.name, routePath.TotalDistance, startInOnSightShuntingMode));
 
                     if (Main.Settings != null && Main.Settings.MoreTrainEncounters)
                     {
@@ -1478,7 +1478,7 @@ namespace AITraffic.Core
                         string fOrigYard = (station.stationInfo != null && !string.IsNullOrEmpty(station.stationInfo.YardID)) ? station.stationInfo.YardID : "ORIG";
                         string fDestYard = (candidateDest.stationInfo != null && !string.IsNullOrEmpty(candidateDest.stationInfo.YardID)) ? candidateDest.stationInfo.YardID : "DEST";
 
-                        // Deterministically generate consist specs once so length check and spawn are 100% identical
+                        // Deterministically generate Consist specs once so length check and spawn are 100% identical
                         List<ConsistCarSpec> fallbackSpecs = ConsistDefinitions.GetConsistSpecs(inferredConsist, fOrigYard, fDestYard, _rng);
                         if (fallbackSpecs == null || fallbackSpecs.Count == 0) continue;
 
@@ -1530,18 +1530,18 @@ namespace AITraffic.Core
                                 flipConsist = !forward;
                             }
 
-                            // Query if candidate spawn track has a governing main signal facing departure
+                            // Query if candidate spawn track has a Governing Main Signal facing departure
                             DVSignal govSig;
                             double sigSpan;
                             bool hasMainSig = AITraffic.Navigation.SignalRegistry.TryGetGoverningMainSignal(spawnTrack, isForwardDeparture, out govSig, out sigSpan);
                             var spawnEdge = (AITraffic.Navigation.RailGraph.Instance != null) ? AITraffic.Navigation.RailGraph.Instance.GetEdge(spawnTrack) : null;
                             bool isYardOrStorage = (spawnEdge != null && spawnEdge.IsYardTrack) || AITraffic.Navigation.Pathfinder.IsIndustrialYardOrStorageTrack(spawnTrack);
-                            bool startInShuntingMode = isYardOrStorage && !hasMainSig;
+                            bool startInOnSightShuntingMode = isYardOrStorage && !hasMainSig;
                             float trackLen = (spawnTrack.curve != null) ? spawnTrack.curve.length : 0f;
 
                             if (hasMainSig && trackLen > 0f)
                             {
-                                // Place consist safely behind the governing main signal mast (>= 20-25m buffer)
+                                // Place Consist safely behind the Governing Main Signal mast (>= 20-25m buffer)
                                 if (isForwardDeparture)
                                 {
                                     startSpan = Math.Max(15.0, sigSpan - fallbackConsistLen - 25.0);
@@ -1553,7 +1553,7 @@ namespace AITraffic.Core
                             }
                             else
                             {
-                                // Default siding placement
+                                // Default Yard Track / Passing Loop placement
                                 if (trackLen >= fallbackConsistLen + 30f)
                                 {
                                     startSpan = Math.Max(15.0, (trackLen - fallbackConsistLen) * 0.5);
@@ -1571,7 +1571,7 @@ namespace AITraffic.Core
                             string origYard = (station.stationInfo != null && !string.IsNullOrEmpty(station.stationInfo.YardID)) ? station.stationInfo.YardID : "ORIG";
                             string destYard = (candidateDest.stationInfo != null && !string.IsNullOrEmpty(candidateDest.stationInfo.YardID)) ? candidateDest.stationInfo.YardID : "DEST";
 
-                            // Spawn ambient consist asynchronously, time-slicing 1 car per frame across multiple frames
+                            // Spawn Ambient Train Consist asynchronously, time-slicing 1 car per frame across multiple frames
                             AIEngineer engineer = null;
                             bool spawnComplete = false;
 
@@ -1591,7 +1591,7 @@ namespace AITraffic.Core
                                     spawnComplete = true;
                                 },
                                 consistType: inferredConsist,
-                                startInShuntingMode: startInShuntingMode));
+                                startInOnSightShuntingMode: startInOnSightShuntingMode));
 
                             while (!spawnComplete)
                             {
@@ -1621,8 +1621,8 @@ namespace AITraffic.Core
                                 // CRITICAL INVARIANT [LOG-01]: Zero Un-Gated Production Logging (See GRAVEYARD.md)
                                 if (Main.IsDebugLoggingEnabled)
                                 {
-                                    Main.LogDebug(string.Format("[TrafficScheduler] Dispatched Dynamic Ambient Train ({0} -> {1}, Consist: {2}) on track '{3}' (Route: {4:F0}m, ShuntingMode: {5}).",
-                                        origName, destName, inferredConsist, spawnTrack.name, fallbackPath.TotalDistance, startInShuntingMode));
+                                    Main.LogDebug(string.Format("[TrafficScheduler] Dispatched Dynamic Ambient Train ({0} -> {1}, Consist: {2}) on track '{3}' (Route: {4:F0}m, OnSightShuntingMode: {5}).",
+                                        origName, destName, inferredConsist, spawnTrack.name, fallbackPath.TotalDistance, startInOnSightShuntingMode));
                                 }
 
                                 if (Main.Settings != null && Main.Settings.MoreTrainEncounters)
@@ -1649,7 +1649,7 @@ namespace AITraffic.Core
 
         /// <summary>
         /// Verifies that candidate spawn track and initial departure route are safely distanced from the player.
-        /// Prevents dangerous situations where an AI train spawns on a long yard track (e.g. Harbor D/G)
+        /// Prevents dangerous situations where an Ambient Train spawns on a long Yard Track (e.g. Harbor D/G)
         /// heading straight toward an oncoming player within 1200m.
         /// </summary>
         private static bool IsDepartureHeadingTowardsPlayer(RailTrack spawnTrack, RailPath routePath, Vector3 playerPos)
@@ -1736,20 +1736,20 @@ namespace AITraffic.Core
         }
 
         /// <summary>
-        /// Determines if a track is a dedicated through / mainline track (e.g. [#]HB-1, [#]MF-1, or connecting corridor)
+        /// Determines if a track is a dedicated Through Track / mainline track (e.g. [#]HB-1, [#]MF-1, or connecting corridor)
         /// where persistent procedural wagons and yard jobs are NEVER spawned.
         /// </summary>
         public static bool IsThroughOrMainlineTrack(RailTrack track)
         {
             if (track == null || track.curve == null) return false;
 
-            // Buffer stop / dead-end sidings are NEVER through tracks
+            // Buffer stop / Stub Tracks are NEVER Through Tracks
             if (IsDeadEndTrack(track))
             {
                 return false;
             }
 
-            // Station central running/bypass lines (ending in [--]) are through-tracks, NOT avoided tracks
+            // Station central running/bypass lines (ending in [--]) are Through Tracks, NOT avoided tracks
             string name = track.name ?? "";
             if (name.Contains("[--]") || name.EndsWith("--", StringComparison.OrdinalIgnoreCase) || name.EndsWith("--]", StringComparison.OrdinalIgnoreCase))
             {
@@ -1775,13 +1775,13 @@ namespace AITraffic.Core
                     return true;
                 }
 
-                // Mainline through track ([#] or TrackID.MAIN_LINE_TYPE)
+                // Mainline Through Track ([#] or TrackID.MAIN_LINE_TYPE)
                 if (part == DV.Logic.Job.TrackID.MAIN_LINE_TYPE || display.Contains("[#]"))
                 {
                     return true;
                 }
 
-                // Explicitly reject yard storage, loading, inbound/outbound transfer, parking tracks
+                // Explicitly reject Yard Track storage, Loading, Inbound/Outbound transfer, and parking tracks
                 if (part == DV.Logic.Job.TrackID.STORAGE_TYPE ||
                     part == DV.Logic.Job.TrackID.LOADING_TYPE ||
                     part == DV.Logic.Job.TrackID.REGULAR_IN_TYPE ||
@@ -2030,7 +2030,7 @@ namespace AITraffic.Core
             string n = t.name ?? "";
             string lower = n.ToLowerInvariant();
 
-            // 1. Dedicated DoubleTrack mod passing sidings
+            // 1. Dedicated DoubleTrack mod Passing Loops
             // e.g. "[y]_[doubletrack]_[Siding-14-D]", "[y]_[doubletrack]_[Siding-DT-Donut-Upper-D] 41"
             if (lower.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 &&
                 lower.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -2046,21 +2046,21 @@ namespace AITraffic.Core
                 return true;
             }
 
-            // 3. Station passing loops and sidings ending in "-S]" or containing "[S]"
+            // 3. Station Passing Loops and Storage Tracks ending in "-S]" or containing "[S]"
             // e.g. "[Y]_[GF]_[B-01-S]", "[Y]_[HB]_[D-01-S]", "Siding-01-S]"
             if (lower.EndsWith("-s]") || lower.EndsWith("_s]") || lower.IndexOf("_[s]", StringComparison.OrdinalIgnoreCase) >= 0 || lower.IndexOf("[s]", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
             }
 
-            // 4. Generic siding keywords
+            // 4. Generic Passing Loop / siding name keywords
             if (lower.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 lower.IndexOf("pass", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
             }
 
-            // 5. Strictly reject active mainline running tracks, high-speed lines, and passenger platform tracks
+            // 5. Strictly reject active mainline running tracks, high-speed lines, and Passenger Tracks
             if (n.Contains("[#]") ||
                 lower.IndexOf("main", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 lower.IndexOf("ml", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -2073,7 +2073,7 @@ namespace AITraffic.Core
                 return false;
             }
 
-            // 6. Strictly reject industrial loading/unloading, inbound, outbound, caboose, and active yard shunting tracks
+            // 6. Strictly reject Loading Tracks, Inbound Tracks, Outbound Tracks, Service Tracks, and active yard shunting tracks
             if (lower.StartsWith("[l]") || lower.StartsWith("[i]") || lower.StartsWith("[o]") || lower.StartsWith("[c]") ||
                 lower.IndexOf("-l]", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 lower.IndexOf("-i]", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -2152,7 +2152,7 @@ namespace AITraffic.Core
             {
                 if (isPax)
                 {
-                    // Pass 1: Passenger Platform tracks
+                    // Pass 1: Passenger Tracks
                     for (int i = 0; i < destStation.AllStationTracks.Count; i++)
                     {
                         var t = destStation.AllStationTracks[i];
@@ -2161,7 +2161,7 @@ namespace AITraffic.Core
                             results.Add(t);
                     }
 
-                    // Pass 2: Passing loops / Station sidings
+                    // Pass 2: Passing Loops / Double-Ended station tracks
                     for (int i = 0; i < destStation.AllStationTracks.Count; i++)
                     {
                         var t = destStation.AllStationTracks[i];
@@ -2173,7 +2173,7 @@ namespace AITraffic.Core
                 else
                 {
                     // FREIGHT TRAIN
-                    // Pass 1: Inbound [I] tracks (e.g. C-04-I)
+                    // Pass 1: Inbound Tracks [I] (e.g. C-04-I)
                     for (int i = 0; i < destStation.AllStationTracks.Count; i++)
                     {
                         var t = destStation.AllStationTracks[i];
@@ -2184,7 +2184,7 @@ namespace AITraffic.Core
                             results.Add(t);
                     }
 
-                    // Pass 2: Yard storage / classification tracks [S] (excluding dead-end sidings and active shunting zones)
+                    // Pass 2: Storage Tracks [S] (excluding Stub Tracks and active shunting zones)
                     for (int i = 0; i < destStation.AllStationTracks.Count; i++)
                     {
                         var t = destStation.AllStationTracks[i];
@@ -2195,7 +2195,7 @@ namespace AITraffic.Core
                             results.Add(t);
                     }
 
-                    // Pass 3: Passing loops / mainline station loops
+                    // Pass 3: Passing Loops / Through Tracks
                     for (int i = 0; i < destStation.AllStationTracks.Count; i++)
                     {
                         var t = destStation.AllStationTracks[i];
@@ -2311,7 +2311,7 @@ namespace AITraffic.Core
                 if (trk == null) continue;
                 if (!AITraffic.Navigation.Pathfinder.IsStrictlyAvoidedThroughTrack(trk)) continue;
 
-                // Always reject loading tracks (-L]) and turntables (-T] / Turntable) even inside origin/dest yards
+                // Always reject Loading Tracks (-L]) and Turntable Tracks (-T] / Turntable) even inside origin/dest yards
                 string tn = trk.name ?? string.Empty;
                 if (tn.EndsWith("-L]", StringComparison.OrdinalIgnoreCase) ||
                     tn.EndsWith("-T]", StringComparison.OrdinalIgnoreCase) ||
@@ -2320,7 +2320,7 @@ namespace AITraffic.Core
                     return true;
                 }
 
-                // Allow immediate origin/destination station ladder tracks (e.g. HB/CS approach/exit tracks)
+                // Allow immediate origin/destination Station Throat ladder tracks (e.g. HB/CS approach/exit tracks)
                 var trkEdge = (graph != null) ? graph.GetEdge(trk) : null;
                 string trkYard = (trkEdge != null) ? trkEdge.StationYardId : null;
                 bool inOriginYard = !string.IsNullOrEmpty(originYard) && string.Equals(trkYard, originYard, StringComparison.OrdinalIgnoreCase);
@@ -2361,7 +2361,7 @@ namespace AITraffic.Core
         }
 
         /// <summary>
-        /// Maximum allowable uphill incline grade (in %) along the departure route when spawning ambient trains.
+        /// Maximum allowable uphill incline grade (in %) along the departure route when spawning Ambient Trains.
         /// Declines (downhill) and level tracks are allowed; steep inclines (> 0.40%) are strictly avoided
         /// to prevent initial spawn hill start failures before the air brake system is fully pressurized.
         /// </summary>
@@ -2371,7 +2371,7 @@ namespace AITraffic.Core
         /// <summary>
         /// Computes the effective departure grade (in %) along the route's travel direction.
         /// Positive values indicate an uphill climb (incline). Negative values indicate a downhill descent (decline).
-        /// Inspects both the initial spawn track and the consist footprint (~250m) to prevent spawning on steep inclines.
+        /// Inspects both the initial spawn track and the Consist footprint (~250m) to prevent spawning on steep inclines.
         /// </summary>
         public static float CalculateDepartureGrade(RailPath path, float maxSampleDistance = 250f)
         {
@@ -2404,7 +2404,7 @@ namespace AITraffic.Core
             float hDist0 = Mathf.Sqrt(Mathf.Pow(departureEndPos.x - departureStartPos.x, 2) + Mathf.Pow(departureEndPos.z - departureStartPos.z, 2));
             float track0Grade = hDist0 > 0.1f ? (deltaY0 / hDist0) * 100f : 0f;
 
-            // Also inspect the cumulative elevation change across the consist footprint (~250m)
+            // Also inspect the cumulative elevation change across the Consist footprint (~250m)
             float accumulatedDist = t0.curve.length;
             Vector3 lastPos = departureEndPos;
 
@@ -2427,7 +2427,7 @@ namespace AITraffic.Core
             float totalHDist = Mathf.Sqrt(Mathf.Pow(lastPos.x - departureStartPos.x, 2) + Mathf.Pow(lastPos.z - departureStartPos.z, 2));
             float cumulativeGrade = totalHDist > 0.1f ? (totalDeltaY / totalHDist) * 100f : 0f;
 
-            // Return the most uphill incline between the initial track and the extended consist footprint
+            // Return the most uphill incline between the initial track and the extended Consist footprint
             return Mathf.Max(track0Grade, cumulativeGrade);
         }
 
@@ -2444,7 +2444,7 @@ namespace AITraffic.Core
 
             var list = new List<RailTrack>();
 
-            // 1. Designated through tracks in station (prefer flatter station yard tracks)
+            // 1. Designated Through Tracks in station (prefer flatter Yard Tracks)
             if (originStation.AllStationTracks != null)
             {
                 for (int i = 0; i < originStation.AllStationTracks.Count; i++)
@@ -2507,7 +2507,7 @@ namespace AITraffic.Core
                 }
             }
 
-            // 3. Tier 2 Fallback: If no Tier 1 through/mainline tracks were found, fall back to station Inbound receiving tracks ([I])
+            // 3. Tier 2 Fallback: If no Tier 1 Through Tracks were found, fall back to station Inbound Tracks ([I])
             if (list.Count == 0 && originStation.AllStationTracks != null)
             {
                 for (int i = 0; i < originStation.AllStationTracks.Count; i++)
@@ -2550,7 +2550,7 @@ namespace AITraffic.Core
             }
 
             // Tier 2 Dynamic Fallback: If static departure tracks yielded no clear or sufficiently long candidates,
-            // query clear station Inbound receiving tracks ([I])
+            // query clear station Inbound Tracks ([I])
             if (results.Count == 0 && originStation.AllStationTracks != null)
             {
                 for (int i = 0; i < originStation.AllStationTracks.Count; i++)
@@ -2643,7 +2643,7 @@ namespace AITraffic.Core
                 yield break;
             }
 
-            // Randomize destination tracks so arrivals don't always target the identical siding
+            // Randomize destination tracks so arrivals don't always target the identical track
             for (int i = destTracks.Count - 1; i > 0; i--)
             {
                 int r = UnityEngine.Random.Range(0, i + 1);
@@ -2691,7 +2691,7 @@ namespace AITraffic.Core
                                           depEdge.IsDoubleTrackMainline &&
                                           depEdge.ParallelEdge != null &&
                                           !depEdge.IsYardTrack &&
-                                          !depEdge.IsPassingLoopOrSiding &&
+                                          !depEdge.IsPassingLoop &&
                                           !depEdge.IsIndustrialYardOrStorageTrack &&
                                           (depEdge.IsRightHandInDirection(true) != depEdge.IsRightHandInDirection(false)));
 
@@ -2712,15 +2712,15 @@ namespace AITraffic.Core
                     var path = pathTask.Result;
                     if (path != null && path.IsValid && path.Tracks.Count > 0 && path.TotalDistance >= minCorridorDist)
                     {
-                        // Check if candidate route traverses any foreign avoided tracks, loading tracks ([L]), or turntables ([T]),
-                        // while allowing immediate origin/destination station ladder tracks (matching Pathfinder.EvaluateEdgeCost).
+                        // Check if candidate route traverses any foreign avoided tracks, Loading Tracks ([L]), or Turntable Tracks ([T]),
+                        // while allowing immediate origin/destination Station Throat ladder tracks (matching Pathfinder.EvaluateEdgeCost).
                         bool traversesStrictlyAvoided = DoesRouteTraverseDisallowedYardTrack(path, depTrack, dt);
                         if (traversesStrictlyAvoided || path.TotalDistance >= 500000f)
                         {
                             // CRITICAL INVARIANT [LOG-01]: Zero Un-Gated Production Logging (See GRAVEYARD.md)
                             if (Main.IsDebugLoggingEnabled)
                             {
-                                Main.LogDebug(string.Format("Skipping spawn track '{0}' to '{1}': Route traverses strictly avoided loading track or has excessive penalty distance ({2:F0}m).",
+                                Main.LogDebug(string.Format("Skipping spawn track '{0}' to '{1}': Route traverses strictly avoided Loading Track or has excessive penalty distance ({2:F0}m).",
                                     depTrack.name, dt.name, path.TotalDistance));
                             }
                             continue;

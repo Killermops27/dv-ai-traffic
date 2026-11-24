@@ -30,7 +30,7 @@ namespace AITraffic.Workers.Paperwork
         public double EstimatedFee;
     }
 
-    public class WorkerItinerarySheetData
+    public class ItinerarySheetData
     {
         public string SheetId;
         public TrainCar LeadLocomotive;
@@ -85,9 +85,9 @@ namespace AITraffic.Workers.Paperwork
 
     /// <summary>
     /// Pure procedural pixel-bitmap renderer and read-only DV JobOverview template extractor
-    /// for diegetic 3D dispatch terminals and physical itinerary sheets.
+    /// for diegetic 3D Dispatch Consoles and physical Itinerary Sheets.
     /// </summary>
-    internal static class DispatchPaperRenderer
+    internal static class ItinerarySheetRenderer
     {
         private static bool _templateChecked;
         private static bool _hasTemplate;
@@ -333,7 +333,7 @@ namespace AITraffic.Workers.Paperwork
             return _hasTemplate;
         }
 
-        public static Texture2D RenderItineraryTexture(WorkerItinerarySheetData data, ItinerarySheetStatus status)
+        public static Texture2D RenderItineraryTexture(ItinerarySheetData data, ItinerarySheetStatus status)
         {
             const int w = 512;
             const int h = 640;
@@ -503,7 +503,7 @@ namespace AITraffic.Workers.Paperwork
             {
                 FillRect(pixels, w, h, 60, 110, w - 120, 290, stripBg);
                 DrawRectBorder(pixels, w, h, 60, 110, w - 120, 290, 3, bezel);
-                DrawCenteredText(pixels, w, h, "STATION OFFICE 3D DISPATCH TERMINAL", 0, w, 336, 2, cyan);
+                DrawCenteredText(pixels, w, h, "STATION OFFICE 3D DISPATCH CONSOLE", 0, w, 336, 2, cyan);
                 string stLabel = string.Format("{0} [{1}]",
                     Trunc(string.IsNullOrEmpty(snap.StationName) ? "STATION" : snap.StationName, 26),
                     Trunc(string.IsNullOrEmpty(snap.StationYardId) ? "YARD" : snap.StationYardId, 8));
@@ -764,13 +764,13 @@ namespace AITraffic.Workers.Paperwork
     /// </summary>
     // CRITICAL INVARIANT [WRK-15]: Exclude itinerary sheets from vanilla storage serialization across all StorageTypes
     // and never attach JobOverview/JobOverviewUse components so career saves and JobValidators remain untouched.
-    public class WorkerItinerarySheet : MonoBehaviour
+    public class ItinerarySheet : MonoBehaviour
     {
-        private static readonly List<WorkerItinerarySheet> s_allSheets = new List<WorkerItinerarySheet>();
+        private static readonly List<ItinerarySheet> s_allSheets = new List<ItinerarySheet>();
 
-        public WorkerItinerarySheetData Data { get; private set; }
+        public ItinerarySheetData Data { get; private set; }
         public ItinerarySheetStatus Status { get; private set; }
-        public AtoBHaulTask LinkedTask { get; private set; }
+        public HaulTask LinkedTask { get; private set; }
         public bool IsPinnedInCab { get; private set; }
 
         private ItemBase _itemBase;
@@ -792,21 +792,21 @@ namespace AITraffic.Workers.Paperwork
             get { return _itemBase != null && _itemBase.IsGrabbed(); }
         }
 
-        public static List<WorkerItinerarySheet> GetAllSheetsSnapshot()
+        public static List<ItinerarySheet> GetAllSheetsSnapshot()
         {
             for (int i = s_allSheets.Count - 1; i >= 0; i--)
             {
                 if (s_allSheets[i] == null) s_allSheets.RemoveAt(i);
             }
-            return new List<WorkerItinerarySheet>(s_allSheets);
+            return new List<ItinerarySheet>(s_allSheets);
         }
 
-        public static WorkerItinerarySheet FindDraftSheetForLocomotive(TrainCar loco)
+        public static ItinerarySheet FindDraftSheetForLocomotive(TrainCar loco)
         {
             if (loco == null) return null;
             for (int i = s_allSheets.Count - 1; i >= 0; i--)
             {
-                WorkerItinerarySheet s = s_allSheets[i];
+                ItinerarySheet s = s_allSheets[i];
                 if (s == null)
                 {
                     s_allSheets.RemoveAt(i);
@@ -820,12 +820,12 @@ namespace AITraffic.Workers.Paperwork
             return null;
         }
 
-        public static WorkerItinerarySheet FindHeldOrPocketDraftSheet(TrainCar optionalLoco = null)
+        public static ItinerarySheet FindHeldOrPocketDraftSheet(TrainCar optionalLoco = null)
         {
             // 1. Check physically grabbed sheets first
             for (int i = s_allSheets.Count - 1; i >= 0; i--)
             {
-                WorkerItinerarySheet s = s_allSheets[i];
+                ItinerarySheet s = s_allSheets[i];
                 if (s == null)
                 {
                     s_allSheets.RemoveAt(i);
@@ -849,7 +849,7 @@ namespace AITraffic.Workers.Paperwork
                         for (int i = 0; i < items.Length; i++)
                         {
                             if (items[i] == null) continue;
-                            WorkerItinerarySheet s = items[i].GetComponent<WorkerItinerarySheet>();
+                            ItinerarySheet s = items[i].GetComponent<ItinerarySheet>();
                             if (s != null && s.Status == ItinerarySheetStatus.Draft
                                 && (optionalLoco == null || (s.Data != null && s.Data.LeadLocomotive == optionalLoco)))
                             {
@@ -864,12 +864,12 @@ namespace AITraffic.Workers.Paperwork
             return null;
         }
 
-        public static void NotifyTaskFinished(AtoBHaulTask task, bool completed)
+        public static void NotifyTaskFinished(HaulTask task, bool completed)
         {
             if (task == null) return;
             for (int i = s_allSheets.Count - 1; i >= 0; i--)
             {
-                WorkerItinerarySheet s = s_allSheets[i];
+                ItinerarySheet s = s_allSheets[i];
                 if (s == null)
                 {
                     s_allSheets.RemoveAt(i);
@@ -885,11 +885,11 @@ namespace AITraffic.Workers.Paperwork
         // CRITICAL INVARIANT [WRK-15]: Purge all mod-spawned itinerary sheets from Inventory and world on scene unload or mod disable.
         public static void ClearAllForWorldUnload()
         {
-            List<WorkerItinerarySheet> snapshot = new List<WorkerItinerarySheet>(s_allSheets);
+            List<ItinerarySheet> snapshot = new List<ItinerarySheet>(s_allSheets);
             s_allSheets.Clear();
             for (int i = 0; i < snapshot.Count; i++)
             {
-                WorkerItinerarySheet s = snapshot[i];
+                ItinerarySheet s = snapshot[i];
                 if (s == null || s.gameObject == null) continue;
                 try
                 {
@@ -903,14 +903,14 @@ namespace AITraffic.Workers.Paperwork
             }
         }
 
-        public static WorkerItinerarySheet Spawn(WorkerItinerarySheetData data, Vector3 worldPos, Quaternion worldRot, bool putInPocket = false)
+        public static ItinerarySheet Spawn(ItinerarySheetData data, Vector3 worldPos, Quaternion worldRot, bool putInPocket = false)
         {
             if (data == null) return null;
 
             int worldItemLayer = LayerMask.NameToLayer("World_Item");
             if (worldItemLayer < 0) worldItemLayer = 27;
 
-            GameObject go = new GameObject("WorkerItinerarySheet_" + (data.SheetId ?? "Draft"));
+            GameObject go = new GameObject("ItinerarySheet_" + (data.SheetId ?? "Draft"));
             go.SetActive(false);
             go.layer = worldItemLayer;
 
@@ -928,7 +928,7 @@ namespace AITraffic.Workers.Paperwork
             Vector3 meshLocalScale;
             InventoryItemSpec templateInvSpec;
             DV.CabControls.Spec.Item templateItemSpec;
-            DispatchPaperRenderer.TryExtractJobOverviewTemplate(
+            ItinerarySheetRenderer.TryExtractJobOverviewTemplate(
                 out templateMesh, out meshLocalPos, out meshLocalRot, out meshLocalScale,
                 out templateInvSpec, out templateItemSpec);
 
@@ -940,7 +940,7 @@ namespace AITraffic.Workers.Paperwork
             visualGo.transform.localRotation = Quaternion.identity;
             visualGo.transform.localScale = Vector3.one;
             MeshFilter mf = visualGo.AddComponent<MeshFilter>();
-            mf.sharedMesh = DispatchPaperRenderer.GetOrCreateItinerarySheetMesh();
+            mf.sharedMesh = ItinerarySheetRenderer.GetOrCreateItinerarySheetMesh();
             MeshRenderer paperRenderer = visualGo.AddComponent<MeshRenderer>();
 
             BoxCollider boxCol = go.AddComponent<BoxCollider>();
@@ -990,7 +990,7 @@ namespace AITraffic.Workers.Paperwork
                 itemSpec.itemCollisionSoundCategory = templateItemSpec.itemCollisionSoundCategory;
             }
 
-            WorkerItinerarySheet sheet = go.AddComponent<WorkerItinerarySheet>();
+            ItinerarySheet sheet = go.AddComponent<ItinerarySheet>();
             sheet.Initialize(data, paperRenderer, invSpec, visualGo, boxCol);
 
             go.SetActive(true);
@@ -1038,7 +1038,7 @@ namespace AITraffic.Workers.Paperwork
             BindItemBase();
         }
 
-        private void Initialize(WorkerItinerarySheetData data, MeshRenderer paperRenderer, InventoryItemSpec invSpec, GameObject visualGo, BoxCollider boxCollider)
+        private void Initialize(ItinerarySheetData data, MeshRenderer paperRenderer, InventoryItemSpec invSpec, GameObject visualGo, BoxCollider boxCollider)
         {
             Data = data;
             Status = ItinerarySheetStatus.Draft;
@@ -1117,7 +1117,7 @@ namespace AITraffic.Workers.Paperwork
         {
             if (_paperRenderer == null) return;
 
-            Texture2D nextTex = DispatchPaperRenderer.RenderItineraryTexture(Data, Status);
+            Texture2D nextTex = ItinerarySheetRenderer.RenderItineraryTexture(Data, Status);
             if (_paperMaterial == null)
             {
                 Shader shader = Shader.Find("Standard") ?? Shader.Find("Legacy Shaders/Diffuse");
@@ -1243,7 +1243,7 @@ namespace AITraffic.Workers.Paperwork
             return false;
         }
 
-        public void MarkActivated(AtoBHaulTask task)
+        public void MarkActivated(HaulTask task)
         {
             LinkedTask = task;
             Status = ItinerarySheetStatus.Active;

@@ -186,28 +186,28 @@ namespace AITraffic
                 TrafficManager.Instance.Settings = Settings;
                 TrafficManager.Instance.enabled = true;
 
-                // Purge any stale ambient AI cars lingering from previous sessions or legacy save files
+                // Purge any stale Ambient Train cars lingering from previous sessions or legacy save files
                 try
                 {
                     TrafficManager.Instance.PurgeAllWorldAICars();
                 }
                 catch { }
 
-                // Ensure Worker Radio mode is registered with Comms Radio
+                // Ensure AI Worker Mode is registered with Comms Radio
                 try
                 {
                     AITraffic.Workers.Radio.WorkerRadioMode.Register();
                 }
                 catch { }
 
-                // CRITICAL INVARIANT [WRK-15]: Spawn station office AI Dispatch Clipboard Pads after world load.
+                // CRITICAL INVARIANT [WRK-15]: Spawn station office 3D Dispatch Consoles after world load.
                 try
                 {
-                    AITraffic.Workers.Paperwork.StationDispatchDeskManager.InitializeForWorld();
+                    AITraffic.Workers.Paperwork.DispatchConsoleManager.InitializeForWorld();
                 }
                 catch { }
 
-                // Scrub any active ambient AI debts from career debt tracker
+                // Scrub any active Ambient Train debts from career debt tracker
                 try
                 {
                     AIDebtPatches.ScrubActiveAIDebts();
@@ -240,13 +240,13 @@ namespace AITraffic
                         SignalRegistry.Initialize(force: true);
                         TrafficManager.Instance.Settings = Settings;
                         TrafficManager.Instance.enabled = true;
-                        AITraffic.Workers.Paperwork.StationDispatchDeskManager.InitializeForWorld();
+                        AITraffic.Workers.Paperwork.DispatchConsoleManager.InitializeForWorld();
                     }
                 }
                 else
                 {
-                    AITraffic.Workers.Paperwork.StationDispatchDeskManager.ResetForWorldUnload();
-                    AITraffic.Workers.Paperwork.WorkerItinerarySheet.ClearAllForWorldUnload();
+                    AITraffic.Workers.Paperwork.DispatchConsoleManager.ResetForWorldUnload();
+                    AITraffic.Workers.Paperwork.ItinerarySheet.ClearAllForWorldUnload();
                     if (TrafficManager.Instance != null)
                     {
                         TrafficManager.Instance.DespawnAllAITrains();

@@ -35,7 +35,7 @@ namespace AITraffic.Diagnostics
             public string SlowestLocoId;
             public float SlowestLocoMs;
             public float LightingMs;
-            public float JunctionMs;
+            public float SwitchControllerMs;
             public float SignalPatchMs;
             public int SignalsAwakeCount;
             public float StationPatchMs;
@@ -74,7 +74,7 @@ namespace AITraffic.Diagnostics
         private static float _currSlowestEngineerMs = 0f;
         private static string _currSlowestEngineerId = "None";
         private static float _currLightingMs = 0f;
-        private static float _currJunctionMs = 0f;
+        private static float _currSwitchControllerMs = 0f;
         private static float _currSignalPatchMs = 0f;
         private static int _currSignalsAwakeCount = 0;
         private static float _currStationPatchMs = 0f;
@@ -242,10 +242,10 @@ namespace AITraffic.Diagnostics
             _currAiAllocBytes += deltaMem;
         }
 
-        public static void RecordJunctionController(long startTicks, long startMem)
+        public static void RecordSwitchController(long startTicks, long startMem)
         {
             float ms = (float)((Stopwatch.GetTimestamp() - startTicks) * TicksToMs);
-            _currJunctionMs += ms;
+            _currSwitchControllerMs += ms;
             long deltaMem = Math.Max(0, GC.GetTotalMemory(false) - startMem);
             _currAiAllocBytes += deltaMem;
         }
@@ -321,7 +321,7 @@ namespace AITraffic.Diagnostics
             }
 
             // 2. Subsystem timings
-            float aiTotalMs = _currTmMs + _currSchedMs + _currWorkerMs + _currEngineersMs + _currLightingMs + _currJunctionMs + _currSignalPatchMs + _currStationPatchMs;
+            float aiTotalMs = _currTmMs + _currSchedMs + _currWorkerMs + _currEngineersMs + _currLightingMs + _currSwitchControllerMs + _currSignalPatchMs + _currStationPatchMs;
             float externalMs = Math.Max(0f, frameMs - aiTotalMs);
             float heapMb = totalMem / (1024f * 1024f);
 
@@ -393,7 +393,7 @@ namespace AITraffic.Diagnostics
                     SlowestLocoId = _currSlowestEngineerId,
                     SlowestLocoMs = _currSlowestEngineerMs,
                     LightingMs = _currLightingMs,
-                    JunctionMs = _currJunctionMs,
+                    SwitchControllerMs = _currSwitchControllerMs,
                     SignalPatchMs = _currSignalPatchMs,
                     SignalsAwakeCount = _currSignalsAwakeCount,
                     StationPatchMs = _currStationPatchMs,
@@ -452,7 +452,7 @@ namespace AITraffic.Diagnostics
             _currSlowestEngineerMs = 0f;
             _currSlowestEngineerId = "None";
             _currLightingMs = 0f;
-            _currJunctionMs = 0f;
+            _currSwitchControllerMs = 0f;
             _currSignalPatchMs = 0f;
             _currSignalsAwakeCount = 0;
             _currStationPatchMs = 0f;
@@ -477,9 +477,9 @@ namespace AITraffic.Diagnostics
 
                 // Line 2: Deep Diagnostics details breakdown
                 string line2 = string.Format(
-                    "  ➔ DETAILS: Physics={0:F1}ms ({1}t) | Render/GC={2:F1}ms | AI: TM={3:F1}ms, Sched={4:F1}ms, Eng={5:F1}ms, Light={6:F1}ms, Jnc={7:F1}ms, SigPatch={8:F1}ms ({9} awake) | Alloc: Frame=+{10:F0}KB (AI=+{11:F0}KB, Ext=+{12:F0}KB) | World: {13} trains ({14} cars)\n",
+                    "  ➔ DETAILS: Physics={0:F1}ms ({1}t) | Render/GC={2:F1}ms | AI: TM={3:F1}ms, Sched={4:F1}ms, Eng={5:F1}ms, Light={6:F1}ms, Sw={7:F1}ms, SigPatch={8:F1}ms ({9} awake) | Alloc: Frame=+{10:F0}KB (AI=+{11:F0}KB, Ext=+{12:F0}KB) | World: {13} trains ({14} cars)\n",
                     r.PhysicsMs, r.PhysicsTicks, r.RenderAndGcMs,
-                    r.TmMs, r.SchedMs, r.EngineersTotalMs, r.LightingMs, r.JunctionMs, r.SignalPatchMs, r.SignalsAwakeCount,
+                    r.TmMs, r.SchedMs, r.EngineersTotalMs, r.LightingMs, r.SwitchControllerMs, r.SignalPatchMs, r.SignalsAwakeCount,
                     r.FrameAllocBytes / 1024f, r.AiAllocBytes / 1024f, extAllocBytes / 1024f,
                     r.ActiveTrains, r.ActiveCars);
 
@@ -562,7 +562,7 @@ namespace AITraffic.Diagnostics
         public static void RecordWorker(long startTicks, long startMem) { }
         public static void RecordEngineer(object engineer, long startTicks, long startMem) { }
         public static void RecordLighting(long startTicks, long startMem) { }
-        public static void RecordJunctionController(long startTicks, long startMem) { }
+        public static void RecordSwitchController(long startTicks, long startMem) { }
         public static void RecordSignalPatch(long startTicks, long startMem, bool wokeUp) { }
         public static void RecordStationPatch(long startTicks, long startMem) { }
         public static void OnFrameEnd() { }

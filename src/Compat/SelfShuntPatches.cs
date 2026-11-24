@@ -16,7 +16,7 @@ namespace AITraffic.Compat
     /// <summary>
     /// Decoupled runtime stability and compatibility guardian for the official, unmodified Self-Shunt mod (YardMaster).
     /// Transparently fixes official Self-Shunt internal engine bugs at runtime (spawner lockup, dictionary crashes, cargo bloat)
-    /// and shields AI Traffic rolling stock from being hijacked into player shunting tasks.
+    /// and shields Ambient Train and Worker Train rolling stock from being hijacked into player shunting Jobs.
     /// Strictly soft-bound via dynamic reflection with zero compile-time references to SelfShunt.dll.
     /// </summary>
     public static class SelfShuntPatches
@@ -73,7 +73,7 @@ namespace AITraffic.Compat
             }
         }
 
-        #region Shield 1 - AI Traffic Car Theft Protection
+        #region Shield 1 - Ambient & Worker Train Car Theft Protection
 
         private static void ApplyAIProtectionShield(Harmony harmony, UnityModManager.ModEntry modEntry)
         {
@@ -98,7 +98,7 @@ namespace AITraffic.Compat
                 var prefix = AccessTools.Method(typeof(SelfShuntPatches), "AddCarsToJob_Prefix");
                 harmony.Patch(targetMethod, prefix: new HarmonyMethod(prefix));
                 if (modEntry != null && modEntry.Logger != null)
-                    modEntry.Logger.Log("[SelfShuntPatches] Shield 1 applied: Protect AI rolling stock from being hijacked into Self-Shunt jobs.");
+                    modEntry.Logger.Log("[SelfShuntPatches] Shield 1 applied: Protect Ambient and Worker Train rolling stock from being hijacked into Self-Shunt Jobs.");
             }
             catch (Exception ex)
             {
@@ -194,7 +194,7 @@ namespace AITraffic.Compat
                                     var logicTrack = ModCompatManager.GetLogicTrack(track);
                                     if (logicTrack == null || logicTrack.ID == null || string.IsNullOrEmpty(logicTrack.ID.FullID)) continue;
 
-                                    // Indexer assignment prevents ArgumentException on shared yard tracks
+                                    // Indexer assignment prevents ArgumentException on shared Yard Tracks
                                     dict[logicTrack.ID.FullID] = station;
                                 }
                             }
@@ -404,7 +404,7 @@ namespace AITraffic.Compat
                             }
                         }
 
-                        // Fallback to non-inbound, non-loco-spawn station tracks only if this yard yielded zero storage tracks
+                        // Fallback to non-Inbound, non-loco-spawn Yard Tracks only if this yard yielded zero Storage Tracks
                         if (eligibleTracks.Count == 0)
                         {
                             for (int t = 0; t < station.AllStationTracks.Count; t++)
@@ -525,7 +525,7 @@ namespace AITraffic.Compat
                         float currentLength = CarSpawner.Instance.GetTotalCarLiveriesLength(liveriesToSpawn);
                         float nextCarLength = prefabTc.InterCouplerDistance;
 
-                        // 15m safety margin prevents bumper/turnout fouling
+                        // 15m safety margin prevents bumper/switch fouling
                         if (currentLength + nextCarLength > logicTrack.length - 15f)
                         {
                             break;
@@ -735,7 +735,7 @@ namespace AITraffic.Compat
 
         #endregion
 
-        #region Shield 7 - AI Train Kinematic Anchor Immunity
+        #region Shield 7 - Ambient & Worker Train Consist Kinematic Anchor Immunity
 
         private static void ApplyAIAnchorImmunity(Harmony harmony, UnityModManager.ModEntry modEntry)
         {
@@ -750,7 +750,7 @@ namespace AITraffic.Compat
                 var prefix = AccessTools.Method(typeof(SelfShuntPatches), "FreezeTrainset_Prefix");
                 harmony.Patch(targetMethod, prefix: new HarmonyMethod(prefix));
                 if (modEntry != null && modEntry.Logger != null)
-                    modEntry.Logger.Log("[SelfShuntPatches] Shield 7 applied: AI trains protected from kinematic anchor locking.");
+                    modEntry.Logger.Log("[SelfShuntPatches] Shield 7 applied: Ambient and Worker Train Consists protected from kinematic anchor locking.");
             }
             catch (Exception ex)
             {
@@ -782,7 +782,7 @@ namespace AITraffic.Compat
                             }
                         }
                     }
-                    return false; // Intercept & abort: never freeze AI trains
+                    return false; // Intercept & abort: never freeze Ambient or Worker Train Consists
                 }
 
                 // Protect starter locomotives with LocoZoneBlocker from bogie popping into terrain void

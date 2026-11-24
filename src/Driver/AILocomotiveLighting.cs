@@ -11,7 +11,7 @@ using AITraffic.Fleet;
 namespace AITraffic.Driver
 {
     /// <summary>
-    /// Manages intelligent, environment-aware locomotive and consist lighting for AI trains.
+    /// Manages intelligent, environment-aware locomotive and Consist lighting for Ambient Trains and Worker Trains.
     /// Supports:
     /// - 4 Operating Modes: Automatic (Day/Night/Tunnel), Always High Beam, Always Low Beam, Always Off.
     /// - Direction-aware forward headlights.
@@ -72,7 +72,7 @@ namespace AITraffic.Driver
         }
 
         /// <summary>
-        /// Direct static utility to configure consist lighting on demand.
+        /// Direct static utility to configure Consist lighting on demand.
         /// </summary>
         public static void ApplyConsistLighting(TrainCar leadLoco, AILightingMode mode = AILightingMode.Automatic)
         {
@@ -163,7 +163,7 @@ namespace AITraffic.Driver
             // 3. Update cab backlights and dome illumination
             UpdateCabLighting();
 
-            // 4. Update consist rear marker lighting
+            // 4. Update Consist rear marker lighting
             UpdateConsistRearLighting();
         }
 
@@ -281,10 +281,10 @@ namespace AITraffic.Driver
             return 0.4f; // Fallback to HeadlightsControlBase.NEUTRAL_VALUE
         }
 
-        // CRITICAL INVARIANT [FLT-14]: Native DV MultipleUnitModule propagates lead locomotive headlight settings across connected MU cables
+        // CRITICAL INVARIANT [FLT-14]: Native DV MultipleUnitModule propagates Lead Locomotive headlight settings across connected MU cables
         // (inverting Front/Rear when coupled back-to-back) while HeadlightsSubControllerStandard.MUAllowsHeadlight() automatically extinguishes
-        // physical lamps on any coupler with an active MU cable. Never call HeadlightsFront/Rear.Set() directly on MU-connected trailing units,
-        // and evaluate attached cars beyond the contiguous MU-cabled locomotive group without spurious IsHoseConnected checks.
+        // physical lamps on any coupler with an active MU cable. Never call HeadlightsFront/Rear.Set() directly on MU Helpers,
+        // and evaluate attached cars beyond the contiguous Head-End Traction Set without spurious IsHoseConnected checks.
         private bool IsLocoMUConnectedToLead(TrainCar targetCar)
         {
             if (Locomotive == null || targetCar == null || !targetCar.IsLoco) return false;
@@ -389,7 +389,7 @@ namespace AITraffic.Driver
 
             bool isForward = direction >= 0f;
 
-            // CRITICAL INVARIANT [FLT-14]: Evaluate coupled non-MU cars beyond the contiguous MU-cabled locomotive group
+            // CRITICAL INVARIANT [FLT-14]: Evaluate coupled non-MU cars beyond the contiguous Head-End Traction Set
             // without checking hoseAndCock.IsHoseConnected on uncoupled ends.
             bool frontHasCars = HasCarsBeyondMUGroup(true);
             bool rearHasCars = HasCarsBeyondMUGroup(false);
@@ -404,9 +404,9 @@ namespace AITraffic.Driver
                 frontControlVal = frontHasCars ? offValFront : desiredIntensity;
 
                 // Rear end is trailing:
-                // Taillight is ONLY on/red (0.0f) when there aren't any non-MU cars attached behind the MU locomotive group
-                // (e.g. solo light engine, MU light-engine lashup, or locomotive at the rear of the train).
-                // If consist has cars attached behind, rear headlights are strictly turned OFF (offValRear = 0.4f).
+                // Taillight is ONLY on/red (0.0f) when there aren't any non-MU cars attached behind the Head-End Traction Set
+                // (e.g. solo light engine, light-engine Head-End Traction Set, or locomotive at the rear of the Consist).
+                // If the Consist has cars attached behind, rear headlights are strictly turned OFF (offValRear = 0.4f).
                 rearControlVal = rearHasCars ? offValRear : 0.0f;
             }
             else
@@ -416,8 +416,8 @@ namespace AITraffic.Driver
                 rearControlVal = rearHasCars ? offValRear : desiredIntensity;
 
                 // Front end is trailing:
-                // Taillight is ONLY on/red (0.0f) when there aren't any non-MU cars attached in front of the MU locomotive group.
-                // If consist has cars attached in front, front headlights are strictly turned OFF (offValFront = 0.4f).
+                // Taillight is ONLY on/red (0.0f) when there aren't any non-MU cars attached in front of the Head-End Traction Set.
+                // If the Consist has cars attached in front, front headlights are strictly turned OFF (offValFront = 0.4f).
                 frontControlVal = frontHasCars ? offValFront : 0.0f;
             }
 
@@ -466,7 +466,7 @@ namespace AITraffic.Driver
         #region Consist Rear Lighting & EOT Marker
 
         /// <summary>
-        /// Evaluates consist composition and updates the rear-most vehicle's marker lights.
+        /// Evaluates Consist composition and updates the rear-most vehicle's marker lights.
         /// </summary>
         public void UpdateConsistRearLighting()
         {
@@ -481,7 +481,7 @@ namespace AITraffic.Driver
             }
             _lastRearCar = rearCar;
 
-            // Ensure intermediate consist cars do not retain lingering tail markers or EOT lanterns
+            // Ensure intermediate Consist cars do not retain lingering tail markers or EOT Markers
             var consistCars = GetConsistCars();
             if (consistCars != null)
             {
@@ -491,7 +491,7 @@ namespace AITraffic.Driver
                     if (c != null && c != rearCar)
                     {
                         ConsistEOTMarker.RemoveFromCar(c);
-                        // CRITICAL INVARIANT [FLT-14]: Never call ExtinguishRearCarNativeLights on trailing locomotives MU-connected to the lead unit.
+                        // CRITICAL INVARIANT [FLT-14]: Never call ExtinguishRearCarNativeLights on MU Helpers connected to the Lead Locomotive.
                         if (IsPassengerCar(c) || (c.IsLoco && !IsLocoMUConnectedToLead(c)))
                         {
                             ExtinguishRearCarNativeLights(c);
@@ -511,12 +511,12 @@ namespace AITraffic.Driver
             // Case A: Passenger Wagon (Pax)
             if (IsPassengerCar(rearCar))
             {
-                // Ensure standalone EOT marker is removed
+                // Ensure standalone EOT Marker is removed
                 ConsistEOTMarker.RemoveFromCar(rearCar);
                 // Illuminate native electric red marker/tail lights
                 IlluminatePassengerTailLights(rearCar);
             }
-            // Case B: Trailing Locomotive (Helper / DPU / Light engine)
+            // Case B: Trailing Locomotive (MU Helper / DPU / Light engine)
             else if (rearCar.IsLoco)
             {
                 ConsistEOTMarker.RemoveFromCar(rearCar);
@@ -632,7 +632,7 @@ namespace AITraffic.Driver
         {
             if (car == null) return;
 
-            // CRITICAL INVARIANT [FLT-14]: If the rear car is the lead locomotive itself or is MU-connected to the lead locomotive,
+            // CRITICAL INVARIANT [FLT-14]: If the rear car is the Lead Locomotive itself or is an MU Helper connected to the Lead Locomotive,
             // UpdateForwardHeadlights and native DV MU cable propagation already govern its outer marker lights.
             if (car == Locomotive || IsLocoMUConnectedToLead(car)) return;
 
@@ -668,8 +668,8 @@ namespace AITraffic.Driver
         {
             if (car == null) return;
 
-            // CRITICAL INVARIANT [FLT-14]: Turn off trailing locomotive lights only if NOT MU-connected to the lead locomotive;
-            // calling Set() on an MU-connected trailing unit transmits an MU override back to the lead locomotive.
+            // CRITICAL INVARIANT [FLT-14]: Turn off trailing locomotive lights only if NOT MU-connected to the Lead Locomotive;
+            // calling Set() on an MU Helper transmits an MU override back to the Lead Locomotive.
             if (car.IsLoco && car != Locomotive && !IsLocoMUConnectedToLead(car) && car.SimController != null && car.SimController.controlsOverrider != null)
             {
                 var overrider = car.SimController.controlsOverrider;
@@ -730,7 +730,7 @@ namespace AITraffic.Driver
                 return cars[0];
             }
 
-            // Fallback: pick the car furthest from the lead locomotive
+            // Fallback: pick the car furthest from the Lead Locomotive
             TrainCar furthest = null;
             float maxDistSq = -1f;
             Vector3 locoPos = Locomotive.transform.position;
@@ -782,8 +782,8 @@ namespace AITraffic.Driver
 
         #endregion
 
-        // CRITICAL INVARIANT [WRK-03, WRK-14]: Immediate per-car lighting & EOT cleanup for cars detached during an intermediate set-out.
-        // Only invoked on cars already physically uncoupled and MU-disconnected from the retained consist (safe under [FLT-14]).
+        // CRITICAL INVARIANT [WRK-03, WRK-14]: Immediate per-car lighting & EOT Marker cleanup for cars detached during an intermediate Set-Out.
+        // Only invoked on cars already physically uncoupled and MU-disconnected from the retained Consist (safe under [FLT-14]).
         public static void CleanupDetachedCarLighting(TrainCar car)
         {
             if (car == null) return;
@@ -826,7 +826,7 @@ namespace AITraffic.Driver
         }
 
         /// <summary>
-        /// Gracefully shuts down all headlights, cab lighting, and removes consist EOT markers.
+        /// Gracefully shuts down all headlights, cab lighting, and removes Consist EOT Markers.
         /// </summary>
         public void Shutdown()
         {

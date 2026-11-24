@@ -134,7 +134,7 @@ namespace AITraffic.Config
 
                 // --- TRAFFIC MODE ---
                 GUILayout.Label("Traffic Operating Mode: <b>Ambient Immersion</b>", subHeaderStyle);
-                GUILayout.Label("Ambient trains run on background schedules for valley immersion. Player-employed AI Workers can be hired diegetically in-game using the Comms Radio (switch mode to 'AI WORKER').", descStyle);
+                GUILayout.Label("Ambient Trains run on background schedules for valley immersion. Worker Trains can be dispatched diegetically in-game using the Comms Radio (switch mode to 'AI WORKER').", descStyle);
                 GUILayout.Space(8);
 
                 // --- TRAFFIC DENSITY ---
@@ -236,13 +236,13 @@ namespace AITraffic.Config
                 }
                 GUILayout.EndHorizontal();
 
-                // Emergency Stuck Ambient Despawn
+                // Deadlock Despawn (Ambient Trains)
                 GUILayout.Space(4);
-                EmergencyDespawnStuckTrains = GUILayout.Toggle(EmergencyDespawnStuckTrains, " Emergency Despawn Stuck Trains (Deletes ambient trains stopped > timeout)");
+                EmergencyDespawnStuckTrains = GUILayout.Toggle(EmergencyDespawnStuckTrains, " Deadlock Despawn (Deletes stalled Ambient Trains stopped > timeout)");
                 if (EmergencyDespawnStuckTrains)
                 {
                     GUILayout.BeginHorizontal();
-                    GUILayout.Label(string.Format("Stuck Train Timeout: <b>{0:F1} min</b>", EmergencyDespawnMinutes), GUILayout.Width(220));
+                    GUILayout.Label(string.Format("Deadlock Despawn Timeout: <b>{0:F1} min</b>", EmergencyDespawnMinutes), GUILayout.Width(220));
                     EmergencyDespawnMinutes = Mathf.Round(GUILayout.HorizontalSlider(EmergencyDespawnMinutes, 1.0f, 10.0f) * 2f) / 2f;
                     GUILayout.EndHorizontal();
                 }
@@ -261,14 +261,14 @@ namespace AITraffic.Config
                 ShowSignalTags = GUILayout.Toggle(ShowSignalTags, " Show 3D Signal Tags (Renders in-world floating status tags over upcoming signals)");
                 DebugVisuals = GUILayout.Toggle(DebugVisuals, " Debug Visuals (Render AI monitor, sensors and route gizmos) [Ctrl+Shift+D]");
                 VerboseLogging = GUILayout.Toggle(VerboseLogging, " Verbose Diagnostic Logging (Write detailed AI state transitions, routing & spawner events to log)");
-                MoreTrainEncounters = GUILayout.Toggle(MoreTrainEncounters, " More Train Encounters (Spawns passing loop trains routed via player position)");
+                MoreTrainEncounters = GUILayout.Toggle(MoreTrainEncounters, " More Train Encounters (Spawns Passing Encounters routed via player position)");
 
                 GUILayout.Space(12);
 
                 // --- MOD COMPATIBILITY STATUS ---
                 GUILayout.Label("Mod Compatibility Status", subHeaderStyle);
                 DrawCompatItem("DVSignals (Signaling & Interlocking)", ModCompatManager.IsDVSignalsLoaded, true);
-                DrawCompatItem("CommsRadioAPI (In-Game AI Worker Radio Mode)", ModCompatManager.IsCommsRadioAPILoaded, true);
+                DrawCompatItem("CommsRadioAPI (In-Game AI Worker Mode)", ModCompatManager.IsCommsRadioAPILoaded, true);
                 DrawCompatItem("ZCouplers (Knuckle coupler stress exemption)", ModCompatManager.IsZCouplersLoaded, false);
                 DrawCompatItem("DoubleTrack (Multi-track mainline routing)", ModCompatManager.IsDoubleTrackLoaded, false);
                 DrawCompatItem("PersistentJobs (Job-car isolation)", ModCompatManager.IsPersistentJobsLoaded, false);
@@ -293,7 +293,7 @@ namespace AITraffic.Config
                 GUILayout.EndHorizontal();
 
                 string modeDesc = StationWakeUp == StationWakeUpMode.WorkerTrainsOnly
-                    ? "Populates station yards dynamically only when player-employed AI worker missions approach."
+                    ? "Populates station yards dynamically only when Worker Train Haul Tasks approach."
                     : StationWakeUp == StationWakeUpMode.AllAITrains
                     ? "Populates station yards whenever any AI train approaches (higher car count and physics load)."
                     : "Vanilla behavior: stations only generate jobs and cars when the player camera is physically near.";
@@ -328,7 +328,7 @@ namespace AITraffic.Config
                 if (IniConfigManager.Instance != null && IniConfigManager.Instance.Lighting != null)
                 {
                     bool prevEot = IniConfigManager.Instance.Lighting.EOTMarker;
-                    bool newEot = GUILayout.Toggle(prevEot, " End-of-Train (EOT) Marker Lantern (Mounts red marker lantern on rear uncoupled coupler of freight consists)");
+                    bool newEot = GUILayout.Toggle(prevEot, " EOT Marker Lantern (Mounts red EOT Marker lantern on rear uncoupled coupler of freight Consists)");
                     if (newEot != prevEot)
                     {
                         IniConfigManager.Instance.Lighting.EOTMarker = newEot;
@@ -339,7 +339,7 @@ namespace AITraffic.Config
                 // --- ADVANCED CONFIGURATION (SETTINGS.INI) ---
                 GUILayout.Space(12);
                 GUILayout.Label("Advanced Configuration (settings.ini)", subHeaderStyle);
-                GUILayout.Label("Physics gains, dispatch margins, driver wages, and train weights are configurable via Mods/AITraffic/settings.ini.", descStyle);
+                GUILayout.Label("Physics gains, dispatch margins, Dispatch Fees, and consist weights are configurable via Mods/AITraffic/settings.ini.", descStyle);
 
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("📄 Reload settings.ini", GUILayout.Width(220)))
@@ -371,7 +371,7 @@ namespace AITraffic.Config
                 // --- WORLD AI CAR CLEANUP ---
                 GUILayout.Space(12);
                 GUILayout.Label("World AI Train Cleanup", subHeaderStyle);
-                GUILayout.Label("Removes all ambient AI trains and orphaned derailed/separated AI cars from the world. Useful before saving or loading a game.", descStyle);
+                GUILayout.Label("Removes all Ambient Trains and orphaned derailed/separated AI cars from the world. Useful before saving or loading a game.", descStyle);
 
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("🧹 Purge All AI Cars in World", GUILayout.Width(300)))

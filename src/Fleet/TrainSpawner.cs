@@ -12,22 +12,22 @@ namespace AITraffic.Fleet
 {
     /// <summary>
     /// Handles procedural instantiation, coupling, mechanical configuration,
-    /// engine startup, and AI engineer attachment for AI train consists.
+    /// engine startup, and AI engineer attachment for AI Consists.
     /// </summary>
     public static class TrainSpawner
     {
         /// <summary>
-        /// True while an ambient AI consist is being instantiated and configured by CarSpawner.
+        /// True while an Ambient Train Consist is being instantiated and configured by CarSpawner.
         /// Checked by debt, penalty, and orphan-cleanup routines to suppress operations during spawning.
         /// </summary>
-        public static bool IsSpawningAmbientConsist { get; private set; }
+        public static bool IsSpawningAmbientTrain { get; private set; }
 
         private static readonly HashSet<TrainCar> s_spawningCars = new HashSet<TrainCar>();
         private static readonly HashSet<string> s_spawningCarIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private static readonly object s_spawningCarsLock = new object();
 
         /// <summary>
-        /// Checks whether a specific car is currently being spawned, configured, or coupled into an AI consist.
+        /// Checks whether a specific car is currently being spawned, configured, or coupled into an AI Consist.
         /// </summary>
         public static bool IsCarSpawning(TrainCar car)
         {
@@ -92,7 +92,7 @@ namespace AITraffic.Fleet
 
         public static void ResetSpawningState()
         {
-            IsSpawningAmbientConsist = false;
+            IsSpawningAmbientTrain = false;
             ClearSpawningRegistries();
         }
 
@@ -322,7 +322,7 @@ namespace AITraffic.Fleet
         /// <param name="startSpan">Starting distance offset along the track (meters).</param>
         /// <param name="flipTrainConsist">Whether to reverse consist orientation.</param>
         /// <param name="rng">Optional random number generator.</param>
-        /// <returns>The attached AIEngineer controller on the lead locomotive, or null if spawn failed.</returns>
+        /// <returns>The attached AIEngineer controller on the Lead Locomotive, or null if spawn failed.</returns>
         public static AIEngineer SpawnAITrain(
             RailTrack track,
             ConsistType consistType,
@@ -419,7 +419,7 @@ namespace AITraffic.Fleet
         }
 
         /// <summary>
-        /// Asynchronously spawns an AI train consist with custom car specs, time-slicing across frames.
+        /// Asynchronously spawns an AI train Consist with custom car specs, time-slicing across frames.
         /// </summary>
         public static System.Collections.IEnumerator SpawnAITrainCoroutine(
             RailTrack track,
@@ -428,7 +428,7 @@ namespace AITraffic.Fleet
             bool flipTrainConsist = false,
             Action<AIEngineer> onComplete = null,
             ConsistType consistType = ConsistType.RegionalFreight,
-            bool startInShuntingMode = false)
+            bool startInOnSightShuntingMode = false)
         {
             if (track == null || track.curve == null || specs == null || specs.Count == 0)
             {
@@ -458,7 +458,7 @@ namespace AITraffic.Fleet
             if (Core.TrafficManager.Instance != null)
             {
                 yield return Core.TrafficManager.Instance.StartCoroutine(
-                    SpawnAITrainInternalCoroutine(track, liveries, specs, startSpan, flipTrainConsist, onComplete, consistType, startInShuntingMode));
+                    SpawnAITrainInternalCoroutine(track, liveries, specs, startSpan, flipTrainConsist, onComplete, consistType, startInOnSightShuntingMode));
             }
             else
             {
@@ -466,7 +466,7 @@ namespace AITraffic.Fleet
                 if (eng != null)
                 {
                     eng.ConsistType = consistType;
-                    if (startInShuntingMode) eng.StartInShuntingMode();
+                    if (startInOnSightShuntingMode) eng.StartInOnSightShuntingMode();
                 }
                 if (onComplete != null) onComplete(eng);
             }
@@ -484,10 +484,10 @@ namespace AITraffic.Fleet
         /// Spawns an AI train consist with the specified car specifications and loads matching cargo on rolling stock.
         /// </summary>
         /// <param name="track">The rail track to spawn on.</param>
-        /// <param name="specs">The ordered list of car specifications (starting with lead locomotive).</param>
+        /// <param name="specs">The ordered list of car specifications (starting with Lead Locomotive).</param>
         /// <param name="startSpan">Starting distance offset along the track (meters).</param>
         /// <param name="flipTrainConsist">Whether to reverse consist orientation.</param>
-        /// <returns>The attached AIEngineer controller on the lead locomotive, or null if spawn failed.</returns>
+        /// <returns>The attached AIEngineer controller on the Lead Locomotive, or null if spawn failed.</returns>
         public static AIEngineer SpawnAITrain(RailTrack track, List<ConsistCarSpec> specs, double startSpan = 15.0, bool flipTrainConsist = false)
         {
             if (track == null || track.curve == null || specs == null || specs.Count == 0)
@@ -520,10 +520,10 @@ namespace AITraffic.Fleet
         /// Spawns an AI train consist with the specified liveries on the given track.
         /// </summary>
         /// <param name="track">The rail track to spawn on.</param>
-        /// <param name="liveries">The ordered list of car liveries (starting with lead locomotive).</param>
+        /// <param name="liveries">The ordered list of car liveries (starting with Lead Locomotive).</param>
         /// <param name="startSpan">Starting distance offset along the track (meters).</param>
         /// <param name="flipTrainConsist">Whether to reverse consist orientation.</param>
-        /// <returns>The attached AIEngineer controller on the lead locomotive, or null if spawn failed.</returns>
+        /// <returns>The attached AIEngineer controller on the Lead Locomotive, or null if spawn failed.</returns>
         public static AIEngineer SpawnAITrain(RailTrack track, List<TrainCarLivery> liveries, double startSpan = 15.0, bool flipTrainConsist = false)
         {
             if (track == null || track.curve == null || liveries == null || liveries.Count == 0)
@@ -557,7 +557,7 @@ namespace AITraffic.Fleet
             bool flipTrainConsist,
             Action<AIEngineer> onComplete,
             ConsistType consistType = ConsistType.RegionalFreight,
-            bool startInShuntingMode = false)
+            bool startInOnSightShuntingMode = false)
         {
             if (track == null || track.curve == null || liveries == null || liveries.Count == 0)
             {
@@ -684,7 +684,7 @@ namespace AITraffic.Fleet
                 TrainCar car = null;
                 try
                 {
-                    IsSpawningAmbientConsist = true;
+                    IsSpawningAmbientTrain = true;
                     car = CarSpawner.Instance.SpawnCar(
                         cData.prefab,
                         spawnData.track,
@@ -703,7 +703,7 @@ namespace AITraffic.Fleet
                 }
                 finally
                 {
-                    IsSpawningAmbientConsist = false;
+                    IsSpawningAmbientTrain = false;
                 }
 
                 if (car == null)
@@ -779,7 +779,7 @@ namespace AITraffic.Fleet
             // is registered in AI car collections, and is omitted from savegames and player debt systems
             ModCompatManager.TagCarsAsAITraffic(spawnedCars);
 
-            // Locate lead locomotive
+            // Locate Lead Locomotive
             TrainCar leadLoco = null;
             for (int i = 0; i < spawnedCars.Count; i++)
             {
@@ -792,7 +792,7 @@ namespace AITraffic.Fleet
             }
             if (leadLoco == null) leadLoco = spawnedCars[0];
 
-            // Tag trainset for AI save segregation
+            // Tag Trainset for AI save segregation
             if (leadLoco.trainset != null)
             {
                 ModCompatManager.TagTrainAsAITraffic(leadLoco.trainset);
@@ -849,7 +849,7 @@ namespace AITraffic.Fleet
             }
 
             // Ensure outer end-most couplers have closed angle cocks and preventAutoCouple locked
-            // so live ambient consists cannot couple to parked world rolling stock on impact
+            // so live Ambient Trains cannot couple to parked world rolling stock on impact
             // (TrainCar.ReturnCarToPool resets Coupler.preventAutoCouple on despawn).
             for (int i = 0; i < spawnedCars.Count; i++)
             {
@@ -872,7 +872,7 @@ namespace AITraffic.Fleet
             // Yield 1 frame for coupler joint physics settling
             yield return null;
 
-            // Retag full coupled trainset now that all cars are unified into a single consist
+            // Retag full coupled Trainset now that all cars are unified into a single Consist
             if (leadLoco != null && leadLoco.trainset != null)
             {
                 ModCompatManager.TagTrainAsAITraffic(leadLoco.trainset);
@@ -946,9 +946,9 @@ namespace AITraffic.Fleet
             {
                 engineer.ConsistType = consistType;
                 engineer.RegisterConsistCars(spawnedCars);
-                if (startInShuntingMode)
+                if (startInOnSightShuntingMode)
                 {
-                    engineer.StartInShuntingMode();
+                    engineer.StartInOnSightShuntingMode();
                 }
             }
 
@@ -966,7 +966,7 @@ namespace AITraffic.Fleet
 
             if (Main.IsDebugLoggingEnabled)
             {
-                Main.LogDebug(string.Format("[TrainSpawner] Successfully time-sliced spawned AI train ({0} cars, Lead Loco: {1}) on track '{2}'.",
+                Main.LogDebug(string.Format("[TrainSpawner] Successfully time-sliced spawned AI train ({0} cars, Lead Locomotive: {1}) on track '{2}'.",
                     spawnedCars.Count, ModCompatManager.GetCarId(leadLoco), track.name));
             }
 
@@ -1063,7 +1063,7 @@ namespace AITraffic.Fleet
                 // 1. Spawn cars on track with playerSpawnedCars = true so SimController natively skips debt tracking
                 try
                 {
-                    IsSpawningAmbientConsist = true;
+                    IsSpawningAmbientTrain = true;
                     spawnedCars = CarSpawner.Instance.SpawnCarTypesOnTrack(
                         trainCarTypes: liveries,
                         carsOrientationReversed: orientationList,
@@ -1077,7 +1077,7 @@ namespace AITraffic.Fleet
                 }
                 finally
                 {
-                    IsSpawningAmbientConsist = false;
+                    IsSpawningAmbientTrain = false;
                 }
 
                 if (spawnedCars == null || spawnedCars.Count == 0)
@@ -1112,7 +1112,7 @@ namespace AITraffic.Fleet
                 }
                 ModCompatManager.TagCarsAsAITraffic(spawnedCars);
 
-                // 2. Locate lead locomotive (first supported diesel/mechanical/electric locomotive in consist)
+                // 2. Locate Lead Locomotive (first supported diesel/mechanical/electric locomotive in Consist)
                 TrainCar leadLoco = null;
                 for (int i = 0; i < spawnedCars.Count; i++)
                 {
@@ -1129,16 +1129,16 @@ namespace AITraffic.Fleet
                     leadLoco = spawnedCars[0];
                 }
 
-                // 3. Tag trainset immediately for AI save segregation, mod compatibility, and debt suppression
+                // 3. Tag Trainset immediately for AI save segregation, mod compatibility, and debt suppression
                 if (leadLoco.trainset != null)
                 {
                     ModCompatManager.TagTrainAsAITraffic(leadLoco.trainset);
                 }
 
-                // 4. Connect couplers, air hoses, open cocks, tighten chains (lock outer auto-coupling on ambient consists)
+                // 4. Connect couplers, air hoses, open cocks, tighten chains (lock outer auto-coupling on Ambient Trains)
                 ConfigureConsistCouplers(spawnedCars, lockOuterAutoCouple: true);
 
-                // 5. Release handbrakes, apply damage immunity, and guarantee debt immunity across all cars
+                // 5. Release handbrakes, apply Damage Immunity, and guarantee Debt Exemption across all cars
                 for (int i = 0; i < spawnedCars.Count; i++)
                 {
                     var car = spawnedCars[i];
@@ -1204,7 +1204,7 @@ namespace AITraffic.Fleet
                     }
                 }
 
-                // 7. Attach AIEngineer component to lead locomotive
+                // 7. Attach AIEngineer component to Lead Locomotive
                 AIEngineer engineer = leadLoco.gameObject.GetComponent<AIEngineer>();
                 if (engineer == null)
                 {
@@ -1227,7 +1227,7 @@ namespace AITraffic.Fleet
 
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                 {
-                    Main.ModEntry.Logger.Log(string.Format("[TrainSpawner] Successfully spawned AI train ({0} cars, Lead Loco: {1}) on track '{2}'.",
+                    Main.ModEntry.Logger.Log(string.Format("[TrainSpawner] Successfully spawned AI train ({0} cars, Lead Locomotive: {1}) on track '{2}'.",
                         spawnedCars.Count, ModCompatManager.GetCarId(leadLoco), track.name));
                 }
 
@@ -1325,7 +1325,7 @@ namespace AITraffic.Fleet
             }
 
             // Ensure outer end-most couplers have closed angle cocks so brake pipe holds air
-            // (and optionally lock preventAutoCouple for ambient consists without affecting player Worker consists)
+            // (and optionally lock preventAutoCouple for Ambient Trains without affecting player Worker Trains)
             for (int i = 0; i < cars.Count; i++)
             {
                 var car = cars[i];
@@ -1548,7 +1548,7 @@ namespace AITraffic.Fleet
                     }
                     else
                     {
-                        // Trailing helper units: cut out brake valve, release independent/train/hand brakes
+                        // MU Helpers: cut out brake valve, release Independent Brake, Train Brake, and handbrakes
                         if (controls.BrakeCutout != null) controls.BrakeCutout.Set(0f);
                         if (controls.IndependentBrake != null) controls.IndependentBrake.Set(0f);
                         if (controls.Handbrake != null) controls.Handbrake.Set(0f);
@@ -1656,7 +1656,7 @@ namespace AITraffic.Fleet
         }
 
         /// <summary>
-        /// Applies or clears damage immunity across an AI train car.
+        /// Applies or clears Damage Immunity across an AI train car.
         /// </summary>
         public static void ApplyAIDamageImmunity(TrainCar car, bool immune = true)
         {

@@ -37,7 +37,7 @@ namespace AITraffic.Driver
 		Braking,
 		StationHold,
 		TerminusStop,
-		PlayerCoPilotStandby
+		CoPilotStandby
 	}
 
 	// CRITICAL INVARIANT [RGR-06]: Absolute Prohibition of traversing occupied tracks in train routing
@@ -46,25 +46,25 @@ namespace AITraffic.Driver
 		public enum HillLaunchStage
 		{
 			None,
-			Stage1_Clean,
-			Stage2_Sanded,
-			RollbackDescent,
+			CleanStart,
+			SandedRetry,
+			GradeRetreat,
 			MomentumRunUp,
-			PermanentlyStalled
+			PermanentStall
 		}
 
-		public enum SingleTrackReverseStage
+		public enum YieldReverseStage
 		{
 			None,
 			HaltAndYield,
 			SoundingHorn,
 			SettingLights,
-			ReversingToSiding,
-			DuckingIntoSiding,
-			SecuredInSiding
+			ReversingToPassingLoop,
+			DuckingIntoPassingLoop,
+			SecuredInPassingLoop
 		}
 
-		public enum OffRouteReverseStage
+		public enum OffRouteRecoveryStage
 		{
 			None,
 			Halting,
@@ -72,7 +72,7 @@ namespace AITraffic.Driver
 			RealigningAndResuming
 		}
 
-		// CRITICAL INVARIANT [WRK-13]: Package 5 8-stage Locomotive Run-Around & Slow Shunting Reverse Shove enums
+		// CRITICAL INVARIANT [WRK-13]: Package 5 8-stage Locomotive Run-Around & On-Sight Shunting Reverse Shove enums
 		public enum RunAroundStage
 		{
 			None,
@@ -213,11 +213,11 @@ namespace AITraffic.Driver
 
 		private float _stoppedSwitchAlignCooldown = 0f;
 
-		private readonly Dictionary<Junction, float> _junctionAlignCooldownUntil = new Dictionary<Junction, float>();
+		private readonly Dictionary<Junction, float> _switchAlignCooldownUntil = new Dictionary<Junction, float>();
 
-		private readonly Dictionary<Junction, byte> _lastRequestedJunctionBranch = new Dictionary<Junction, byte>();
+		private readonly Dictionary<Junction, byte> _lastRequestedSwitchBranch = new Dictionary<Junction, byte>();
 
-		private readonly Dictionary<Junction, float> _lastRequestedJunctionTime = new Dictionary<Junction, float>();
+		private readonly Dictionary<Junction, float> _lastRequestedSwitchTime = new Dictionary<Junction, float>();
 
 		// CRITICAL INVARIANT [AIE-18]: Main Signal Yield Protocol State for Player Switch Contention
 		private float _playerYieldWaitTimer = 0f;
@@ -251,7 +251,7 @@ namespace AITraffic.Driver
 
 		private float _copilotStartDynBrake = 0f;
 
-		private float _copilotTakeoverGraceTimer = 0f;
+		private float _playerTakeoverGraceTimer = 0f;
 
 		private Port _portAmpsPerTM;
 
@@ -293,19 +293,19 @@ namespace AITraffic.Driver
 
 		private readonly HashSet<RailTrack> _activeCorridorTracks = new HashSet<RailTrack>();
 
-		private SingleTrackReverseStage _reverseProtocolStage = SingleTrackReverseStage.None;
+		private YieldReverseStage _yieldReverseStage = YieldReverseStage.None;
 
-		private float _reverseProtocolTimer;
+		private float _yieldReverseTimer;
 
-		private Junction _trailingSidingSwitch;
+		private Junction _trailingLoopSwitch;
 
-		private byte _trailingSidingBranch;
+		private byte _trailingLoopBranch;
 
-		private RailTrack _trailingSidingTrack;
+		private RailTrack _trailingLoopTrack;
 
-		private OffRouteReverseStage _offRouteReverseStage = OffRouteReverseStage.None;
+		private OffRouteRecoveryStage _offRouteRecoveryStage = OffRouteRecoveryStage.None;
 
-		private float _offRouteReverseTimer = 0f;
+		private float _offRouteRecoveryTimer = 0f;
 
 		private RailTrack _offRouteRecoveryTargetTrack = null;
 
@@ -313,11 +313,11 @@ namespace AITraffic.Driver
 
 		private byte _offRouteMainlineBranch = 0;
 
-		private byte _trailingSidingMainlineBranch = 0;
+		private byte _trailingLoopMainlineBranch = 0;
 
 		private float _corridorClearConfirmTimer = 0f;
 
-		// Package 5 [WRK-13]: Autonomous Locomotive Run-Around & Slow Shunting Reverse Shove state
+		// Package 5 [WRK-13]: Autonomous Locomotive Run-Around & On-Sight Shunting Reverse Shove state
 		private RunAroundStage _runAroundStage = RunAroundStage.None;
 
 		private RunAroundPlan _runAroundPlan = null;
@@ -395,11 +395,11 @@ namespace AITraffic.Driver
 
 		private Coupler _setOutDropCoupler = null;
 
-		private bool _isWaitingOutsideStationThroat;
+		private bool _isApproachStaging;
 
-		private float _stationThroatPollTimer;
+		private float _approachStagingPollTimer;
 
-		private float _stationThroatToastCooldown;
+		private float _approachStagingToastCooldown;
 
 		// CRITICAL INVARIANT [WRK-10]: approach-staging state; do not clear _workerStagingStopDistToDest/_workerCandidateTracksScratch on reset
 		private bool _isWorkerApproachStaging;
@@ -456,13 +456,13 @@ namespace AITraffic.Driver
 
 		private Signals.Game.Signal _precalculatedWorkerBypassTargetSignal;
 
-		private bool _hasPrecalculatedWorkerTrailingSiding;
+		private bool _hasPrecalculatedWorkerPassingLoop;
 
-		private Junction _precalculatedWorkerSidingSwitch;
+		private Junction _precalculatedWorkerLoopSwitch;
 
-		private byte _precalculatedWorkerSidingBranch;
+		private byte _precalculatedWorkerLoopBranch;
 
-		private RailTrack _precalculatedWorkerSidingTrack;
+		private RailTrack _precalculatedWorkerLoopTrack;
 
 		private readonly List<SignalRegistry.UpcomingSignal> _upcomingSignals = new List<SignalRegistry.UpcomingSignal>();
 
@@ -509,7 +509,7 @@ namespace AITraffic.Driver
 
 		private float _stuckRecoveryCooldown = 10f;
 
-		private bool _isShuntingMode;
+		private bool _isOnSightShuntingMode;
 
 		private bool _isSelfBlockedShunting;
 
@@ -527,7 +527,7 @@ namespace AITraffic.Driver
 
 		private bool _shuntingTargetWasClear;
 
-		private readonly HashSet<Junction> _seenJunctionsThisPass = new HashSet<Junction>();
+		private readonly HashSet<Junction> _seenSwitchesThisPass = new HashSet<Junction>();
 
 		private readonly HashSet<RailTrack> _selfOccupiedTracksScratch = new HashSet<RailTrack>();
 
@@ -545,7 +545,7 @@ namespace AITraffic.Driver
 
 		private readonly List<RailTrack> _tracksToReleaseScratch = new List<RailTrack>();
 
-		private readonly List<Junction> _lockedJunctionsScratch = new List<Junction>();
+		private readonly List<Junction> _lockedSwitchesScratch = new List<Junction>();
 
 		private readonly List<RailTrack> _candidateTracksScratch = new List<RailTrack>();
 
@@ -606,11 +606,11 @@ namespace AITraffic.Driver
 			}
 		}
 
-		public bool IsWaitingOutsideStationThroat
+		public bool IsApproachStaging
 		{
 			get
 			{
-				return _isWaitingOutsideStationThroat;
+				return _isApproachStaging;
 			}
 		}
 
@@ -711,7 +711,7 @@ namespace AITraffic.Driver
 				{
 					Signals.Game.Signal signal = ((ApproachingSignal.Parent != null) ? ApproachingSignal.Parent : ApproachingSignal);
 					Signals.Game.Signal signal2 = ((_shuntingBypassedSignal != null && _shuntingBypassedSignal.Parent != null) ? _shuntingBypassedSignal.Parent : _shuntingBypassedSignal);
-					if ((!_isShuntingMode || (signal != signal2 && ApproachingSignal != signal2)) && signal != null && signal.IsOn && signal.CurrentAspect != null)
+					if ((!_isOnSightShuntingMode || (signal != signal2 && ApproachingSignal != signal2)) && signal != null && signal.IsOn && signal.CurrentAspect != null)
 					{
 						AspectBaseDefinition definition = signal.CurrentAspect.GetDefinition();
 						if (signal.CurrentAspect.DisallowPassing || (definition != null && definition.DisallowPassing))
@@ -731,7 +731,7 @@ namespace AITraffic.Driver
 						}
 						Signals.Game.Signal signal3 = ((upcomingSignal.Signal.Parent != null) ? upcomingSignal.Signal.Parent : upcomingSignal.Signal);
 						Signals.Game.Signal signal2 = ((_shuntingBypassedSignal != null && _shuntingBypassedSignal.Parent != null) ? _shuntingBypassedSignal.Parent : _shuntingBypassedSignal);
-						if ((!_isShuntingMode || (signal3 != signal2 && upcomingSignal.Signal != signal2)) && signal3 != null && signal3.IsOn && signal3.CurrentAspect != null)
+						if ((!_isOnSightShuntingMode || (signal3 != signal2 && upcomingSignal.Signal != signal2)) && signal3 != null && signal3.IsOn && signal3.CurrentAspect != null)
 						{
 							AspectBaseDefinition definition = signal3.CurrentAspect.GetDefinition();
 							if (signal3.CurrentAspect.DisallowPassing || (definition != null && definition.DisallowPassing))
@@ -821,19 +821,19 @@ namespace AITraffic.Driver
 			}
 		}
 
-		public bool HasPrecalculatedWorkerTrailingSiding
+		public bool HasPrecalculatedWorkerPassingLoop
 		{
 			get
 			{
-				return _hasPrecalculatedWorkerTrailingSiding && _precalculatedWorkerSidingSwitch != null && _precalculatedWorkerSidingTrack != null;
+				return _hasPrecalculatedWorkerPassingLoop && _precalculatedWorkerLoopSwitch != null && _precalculatedWorkerLoopTrack != null;
 			}
 		}
 
-		public bool IsShuntingMode
+		public bool IsOnSightShuntingMode
 		{
 			get
 			{
-				return _isShuntingMode;
+				return _isOnSightShuntingMode;
 			}
 		}
 
@@ -1058,7 +1058,7 @@ namespace AITraffic.Driver
 
 		public bool IsWorkerDriven { get; set; }
 
-		public bool IsEncounterTrain { get; set; }
+		public bool IsPassingEncounter { get; set; }
 
 		public bool IsWheelSlipping
 		{
@@ -1197,7 +1197,7 @@ namespace AITraffic.Driver
 
 		public bool IsRollbackDetected { get; private set; }
 
-		public bool IsHillStarting { get; private set; }
+		public bool IsHillLaunching { get; private set; }
 
 		public bool IsLocoDM3
 		{
@@ -1265,9 +1265,9 @@ namespace AITraffic.Driver
 		{
 			get
 			{
-				return _reverseProtocolStage == SingleTrackReverseStage.ReversingToSiding
-					|| _reverseProtocolStage == SingleTrackReverseStage.DuckingIntoSiding
-					|| _offRouteReverseStage == OffRouteReverseStage.ReversingBehindSwitch
+				return _yieldReverseStage == YieldReverseStage.ReversingToPassingLoop
+					|| _yieldReverseStage == YieldReverseStage.DuckingIntoPassingLoop
+					|| _offRouteRecoveryStage == OffRouteRecoveryStage.ReversingBehindSwitch
 					|| _reverseShoveStage == ReverseShoveStage.ShovingToTurnaround;
 			}
 		}
@@ -1413,13 +1413,13 @@ namespace AITraffic.Driver
 			return currentSpeedMs * currentSpeedMs / (2f * num3) + currentSpeedMs * num4 + 20f;
 		}
 
-		public bool ShouldProtectJunctionLock(Junction junction)
+		public bool ShouldProtectSwitchLock(Junction junction)
 		{
 			if (junction == null)
 			{
 				return false;
 			}
-			// CRITICAL INVARIANT [AIE-20]: Once in TerminusStop, the parked train must immediately release and never re-lock any junctions or track reservations.
+			// CRITICAL INVARIANT [AIE-20]: Once in TerminusStop, the parked train must immediately release and never re-lock any switches or track reservations.
 			if (State == EngineState.TerminusStop || IsSetOutActive)
 			{
 				return false;
@@ -1427,7 +1427,7 @@ namespace AITraffic.Driver
 			if (_trainCar != null)
 			{
 				TrainCar occupyingCar;
-				if (JunctionController.IsJunctionPhysicallyOccupied(junction, out occupyingCar, _trainCar.trainset, RunAroundParkedTrainset))
+				if (SwitchController.IsSwitchPhysicallyOccupied(junction, out occupyingCar, _trainCar.trainset, RunAroundParkedTrainset))
 				{
 					return true;
 				}
@@ -1436,23 +1436,23 @@ namespace AITraffic.Driver
 				// monitors and stationary player signal reservation (< 1.5 km/h), and protect only upcoming switches on the active stage.
 				if (IsTurnaroundActive)
 				{
-					if (State == EngineState.PlayerCoPilotStandby
+					if (State == EngineState.CoPilotStandby
 						|| _hasPendingWorkerBlockedAlert
 						|| (_isEmergencyStop && CurrentSpeedKmh < 0.2f))
 					{
 						return false;
 					}
-					if (JunctionController.Instance != null && JunctionController.Instance.IsJunctionMonitoredForClearance(junction, this))
+					if (SwitchController.Instance != null && SwitchController.Instance.IsSwitchMonitoredForClearance(junction, this))
 					{
 						return true;
 					}
-					if (CurrentSpeedKmh < 1.5f && SignalRegistry.IsJunctionReservedByPlayerSignal(junction))
+					if (CurrentSpeedKmh < 1.5f && SignalRegistry.IsSwitchReservedByPlayerSignal(junction))
 					{
 						return false;
 					}
 					return IsJunctionOnActiveTurnaroundPath(junction);
 				}
-				if (JunctionController.Instance != null && JunctionController.Instance.IsJunctionMonitoredForClearance(junction, this))
+				if (SwitchController.Instance != null && SwitchController.Instance.IsSwitchMonitoredForClearance(junction, this))
 				{
 					return true;
 				}
@@ -1478,7 +1478,7 @@ namespace AITraffic.Driver
 					flag = signal2.CurrentAspect.DisallowPassing;
 				}
 			}
-			if ((CurrentSpeedKmh < 1.5f && (State == EngineState.StationHold || State == EngineState.TerminusStop || DistanceToObstacle < 150f)) || _isWaitingOutsideStationThroat)
+			if ((CurrentSpeedKmh < 1.5f && (State == EngineState.StationHold || State == EngineState.TerminusStop || DistanceToObstacle < 150f)) || _isApproachStaging)
 			{
 				return false;
 			}
@@ -1499,10 +1499,10 @@ namespace AITraffic.Driver
 					}
 				}
 			}
-			// CRITICAL INVARIANT [JNC-09]: Protect switches in the reserved signal block (Block 1 / direct signal reservation) when holding an active DVSignals reservation so ReleasePassedAndConflictingJunctions does not drop crossover locks before Hp 1/Hp 2 clears
-			if (!flag2 && _playerYieldWaitTimer <= 0f && HasActiveSignalReservation() && !SignalRegistry.IsJunctionReservedByPlayerSignal(junction))
+			// CRITICAL INVARIANT [JNC-09]: Protect switches in the reserved signal block (Block 1 / direct signal reservation) when holding an active DVSignals reservation so ReleasePassedAndConflictingSwitches does not drop crossover locks before Hp 1/Hp 2 clears
+			if (!flag2 && _playerYieldWaitTimer <= 0f && HasActiveSignalReservation() && !SignalRegistry.IsSwitchReservedByPlayerSignal(junction))
 			{
-				if (SignalRegistry.GetEngineerReservingJunctionSignal(junction) == this)
+				if (SignalRegistry.GetEngineerReservingSwitchSignal(junction) == this)
 				{
 					flag2 = true;
 				}
@@ -1542,9 +1542,9 @@ namespace AITraffic.Driver
 				{
 					Junction junction2;
 					byte requiredBranch;
-					if (SignalRegistry.TryGetJunctionBetweenTracks(_upcomingTracks[j - 1], _upcomingTracks[j], out junction2, out requiredBranch) && junction2 == junction)
+					if (SignalRegistry.TryGetSwitchBetweenTracks(_upcomingTracks[j - 1], _upcomingTracks[j], out junction2, out requiredBranch) && junction2 == junction)
 					{
-						if (SignalRegistry.IsJunctionReservedByPlayerSignal(junction))
+						if (SignalRegistry.IsSwitchReservedByPlayerSignal(junction))
 						{
 							return false;
 						}
@@ -1602,17 +1602,17 @@ namespace AITraffic.Driver
 				return false;
 			}
 			// CRITICAL INVARIANT [WRK-13]: Turnaround trains reverse with stale TargetDirection and no mainline governing signal;
-			// never allow main-signal yield to unlock switches ahead of a moving turnaround consist (standby/blocked yield runs in ShouldProtectJunctionLock).
+			// never allow main-signal yield to unlock switches ahead of a moving turnaround consist (standby/blocked yield runs in ShouldProtectSwitchLock).
 			if (IsTurnaroundActive)
 			{
 				return false;
 			}
 			TrainCar occupyingCar;
-			if (JunctionController.IsJunctionPhysicallyOccupied(targetJunction, out occupyingCar, _trainCar.trainset))
+			if (SwitchController.IsSwitchPhysicallyOccupied(targetJunction, out occupyingCar, _trainCar.trainset))
 			{
 				return false;
 			}
-			if (JunctionController.Instance != null && JunctionController.Instance.IsJunctionMonitoredForClearance(targetJunction, this))
+			if (SwitchController.Instance != null && SwitchController.Instance.IsSwitchMonitoredForClearance(targetJunction, this))
 			{
 				return false;
 			}
@@ -1656,7 +1656,7 @@ namespace AITraffic.Driver
 				{
 					Junction junc;
 					byte reqBranch;
-					if (SignalRegistry.TryGetJunctionBetweenTracks(_upcomingTracks[j - 1], _upcomingTracks[j], out junc, out reqBranch) && junc != null)
+					if (SignalRegistry.TryGetSwitchBetweenTracks(_upcomingTracks[j - 1], _upcomingTracks[j], out junc, out reqBranch) && junc != null)
 					{
 						if (!foundFirstJunc)
 						{
@@ -1703,14 +1703,14 @@ namespace AITraffic.Driver
 			{
 				_switchHoldDistance = Mathf.Min(_switchHoldDistance, Mathf.Max(0f, DistanceToGoverningSignal - 15f));
 			}
-			IList<JunctionSwitchInfo> immediateSwitches = null;
+			IList<SwitchInfo> immediateSwitches = null;
 			if (_upcomingSignalBlocks != null && _upcomingSignalBlocks.Count > 0 && _upcomingSignalBlocks[0] != null && _upcomingSignalBlocks[0].EntrySignal == null)
 			{
 				immediateSwitches = _upcomingSignalBlocks[0].Switches;
 			}
-			if (JunctionController.Instance != null)
+			if (SwitchController.Instance != null)
 			{
-				JunctionController.Instance.ReleaseDownstreamLocksForYield(this, targetJunction, immediateSwitches);
+				SwitchController.Instance.ReleaseDownstreamLocksForYield(this, targetJunction, immediateSwitches);
 			}
 			if (_reservedDVSignals.Count > 0)
 			{
@@ -1759,7 +1759,7 @@ namespace AITraffic.Driver
 
 		private void ClearShuntingState()
 		{
-			_isShuntingMode = false;
+			_isOnSightShuntingMode = false;
 			_isSelfBlockedShunting = false;
 			_shuntingBypassedSignal = null;
 			_shuntingTargetSignal = null;
@@ -1838,14 +1838,14 @@ namespace AITraffic.Driver
 			_commandedReverser = _ambientLockedReverser;
 		}
 
-		public void InitiateSpurReverseEscape(Junction divergingSwitch, RailTrack recoveryTargetTrack, byte mainlineBranch, float pullingReverser)
+		public void InitiateSpurEscape(Junction divergingSwitch, RailTrack recoveryTargetTrack, byte mainlineBranch, float pullingReverser)
 		{
 			SetLockedPullingReverser(pullingReverser);
 			_offRouteDivergingSwitch = divergingSwitch;
 			_offRouteRecoveryTargetTrack = recoveryTargetTrack;
 			_offRouteMainlineBranch = mainlineBranch;
-			_offRouteReverseStage = OffRouteReverseStage.Halting;
-			_offRouteReverseTimer = 0f;
+			_offRouteRecoveryStage = OffRouteRecoveryStage.Halting;
+			_offRouteRecoveryTimer = 0f;
 		}
 
 		// CRITICAL INVARIANT [WRK-07]: Seamless multi-leg itinerary continuation without destroying AIEngineer or shutting down prime mover
@@ -1873,8 +1873,8 @@ namespace AITraffic.Driver
 			IsTerminusDestination = true;
 			HasArrivedAtDestination = false;
 			StationaryTimer = 0f;
-			_isWaitingOutsideStationThroat = false;
-			_stationThroatPollTimer = 0f;
+			_isApproachStaging = false;
+			_approachStagingPollTimer = 0f;
 			// D1: re-arm the origin-yard clearance window for this leg (use actualOriginTrack when turnaround departs from a distant stem)
 			_hasClearedOriginYard = false;
 			_originYardId = null;
@@ -1910,7 +1910,7 @@ namespace AITraffic.Driver
 				}
 			}
 
-			_offRouteReverseStage = OffRouteReverseStage.None;
+			_offRouteRecoveryStage = OffRouteRecoveryStage.None;
 			_offRouteDivergingSwitch = null;
 			_offRouteRecoveryTargetTrack = null;
 
@@ -1935,11 +1935,11 @@ namespace AITraffic.Driver
 			}
 			else if (turnaroundPlan != null && turnaroundPlan.Kind == TurnaroundKind.SpurEscape && turnaroundPlan.SpurSwitch != null && turnaroundPlan.SpurStemTrack != null)
 			{
-				InitiateSpurReverseEscape(turnaroundPlan.SpurSwitch, turnaroundPlan.SpurStemTrack, turnaroundPlan.SpurMainlineBranch, pullingReverser);
+				InitiateSpurEscape(turnaroundPlan.SpurSwitch, turnaroundPlan.SpurStemTrack, turnaroundPlan.SpurMainlineBranch, pullingReverser);
 			}
 			else if (spurSwitch != null && spurStemTrack != null)
 			{
-				InitiateSpurReverseEscape(spurSwitch, spurStemTrack, spurMainlineBranch, pullingReverser);
+				InitiateSpurEscape(spurSwitch, spurStemTrack, spurMainlineBranch, pullingReverser);
 			}
 			else
 			{
@@ -2056,9 +2056,9 @@ namespace AITraffic.Driver
 			}
 			_reservedTracks.Clear();
 			_activeCorridorTracks.Clear();
-			_junctionAlignCooldownUntil.Clear();
-			_lastRequestedJunctionBranch.Clear();
-			_lastRequestedJunctionTime.Clear();
+			_switchAlignCooldownUntil.Clear();
+			_lastRequestedSwitchBranch.Clear();
+			_lastRequestedSwitchTime.Clear();
 			ClearRightHandRealignState();
 			ClearTurnaroundState();
 			ClearSetOutState();
@@ -2070,10 +2070,10 @@ namespace AITraffic.Driver
 			}
 			try
 			{
-				if (JunctionController.Instance != null)
+				if (SwitchController.Instance != null)
 				{
 					// CRITICAL INVARIANT [WRK-04]: ReleaseAllLocksFor
-				JunctionController.Instance.ReleaseAllLocksFor(this);
+				SwitchController.Instance.ReleaseAllLocksFor(this);
 				}
 			}
 			catch
@@ -2185,11 +2185,11 @@ namespace AITraffic.Driver
 			}
 			// CRITICAL INVARIANT [AIE-23]: the takeover grace window is decayed HERE — the only always-run site that
 			// both the reverse-protocol fast path (returns at 1832) and the normal path pass through. It must never be
-			// decayed inside UpdatePlayerCoPilotHandover (frozen for the whole manoeuvre) nor in two places at once
+			// decayed inside UpdatePlayerTakeover (frozen for the whole manoeuvre) nor in two places at once
 			// (halves the window). Exactly one decay exists in the whole file after this edit.
-			if (_copilotTakeoverGraceTimer > 0f)
+			if (_playerTakeoverGraceTimer > 0f)
 			{
-				_copilotTakeoverGraceTimer = Mathf.Max(0f, _copilotTakeoverGraceTimer - deltaTime);
+				_playerTakeoverGraceTimer = Mathf.Max(0f, _playerTakeoverGraceTimer - deltaTime);
 			}
 			if (CurrentSpeedKmh < 0.2f && State != EngineState.TerminusStop && State != EngineState.StationHold)
 			{
@@ -2199,8 +2199,8 @@ namespace AITraffic.Driver
 			{
 				StationaryTimer = 0f;
 			}
-			// CRITICAL INVARIANT [WRK-13]: Package 5 Locomotive Run-Around & Slow Shunting Reverse Shove execution loop
-			// Keeps UpdatePlayerCoPilotHandover ([WRK-09]), Co-Pilot manual destination arrival detection,
+			// CRITICAL INVARIANT [WRK-13]: Package 5 Locomotive Run-Around & On-Sight Shunting Reverse Shove execution loop
+			// Keeps UpdatePlayerTakeover ([WRK-09]), Co-Pilot manual destination arrival detection,
 			// UpdateWheelTractionAndSlideProtection ([AIE-02]), UpdatePowertrainProtection ([AIE-24]), and DM3 shifting ([AIE-21]) active.
 			if (IsTurnaroundActive)
 			{
@@ -2211,8 +2211,8 @@ namespace AITraffic.Driver
 				if (!(_trainCar == null))
 				{
 					UpdateSensors(deltaTime);
-					UpdatePlayerCoPilotHandover(deltaTime);
-					if (State == EngineState.PlayerCoPilotStandby)
+					UpdatePlayerTakeover(deltaTime);
+					if (State == EngineState.CoPilotStandby)
 					{
 						if (IsWorkerDriven)
 						{
@@ -2252,7 +2252,7 @@ namespace AITraffic.Driver
 						_commandedTrainBrake = 1f;
 						_commandedIndependentBrake = ((CurrentSpeedKmh < 0.2f) ? 1f : 0f);
 					}
-					if (_dm3Controller != null && _dm3Controller.IsDM3 && State != EngineState.PlayerCoPilotStandby && State != EngineState.TerminusStop && !_parkedStateLatched)
+					if (_dm3Controller != null && _dm3Controller.IsDM3 && State != EngineState.CoPilotStandby && State != EngineState.TerminusStop && !_parkedStateLatched)
 					{
 						_dm3Controller.Update(deltaTime);
 					}
@@ -2272,8 +2272,8 @@ namespace AITraffic.Driver
 				if (!(_trainCar == null))
 				{
 					UpdateSensors(deltaTime);
-					UpdatePlayerCoPilotHandover(deltaTime);
-					if (State == EngineState.PlayerCoPilotStandby)
+					UpdatePlayerTakeover(deltaTime);
+					if (State == EngineState.CoPilotStandby)
 					{
 						if (IsWorkerDriven)
 						{
@@ -2303,9 +2303,9 @@ namespace AITraffic.Driver
 				}
 				return;
 			}
-			if (_reverseProtocolStage != 0 || _offRouteReverseStage != 0)
+			if (_yieldReverseStage != 0 || _offRouteRecoveryStage != 0)
 			{
-				if (_offRouteReverseStage == OffRouteReverseStage.None)
+				if (_offRouteRecoveryStage == OffRouteRecoveryStage.None)
 				{
 					UpdatePathAndJunctions(deltaTime);
 				}
@@ -2314,15 +2314,15 @@ namespace AITraffic.Driver
 					UpdateSensors(deltaTime);
 					UpdateWheelTractionAndSlideProtection(deltaTime);
 					UpdatePowertrainProtection(deltaTime);
-					if (_reverseProtocolStage != 0)
+					if (_yieldReverseStage != 0)
 					{
-						UpdateSingleTrackReverseProtocol(deltaTime);
+						UpdateYieldReverseProtocol(deltaTime);
 					}
-					else if (_offRouteReverseStage != 0)
+					else if (_offRouteRecoveryStage != 0)
 					{
-						UpdateOffRouteReverseProtocol(deltaTime);
+						UpdateOffRouteRecoveryProtocol(deltaTime);
 					}
-					if (IsWorkerDriven && State != EngineState.PlayerCoPilotStandby)
+					if (IsWorkerDriven && State != EngineState.CoPilotStandby)
 					{
 						ClearCoPilotLeverPauseStates();
 					}
@@ -2336,7 +2336,7 @@ namespace AITraffic.Driver
 				UpdateSensors(deltaTime);
 				UpdateSingleTrackCorridorProtection(deltaTime);
 				// CRITICAL INVARIANT [WRK-09]: Touch-to-Yield In-Cab Co-Pilot Detection & Hotkey Resumption
-				UpdatePlayerCoPilotHandover(deltaTime);
+				UpdatePlayerTakeover(deltaTime);
 				UpdateWheelTractionAndSlideProtection(deltaTime);
 				UpdatePowertrainProtection(deltaTime);
 				UpdateLevelCrossingHorn(deltaTime);
@@ -2345,7 +2345,7 @@ namespace AITraffic.Driver
 				// CRITICAL INVARIANT [AIE-22]: never tick the DM3 transmission on a parked or terminal train. The
 				// controller upshifts from gear 1 at 0 km/h (UpshiftKmh == 0.0f) and re-shifts forever against a
 				// zero commanded throttle — the mechanical half of the Issue 3 loop.
-				if (_dm3Controller != null && _dm3Controller.IsDM3 && State != EngineState.PlayerCoPilotStandby && State != EngineState.TerminusStop && !_parkedStateLatched)
+				if (_dm3Controller != null && _dm3Controller.IsDM3 && State != EngineState.CoPilotStandby && State != EngineState.TerminusStop && !_parkedStateLatched)
 				{
 					_dm3Controller.Update(deltaTime);
 				}
@@ -2582,7 +2582,7 @@ namespace AITraffic.Driver
 
 		private void UpdateShuntingHandover(RailTrack currentTrack, double currentSpan)
 		{
-			if (!_isShuntingMode)
+			if (!_isOnSightShuntingMode)
 			{
 				return;
 			}
@@ -2595,7 +2595,7 @@ namespace AITraffic.Driver
 					ClearShuntingState();
 					if (Main.IsDebugLoggingEnabled)
 					{
-						Main.LogDebug(string.Format("[AITraffic] Train '{0}' reached mainline track '{1}' (index {2}). Cleared Slow Shunting Mode via mainline safety net.", LocoId, currentTrack.name, CurrentPathTrackIndex));
+						Main.LogDebug(string.Format("[AITraffic] Train '{0}' reached mainline track '{1}' (index {2}). Cleared On-Sight Shunting Mode via mainline safety net.", LocoId, currentTrack.name, CurrentPathTrackIndex));
 					}
 					return;
 				}
@@ -2684,7 +2684,7 @@ namespace AITraffic.Driver
 					ClearShuntingState();
 					if (Main.IsDebugLoggingEnabled)
 					{
-						Main.LogDebug(string.Format("[AITraffic] Train '{0}' passed governing Hauptsignal '{1}' ({2}) displaying GO aspect. Cleared Slow Shunting Mode, transitioning to line speed.", LocoId, SignalRegistry.GetSignalName(shuntingTargetSignal), SignalRegistry.GetAspectDisplayName(shuntingTargetSignal)));
+						Main.LogDebug(string.Format("[AITraffic] Train '{0}' passed governing Hauptsignal '{1}' ({2}) displaying GO aspect. Cleared On-Sight Shunting Mode, transitioning to line speed.", LocoId, SignalRegistry.GetSignalName(shuntingTargetSignal), SignalRegistry.GetAspectDisplayName(shuntingTargetSignal)));
 					}
 					return;
 				}
@@ -2970,18 +2970,18 @@ namespace AITraffic.Driver
 			{
 				Junction entryJunction = (destForward ? destTrack.inJunction : destTrack.outJunction);
 				Junction forwardJunction = (destForward ? destTrack.outJunction : destTrack.inJunction);
-				if (entryJunction != null && JunctionController.IsJunctionPhysicallyOccupied(entryJunction, out occCar, null))
+				if (entryJunction != null && SwitchController.IsSwitchPhysicallyOccupied(entryJunction, out occCar, null))
 				{
 					return false;
 				}
-				if (forwardJunction != null && JunctionController.IsJunctionPhysicallyOccupied(forwardJunction, out occCar, _trainCar.trainset))
+				if (forwardJunction != null && SwitchController.IsSwitchPhysicallyOccupied(forwardJunction, out occCar, _trainCar.trainset))
 				{
 					return false;
 				}
 				return true;
 			}
-			if ((destTrack.inJunction != null && JunctionController.IsJunctionPhysicallyOccupied(destTrack.inJunction, out occCar, null)) ||
-			    (destTrack.outJunction != null && JunctionController.IsJunctionPhysicallyOccupied(destTrack.outJunction, out occCar, null)))
+			if ((destTrack.inJunction != null && SwitchController.IsSwitchPhysicallyOccupied(destTrack.inJunction, out occCar, null)) ||
+			    (destTrack.outJunction != null && SwitchController.IsSwitchPhysicallyOccupied(destTrack.outJunction, out occCar, null)))
 			{
 				return false;
 			}
@@ -3045,7 +3045,7 @@ namespace AITraffic.Driver
 				{
 					CurrentPathTrackIndex = num2;
 				}
-				else if (!IsIntentionalReverseActive && _reverseProtocolStage == SingleTrackReverseStage.None && _offRouteReverseStage == OffRouteReverseStage.None)
+				else if (!IsIntentionalReverseActive && _yieldReverseStage == YieldReverseStage.None && _offRouteRecoveryStage == OffRouteRecoveryStage.None)
 				{
 					bool flag = false;
 					if (_trainCar != null && _trainCar.RearBogie != null && _trainCar.RearBogie.track != null)
@@ -3121,10 +3121,10 @@ namespace AITraffic.Driver
 										_upcomingTracks.Add(CurrentPath.Tracks[i]);
 									}
 									flag2 = true;
-									StartInShuntingMode(FindNextGoverningMainSignal(null));
+									StartInOnSightShuntingMode(FindNextGoverningMainSignal(null));
 									if (Main.IsDebugLoggingEnabled)
 									{
-										Main.LogDebug(string.Format("[AITraffic] Ambient train '{0}' diverted off route onto '{1}'. Found detour in shunting mode to '{2}' ({3} tracks).", LocoId, railTrack.name, DestinationStationName ?? railTrack2.name, path.Tracks.Count));
+										Main.LogDebug(string.Format("[AITraffic] Ambient train '{0}' diverted off route onto '{1}'. Found detour in On-Sight Shunting Mode to '{2}' ({3} tracks).", LocoId, railTrack.name, DestinationStationName ?? railTrack2.name, path.Tracks.Count));
 									}
 								}
 								else
@@ -3141,7 +3141,7 @@ namespace AITraffic.Driver
 							RailTrack railTrack3 = ((CurrentPath.Tracks != null && CurrentPath.Tracks.Count > num4) ? CurrentPath.Tracks[num4] : null);
 							Junction junction;
 							byte requiredBranch;
-							if (railTrack3 != null && railTrack3 != railTrack && (SignalRegistry.TryGetJunctionBetweenTracks(railTrack3, railTrack, out junction, out requiredBranch) || SignalRegistry.TryGetJunctionBetweenTracks(railTrack, railTrack3, out junction, out requiredBranch)) && junction != null)
+							if (railTrack3 != null && railTrack3 != railTrack && (SignalRegistry.TryGetSwitchBetweenTracks(railTrack3, railTrack, out junction, out requiredBranch) || SignalRegistry.TryGetSwitchBetweenTracks(railTrack, railTrack3, out junction, out requiredBranch)) && junction != null)
 							{
 								_offRouteRecoveryTargetTrack = railTrack3;
 								_offRouteDivergingSwitch = junction;
@@ -3151,14 +3151,14 @@ namespace AITraffic.Driver
 									RailTrack trackB = CurrentPath.Tracks[num4 + 1];
 									Junction junction2;
 									byte requiredBranch2;
-									if (SignalRegistry.TryGetJunctionBetweenTracks(railTrack3, trackB, out junction2, out requiredBranch2) && junction2 == junction)
+									if (SignalRegistry.TryGetSwitchBetweenTracks(railTrack3, trackB, out junction2, out requiredBranch2) && junction2 == junction)
 									{
 										offRouteMainlineBranch = requiredBranch2;
 									}
 								}
 								_offRouteMainlineBranch = offRouteMainlineBranch;
-								_offRouteReverseStage = OffRouteReverseStage.Halting;
-								_offRouteReverseTimer = 0f;
+								_offRouteRecoveryStage = OffRouteRecoveryStage.Halting;
+								_offRouteRecoveryTimer = 0f;
 								flag4 = true;
 								if (Main.IsDebugLoggingEnabled)
 								{
@@ -3223,7 +3223,7 @@ namespace AITraffic.Driver
 						flag5 = true;
 					}
 				}
-				if (_isShuntingMode && signal2 != null && signal2 == signal3)
+				if (_isOnSightShuntingMode && signal2 != null && signal2 == signal3)
 				{
 					flag5 = false;
 				}
@@ -3247,14 +3247,14 @@ namespace AITraffic.Driver
 					_stoppedAtRedTimer += dt;
 					if (_stoppedAtRedTimer >= 12f && !_isSelfBlockedShunting && !_isHoldingForCorridor && !_isHoldingInMultiTrack && float.IsInfinity(DistanceToObstacle) && (IsSignalBlockedOnlyBySelf(signal) || CanPassBalloonLoopEntrySignalAtHp0(signal)))
 					{
-						_isShuntingMode = true;
+						_isOnSightShuntingMode = true;
 						_isSelfBlockedShunting = true;
 						_shuntingBypassedSignal = signal;
 						SetShuntingTarget(FindNextGoverningMainSignal(signal));
 						_stoppedAtRedTimer = 0f;
 						if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 						{
-							Main.ModEntry.Logger.Log(string.Format("[AITraffic] Train '{0}' stopped at signal '{1}' for 12s. Entering Slow Shunting Mode (<= 15 km/h) on sight to enter loop/clear interlocking. Next governing signal: '{2}'.", LocoId, SignalRegistry.GetSignalName(signal), (_shuntingTargetSignal != null) ? SignalRegistry.GetSignalName(_shuntingTargetSignal) : "None (Line Clear)"));
+							Main.ModEntry.Logger.Log(string.Format("[AITraffic] Train '{0}' stopped at signal '{1}' for 12s. Entering On-Sight Shunting Mode (<= 15 km/h) on sight to enter loop/clear interlocking. Next governing signal: '{2}'.", LocoId, SignalRegistry.GetSignalName(signal), (_shuntingTargetSignal != null) ? SignalRegistry.GetSignalName(_shuntingTargetSignal) : "None (Line Clear)"));
 						}
 					}
 					if (_stoppedAtRedTimer >= 30f && !IsWorkerDriven)
@@ -3516,7 +3516,7 @@ namespace AITraffic.Driver
 					DistanceToDestination = float.PositiveInfinity;
 				}
 			}
-			if (IsStationDestination && (DistanceToDestination < 2000f || _isWaitingOutsideStationThroat))
+			if (IsStationDestination && (DistanceToDestination < 2000f || _isApproachStaging))
 			{
 				ApproachDestination(dt);
 			}
@@ -3525,7 +3525,7 @@ namespace AITraffic.Driver
 			{
 				AuditWorkerApproachCongestion(dt);
 			}
-			if (CurrentPath.Tracks == null || CurrentPath.Tracks.Count <= 1 || !(_trainCar != null) || _reverseProtocolStage != 0 || _offRouteReverseStage != 0)
+			if (CurrentPath.Tracks == null || CurrentPath.Tracks.Count <= 1 || !(_trainCar != null) || _yieldReverseStage != 0 || _offRouteRecoveryStage != 0)
 			{
 				return;
 			}
@@ -3551,12 +3551,12 @@ namespace AITraffic.Driver
 			_switchHoldDistance = float.PositiveInfinity;
 			bool flag8 = State == EngineState.StationHold || State == EngineState.TerminusStop;
 			bool flag9 = CurrentSpeedKmh < 1f && (flag8 || State == EngineState.Idle || (State == EngineState.Braking && TargetSpeedKmh <= 1f));
-			if ((State == EngineState.TerminusStop || (State == EngineState.StationHold && DwellTimeRemaining > 10f)) && JunctionController.Instance != null)
+			if ((State == EngineState.TerminusStop || (State == EngineState.StationHold && DwellTimeRemaining > 10f)) && SwitchController.Instance != null)
 			{
 				// CRITICAL INVARIANT [WRK-04]: ReleaseAllLocksFor
-				JunctionController.Instance.ReleaseAllLocksFor(this);
+				SwitchController.Instance.ReleaseAllLocksFor(this);
 			}
-			ReleasePassedAndConflictingJunctions();
+			ReleasePassedAndConflictingSwitches();
 			bool flag10 = Main.Settings != null && Main.Settings.RideAlongMode;
 			// CRITICAL INVARIANT [AIE-17]: Resolve governing signal before distant ApproachingSignal so Vr 0 never masks Hp 0
 			Signals.Game.Signal signal5 = null;
@@ -3593,7 +3593,7 @@ namespace AITraffic.Driver
 			}
 			bool isDestTerminalSig5 = signal5 != null && IsDestinationTerminalSignal(signal5, signal5Dist);
 			signal3 = ((_shuntingBypassedSignal != null && _shuntingBypassedSignal.Parent != null) ? _shuntingBypassedSignal.Parent : _shuntingBypassedSignal);
-			if (_isShuntingMode && signal5 != null && signal5 == signal3)
+			if (_isOnSightShuntingMode && signal5 != null && signal5 == signal3)
 			{
 				flag11 = false;
 			}
@@ -3614,7 +3614,7 @@ namespace AITraffic.Driver
 				num23 = Mathf.Min(num23, Mathf.Max(0f, DistanceToObstacle - 25f));
 			}
 			bool flag12 = CurrentSpeedKmh < 1.5f && (flag11 || flag8);
-			_seenJunctionsThisPass.Clear();
+			_seenSwitchesThisPass.Clear();
 			int num25 = 0;
 			for (int k = 1; k < _upcomingTracks.Count && k < num22 && !(num21 > num23) && !(num23 <= 0f); k++)
 			{
@@ -3622,9 +3622,9 @@ namespace AITraffic.Driver
 				RailTrack railTrack9 = _upcomingTracks[k];
 				Junction junction3;
 				byte requiredBranch3;
-				if (railTrack8 != null && railTrack9 != null && railTrack8 != railTrack9 && SignalRegistry.TryGetJunctionBetweenTracks(railTrack8, railTrack9, out junction3, out requiredBranch3))
+				if (railTrack8 != null && railTrack9 != null && railTrack8 != railTrack9 && SignalRegistry.TryGetSwitchBetweenTracks(railTrack8, railTrack9, out junction3, out requiredBranch3))
 				{
-					if (_isShuntingMode && _isSelfBlockedShunting && num25 >= 2)
+					if (_isOnSightShuntingMode && _isSelfBlockedShunting && num25 >= 2)
 					{
 						if (railTrack9 != null && railTrack9.curve != null)
 						{
@@ -3632,7 +3632,7 @@ namespace AITraffic.Driver
 						}
 						continue;
 					}
-					if (!_seenJunctionsThisPass.Add(junction3))
+					if (!_seenSwitchesThisPass.Add(junction3))
 					{
 						if (railTrack9 != null && railTrack9.curve != null)
 						{
@@ -3685,16 +3685,16 @@ namespace AITraffic.Driver
 							}
 						}
 					}
-					bool flag15 = !flag10 && SignalRegistry.IsJunctionOccupiedByPlayer(junction3, (_trainCar != null) ? _trainCar.trainset : null);
-					bool flag16 = !flag10 && SignalRegistry.IsJunctionReservedByPlayerSignal(junction3);
-					bool flag17 = ShouldProtectJunctionLock(junction3);
+					bool flag15 = !flag10 && SignalRegistry.IsSwitchOccupiedByPlayer(junction3, (_trainCar != null) ? _trainCar.trainset : null);
+					bool flag16 = !flag10 && SignalRegistry.IsSwitchReservedByPlayerSignal(junction3);
+					bool flag17 = ShouldProtectSwitchLock(junction3);
 					Trainset playerTrainset;
 					Vector3 playerPosition;
 					float playerSpeedKmh;
 					bool flag18 = SignalRegistry.TryGetPlayerTrainInfo(out playerTrainset, out playerPosition, out playerSpeedKmh) && playerSpeedKmh >= 1f;
 					if (!flag10 && !flag17 && (flag13 || flag16 || (flag15 && flag18)))
 					{
-						JunctionController.Instance.ReleaseJunction(junction3, this);
+						SwitchController.Instance.ReleaseSwitch(junction3, this);
 						if (railTrack9 != null && railTrack9.curve != null)
 						{
 							num21 += railTrack9.curve.length;
@@ -3717,7 +3717,7 @@ namespace AITraffic.Driver
 					if ((flag12 || flag22) && !flag20 && flag21)
 					{
 						TrainCar occupyingCar;
-						bool flag23 = JunctionController.IsJunctionPhysicallyOccupied(junction3, out occupyingCar, (_trainCar != null) ? _trainCar.trainset : null);
+						bool flag23 = SwitchController.IsSwitchPhysicallyOccupied(junction3, out occupyingCar, (_trainCar != null) ? _trainCar.trainset : null);
 						bool flag24 = flag15 && flag18;
 						bool flag25 = flag16;
 						if (flag23 || flag24 || flag25)
@@ -3732,7 +3732,7 @@ namespace AITraffic.Driver
 					{
 						flag21 = false;
 					}
-					if (flag21 && _junctionAlignCooldownUntil.TryGetValue(junction3, out jCooldownUntil) && Time.time < jCooldownUntil)
+					if (flag21 && _switchAlignCooldownUntil.TryGetValue(junction3, out jCooldownUntil) && Time.time < jCooldownUntil)
 					{
 						flag21 = false;
 					}
@@ -3740,23 +3740,23 @@ namespace AITraffic.Driver
 					{
 						byte lastReqBranch;
 						float lastReqTime;
-						if (_lastRequestedJunctionBranch.TryGetValue(junction3, out lastReqBranch) &&
+						if (_lastRequestedSwitchBranch.TryGetValue(junction3, out lastReqBranch) &&
 							lastReqBranch == requiredBranch3 &&
-							_lastRequestedJunctionTime.TryGetValue(junction3, out lastReqTime) &&
+							_lastRequestedSwitchTime.TryGetValue(junction3, out lastReqTime) &&
 							Time.time - lastReqTime <= 3.0f)
 						{
-							_junctionAlignCooldownUntil[junction3] = Time.time + 6.0f;
+							_switchAlignCooldownUntil[junction3] = Time.time + 6.0f;
 							flag21 = false;
 						}
 					}
 					if (!flag20 && flag21)
 					{
 						int selectedBranch = junction3.selectedBranch;
-						flag20 = JunctionController.Instance.RequestJunctionAlignment(junction3, requiredBranch3, this, false);
+						flag20 = SwitchController.Instance.RequestSwitchAlignment(junction3, requiredBranch3, this, false);
 						if (flag20)
 						{
-							_lastRequestedJunctionBranch[junction3] = requiredBranch3;
-							_lastRequestedJunctionTime[junction3] = Time.time;
+							_lastRequestedSwitchBranch[junction3] = requiredBranch3;
+							_lastRequestedSwitchTime[junction3] = Time.time;
 							if (junction3.selectedBranch != selectedBranch)
 							{
 								flag26 = true;
@@ -3765,7 +3765,7 @@ namespace AITraffic.Driver
 						else
 						{
 							float denyCooldown = (CurrentSpeedKmh >= 1.5f) ? 3f : 5f;
-							_junctionAlignCooldownUntil[junction3] = Time.time + denyCooldown;
+							_switchAlignCooldownUntil[junction3] = Time.time + denyCooldown;
 							if (_stoppedSwitchAlignCooldown <= 0f)
 							{
 								// CRITICAL INVARIANT [JNC-09]: Enforce switch alignment retry cooldown when denied (3s moving, 5s stationary) to prevent 0.4s crossover lock thrashing
@@ -3773,7 +3773,7 @@ namespace AITraffic.Driver
 							}
 						}
 					}
-					if (_isShuntingMode && _isSelfBlockedShunting)
+					if (_isOnSightShuntingMode && _isSelfBlockedShunting)
 					{
 						num25++;
 					}
@@ -3804,7 +3804,7 @@ namespace AITraffic.Driver
 						}
 						_switchHoldDistance = Mathf.Min(_switchHoldDistance, b);
 					}
-					if (_isShuntingMode && num27 < 300f)
+					if (_isOnSightShuntingMode && num27 < 300f)
 					{
 						bool flag27 = !flag20;
 						if (!flag27 && railTrack9 != null)
@@ -3831,7 +3831,7 @@ namespace AITraffic.Driver
 					}
 					bool flag28 = !flag11 && !flag8 && TargetSpeedKmh > 0f && (_commandedThrottle > 0.05f || State == EngineState.Accelerating || CurrentSpeedKmh >= 0.5f);
 					bool flag29 = CurrentSpeedKmh >= 0.5f && !flag11 && !flag8;
-					bool flag30 = _isShuntingMode && _isSelfBlockedShunting && (CurrentSpeedKmh >= 0.5f || _commandedThrottle > 0.05f) && !flag8;
+					bool flag30 = _isOnSightShuntingMode && _isSelfBlockedShunting && (CurrentSpeedKmh >= 0.5f || _commandedThrottle > 0.05f) && !flag8;
 					// CRITICAL INVARIANT [AIE-19]: Lock aligned Block-0 / protected throat switches while waiting at Hp 0 when not holding/yielding
 					bool flagRedBlock0Lock = flag11 && !flag8 && !flag19 && !_isHoldingForCorridor && !_isHoldingInMultiTrack && _playerYieldWaitTimer <= 0f && flag20 && (flag14 || flag17);
 					bool flag31 = flag29 || flag28 || flag30 || flagRedBlock0Lock;
@@ -3840,15 +3840,15 @@ namespace AITraffic.Driver
 					{
 						if (!flag19)
 						{
-							JunctionController.Instance.TryLockJunction(junction3, this, 60f);
+							SwitchController.Instance.TryLockSwitch(junction3, this, 60f);
 							if (!flag11 && (num27 < 40f || num26 < 40f) && bogie != null)
 							{
-								JunctionController.Instance.RegisterTrainPassing(this, junction3, bogie, railTrack9, 90f);
+								SwitchController.Instance.RegisterTrainPassing(this, junction3, bogie, railTrack9, 90f);
 							}
 						}
 						else
 						{
-							JunctionController.Instance.ReleaseJunction(junction3, this);
+							SwitchController.Instance.ReleaseSwitch(junction3, this);
 						}
 					}
 				}
@@ -4050,7 +4050,7 @@ namespace AITraffic.Driver
 					signal10 = _upcomingSignalBlocks[0].ExitSignal;
 					signal10Dist = _upcomingSignalBlocks[0].DistanceToExit;
 				}
-				if (_isShuntingMode && signal10 != null && signal10 == signal3)
+				if (_isOnSightShuntingMode && signal10 != null && signal10 == signal3)
 				{
 					signal10 = null;
 				}
@@ -4198,14 +4198,14 @@ namespace AITraffic.Driver
 			}
 		}
 
-		private void ReleasePassedAndConflictingJunctions()
+		private void ReleasePassedAndConflictingSwitches()
 		{
-			if (JunctionController.Instance == null)
+			if (SwitchController.Instance == null)
 			{
 				return;
 			}
-			List<Junction> lockedJunctionsScratch = _lockedJunctionsScratch;
-			JunctionController.Instance.GetLockedJunctionsFor(this, lockedJunctionsScratch);
+			List<Junction> lockedJunctionsScratch = _lockedSwitchesScratch;
+			SwitchController.Instance.GetLockedSwitchesFor(this, lockedJunctionsScratch);
 			if (lockedJunctionsScratch.Count == 0)
 			{
 				return;
@@ -4214,7 +4214,7 @@ namespace AITraffic.Driver
 			{
 				Junction junction = lockedJunctionsScratch[i];
 				TrainCar occupyingCar;
-				if (junction == null || JunctionController.IsJunctionPhysicallyOccupied(junction, out occupyingCar, (_trainCar != null) ? _trainCar.trainset : null) || JunctionController.Instance.IsJunctionMonitoredForClearance(junction, this))
+				if (junction == null || SwitchController.IsSwitchPhysicallyOccupied(junction, out occupyingCar, (_trainCar != null) ? _trainCar.trainset : null) || SwitchController.Instance.IsSwitchMonitoredForClearance(junction, this))
 				{
 					continue;
 				}
@@ -4226,7 +4226,7 @@ namespace AITraffic.Driver
 					{
 						Junction junction2;
 						byte requiredBranch;
-						if (SignalRegistry.TryGetJunctionBetweenTracks(_upcomingTracks[j - 1], _upcomingTracks[j], out junction2, out requiredBranch) && junction2 == junction)
+						if (SignalRegistry.TryGetSwitchBetweenTracks(_upcomingTracks[j - 1], _upcomingTracks[j], out junction2, out requiredBranch) && junction2 == junction)
 						{
 							flag = true;
 							break;
@@ -4240,17 +4240,17 @@ namespace AITraffic.Driver
 					Vector3 lhs = ((_trainCar != null) ? (_trainCar.transform.forward * ((TargetDirection >= 0f) ? 1f : (-1f))) : Vector3.zero);
 					if (Vector3.Dot(lhs, rhs) < -10f)
 					{
-						JunctionController.Instance.ReleaseJunction(junction, this);
+						SwitchController.Instance.ReleaseSwitch(junction, this);
 					}
 				}
 				else
 				{
-					if (ShouldProtectJunctionLock(junction))
+					if (ShouldProtectSwitchLock(junction))
 					{
 						continue;
 					}
-					bool flag2 = SignalRegistry.IsJunctionReservedByPlayerSignal(junction);
-					bool flag3 = SignalRegistry.IsJunctionOccupiedByPlayer(junction, (_trainCar != null) ? _trainCar.trainset : null);
+					bool flag2 = SignalRegistry.IsSwitchReservedByPlayerSignal(junction);
+					bool flag3 = SignalRegistry.IsSwitchOccupiedByPlayer(junction, (_trainCar != null) ? _trainCar.trainset : null);
 					Trainset playerTrainset;
 					Vector3 playerPosition;
 					float playerSpeedKmh;
@@ -4271,8 +4271,8 @@ namespace AITraffic.Driver
 					}
 					if ((CurrentSpeedKmh < 1.5f && (flag5 || State == EngineState.StationHold || State == EngineState.TerminusStop)) || flag2 || (flag3 && flag4))
 					{
-						_junctionAlignCooldownUntil[junction] = Time.time + 5f;
-						JunctionController.Instance.ReleaseJunction(junction, this);
+						_switchAlignCooldownUntil[junction] = Time.time + 5f;
+						SwitchController.Instance.ReleaseSwitch(junction, this);
 					}
 				}
 			}
@@ -4285,23 +4285,23 @@ namespace AITraffic.Driver
 				return;
 			}
 			RailTrack railTrack = CurrentPath.Tracks[CurrentPath.Tracks.Count - 1];
-			if (railTrack == null || (!TrafficScheduler.IsTrackOccupied(railTrack) && !RailGraph.Instance.IsTrackOccupied(railTrack, (_trainCar != null) ? _trainCar.trainset : null) && !SignalRegistry.IsTrackOccupiedByPlayer(railTrack, (_trainCar != null) ? _trainCar.trainset : null) && !_isWaitingOutsideStationThroat))
+			if (railTrack == null || (!TrafficScheduler.IsTrackOccupied(railTrack) && !RailGraph.Instance.IsTrackOccupied(railTrack, (_trainCar != null) ? _trainCar.trainset : null) && !SignalRegistry.IsTrackOccupiedByPlayer(railTrack, (_trainCar != null) ? _trainCar.trainset : null) && !_isApproachStaging))
 			{
 				return;
 			}
-			if (!_isWaitingOutsideStationThroat && TargetSpeedKmh > 30f)
+			if (!_isApproachStaging && TargetSpeedKmh > 30f)
 			{
 				TargetSpeedKmh = 30f;
 			}
-			if (_isWaitingOutsideStationThroat)
+			if (_isApproachStaging)
 			{
-				_stationThroatPollTimer -= dt;
-				if (_stationThroatPollTimer > 0f)
+				_approachStagingPollTimer -= dt;
+				if (_approachStagingPollTimer > 0f)
 				{
-					_stationThroatToastCooldown -= dt;
-					if (_stationThroatToastCooldown <= 0f)
+					_approachStagingToastCooldown -= dt;
+					if (_approachStagingToastCooldown <= 0f)
 					{
-						_stationThroatToastCooldown = 30f;
+						_approachStagingToastCooldown = 30f;
 						string locoId = LocoId;
 						string arg = DestinationStationName ?? "Destination";
 						if (WorkerManager.Instance != null)
@@ -4412,7 +4412,7 @@ namespace AITraffic.Driver
 					}
 				}
 			}
-			_stationThroatPollTimer = 30f;
+			_approachStagingPollTimer = 30f;
 			if (railTrack4 != null && railPath != null)
 			{
 				CurrentPath = railPath;
@@ -4427,24 +4427,24 @@ namespace AITraffic.Driver
 					_upcomingTracks.Add(CurrentPath.Tracks[j]);
 				}
 				DestinationTrackName = railTrack4.name;
-				_isWaitingOutsideStationThroat = false;
+				_isApproachStaging = false;
 				_isHoldingForCorridor = false;
 				TargetSpeedKmh = 15f;
 				if (Main.IsDebugLoggingEnabled)
 				{
-					Main.LogDebug(string.Format("[AITraffic] Train '{0}' repathed into unoccupied destination siding '{1}' at '{2}'.", LocoId, railTrack4.name, (stationController.stationInfo != null) ? stationController.stationInfo.YardID : "Station"));
+					Main.LogDebug(string.Format("[AITraffic] Train '{0}' repathed into unoccupied destination Yard Track '{1}' at '{2}'.", LocoId, railTrack4.name, (stationController.stationInfo != null) ? stationController.stationInfo.YardID : "Station"));
 				}
 			}
 			else
 			{
-				_isWaitingOutsideStationThroat = true;
+				_isApproachStaging = true;
 				TargetSpeedKmh = 0f;
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
 				_commandedTrainBrake = 1f;
 				// CRITICAL INVARIANT [WRK-04]: ReleaseAllLocksFor
-				JunctionController.Instance.ReleaseAllLocksFor(this);
-				_stationThroatToastCooldown = 30f;
+				SwitchController.Instance.ReleaseAllLocksFor(this);
+				_approachStagingToastCooldown = 30f;
 				string locoId2 = LocoId;
 				string arg2 = DestinationStationName ?? ((stationController.stationInfo != null) ? stationController.stationInfo.YardID : "Station");
 				string message = string.Format("[AI Traffic] Train {0} waiting outside {1}: all arrival tracks occupied.", locoId2, arg2);
@@ -4601,7 +4601,7 @@ namespace AITraffic.Driver
 				}
 				Junction junction;
 				byte requiredBranch;
-				if (SignalRegistry.TryGetJunctionBetweenTracks(railTrack, railTrack2, out junction, out requiredBranch) && junction != null && junction.inBranch != null && junction.inBranch.track == railTrack && junction.outBranches != null && junction.outBranches.Count > 1)
+				if (SignalRegistry.TryGetSwitchBetweenTracks(railTrack, railTrack2, out junction, out requiredBranch) && junction != null && junction.inBranch != null && junction.inBranch.track == railTrack && junction.outBranches != null && junction.outBranches.Count > 1)
 				{
 					bool flag = false;
 					for (int j = 0; j < junction.outBranches.Count; j++)
@@ -4713,7 +4713,7 @@ namespace AITraffic.Driver
 			if (blockedTrack == railTrack)
 			{
 				ApproachDestination(0f);
-				return !_isWaitingOutsideStationThroat;
+				return !_isApproachStaging;
 			}
 			int num = Mathf.Max(0, CurrentPathTrackIndex);
 			int num2 = ((num < CurrentPath.Tracks.Count) ? CurrentPath.Tracks.IndexOf(blockedTrack, num) : (-1));
@@ -4856,7 +4856,7 @@ namespace AITraffic.Driver
 				RailTrack railTrack2 = CurrentPath.Tracks[i + 1];
 				Junction junction;
 				byte requiredBranch;
-				if (railTrack == null || railTrack2 == null || !SignalRegistry.TryGetJunctionBetweenTracks(railTrack, railTrack2, out junction, out requiredBranch) || !(junction != null) || junction.outBranches == null || junction.outBranches.Count <= 1)
+				if (railTrack == null || railTrack2 == null || !SignalRegistry.TryGetSwitchBetweenTracks(railTrack, railTrack2, out junction, out requiredBranch) || !(junction != null) || junction.outBranches == null || junction.outBranches.Count <= 1)
 				{
 					continue;
 				}
@@ -4916,7 +4916,7 @@ namespace AITraffic.Driver
 				RailTrack railTrack3 = CurrentPath.Tracks[i + 1];
 				Junction junction;
 				byte requiredBranch;
-				if (railTrack2 == null || railTrack3 == null || !SignalRegistry.TryGetJunctionBetweenTracks(railTrack2, railTrack3, out junction, out requiredBranch) || junction == null || junction.outBranches == null || junction.outBranches.Count <= 1)
+				if (railTrack2 == null || railTrack3 == null || !SignalRegistry.TryGetSwitchBetweenTracks(railTrack2, railTrack3, out junction, out requiredBranch) || junction == null || junction.outBranches == null || junction.outBranches.Count <= 1)
 				{
 					continue;
 				}
@@ -4951,7 +4951,7 @@ namespace AITraffic.Driver
 				bool flag2 = false;
 				for (int j = 0; j < path.Tracks.Count; j++)
 				{
-					if (Pathfinder.IsShuntingOrStorageTrack(path.Tracks[j]))
+					if (Pathfinder.IsStorageOrShuntingTrack(path.Tracks[j]))
 					{
 						flag2 = true;
 						break;
@@ -5084,13 +5084,13 @@ namespace AITraffic.Driver
 					_obstacleTrack = null;
 					DistanceToObstacle = float.PositiveInfinity;
 					_stoppedAtRedTimer = 0f;
-					_isShuntingMode = true;
+					_isOnSightShuntingMode = true;
 					_isSelfBlockedShunting = false;
 					_shuntingBypassedSignal = approachingSignal;
 					SetShuntingTarget(signal);
 					if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 					{
-						Main.ModEntry.Logger.Log(string.Format("[AITraffic] Shunting Detour Adopted: Train '{0}' bypassing red signal '{1}' via yard shunting detour ({2} tracks). Next governing signal: '{3}'. Speed capped to 15 km/h.", LocoId, SignalRegistry.GetSignalName(approachingSignal), railPath.Tracks.Count, (signal != null) ? SignalRegistry.GetSignalName(signal) : "None (Destination Siding)"));
+						Main.ModEntry.Logger.Log(string.Format("[AITraffic] Shunting Detour Adopted: Train '{0}' bypassing red signal '{1}' via yard shunting detour ({2} tracks). Next governing signal: '{3}'. Speed capped to 15 km/h.", LocoId, SignalRegistry.GetSignalName(approachingSignal), railPath.Tracks.Count, (signal != null) ? SignalRegistry.GetSignalName(signal) : "None (Destination Yard Track)"));
 					}
 					return true;
 				}
@@ -5098,15 +5098,15 @@ namespace AITraffic.Driver
 			return false;
 		}
 
-		public void StartInShuntingMode(Signals.Game.Signal nextGoverningSignal = null)
+		public void StartInOnSightShuntingMode(Signals.Game.Signal nextGoverningSignal = null)
 		{
-			_isShuntingMode = true;
+			_isOnSightShuntingMode = true;
 			_isSelfBlockedShunting = false;
 			_shuntingBypassedSignal = null;
 			SetShuntingTarget(nextGoverningSignal);
 			if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 			{
-				Main.ModEntry.Logger.Log(string.Format("[AITraffic] Train '{0}' starting in Slow Shunting Mode on siding. Speed capped to 15 km/h until governing main signal clear.", LocoId));
+				Main.ModEntry.Logger.Log(string.Format("[AITraffic] Train '{0}' starting in On-Sight Shunting Mode on Yard Track. Speed capped to 15 km/h until governing main signal clear.", LocoId));
 			}
 		}
 
@@ -5421,7 +5421,7 @@ namespace AITraffic.Driver
 			{
 				return false;
 			}
-			// Condition 2 & 3: All loop turnouts aligned & locked for this train, and all loop tracks clear of other rolling stock
+			// Condition 2 & 3: All loop switches aligned & locked for this train, and all loop tracks clear of other rolling stock
 			Trainset trainset = _trainCar.trainset;
 			for (int j = num; j <= num2; j++)
 			{
@@ -5442,11 +5442,11 @@ namespace AITraffic.Driver
 					RailTrack nextTrack = _upcomingTracks[j + 1];
 					Junction sharedJunction;
 					byte requiredBranch;
-					if (SignalRegistry.TryGetJunctionBetweenTracks(val3, nextTrack, out sharedJunction, out requiredBranch) && sharedJunction != null)
+					if (SignalRegistry.TryGetSwitchBetweenTracks(val3, nextTrack, out sharedJunction, out requiredBranch) && sharedJunction != null)
 					{
 						if (sharedJunction.selectedBranch != requiredBranch)
 						{
-							if (!JunctionController.Instance.RequestJunctionAlignment(sharedJunction, requiredBranch, this, true))
+							if (!SwitchController.Instance.RequestSwitchAlignment(sharedJunction, requiredBranch, this, true))
 							{
 								return false;
 							}
@@ -5542,7 +5542,7 @@ namespace AITraffic.Driver
 				RailTrack railTrack2 = CurrentPath.Tracks[i + 1];
 				Junction junction;
 				byte requiredBranch;
-				if (railTrack == null || railTrack2 == null || !SignalRegistry.TryGetJunctionBetweenTracks(railTrack, railTrack2, out junction, out requiredBranch) || !(junction != null) || junction.outBranches == null || junction.outBranches.Count <= 1)
+				if (railTrack == null || railTrack2 == null || !SignalRegistry.TryGetSwitchBetweenTracks(railTrack, railTrack2, out junction, out requiredBranch) || !(junction != null) || junction.outBranches == null || junction.outBranches.Count <= 1)
 				{
 					continue;
 				}
@@ -5554,7 +5554,7 @@ namespace AITraffic.Driver
 						continue;
 					}
 					RailTrack track = branch.track;
-					bool flag = Pathfinder.IsPassingOrSidingTrack(track) || (track.name != null && (track.name.IndexOf("[S]", StringComparison.OrdinalIgnoreCase) >= 0 || track.name.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 || track.name.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0 || track.name.IndexOf("Main", StringComparison.OrdinalIgnoreCase) >= 0));
+					bool flag = Pathfinder.IsPassingLoopTrack(track) || (track.name != null && (track.name.IndexOf("[S]", StringComparison.OrdinalIgnoreCase) >= 0 || track.name.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 || track.name.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0 || track.name.IndexOf("Main", StringComparison.OrdinalIgnoreCase) >= 0));
 					bool flag2 = Pathfinder.IsIndustrialYardOrStorageTrack(track) || (track.inJunction == null && track.outJunction == null);
 					if (!flag || flag2)
 					{
@@ -5579,12 +5579,12 @@ namespace AITraffic.Driver
 		private void UpdateSingleTrackCorridorProtection(float dt)
 		{
 			// CRITICAL INVARIANT [AIE-13]: Multi-track hold on reverse protocol
-			if (_reverseProtocolStage != SingleTrackReverseStage.None) { _isHoldingForCorridor = true; return; }
+			if (_yieldReverseStage != YieldReverseStage.None) { _isHoldingForCorridor = true; return; }
 			if (CurrentPath == null || CurrentPath.Tracks == null || _trainCar == null || RailGraph.Instance == null || !RailGraph.Instance.IsInitialized)
 			{
 				return;
 			}
-			if (_reverseProtocolStage != 0)
+			if (_yieldReverseStage != 0)
 			{
 				_isHoldingForCorridor = true;
 				return;
@@ -5619,7 +5619,7 @@ namespace AITraffic.Driver
 			num2 = num5;
 			RailEdge edge = RailGraph.Instance.GetEdge(railTrack);
 			bool flag2 = (edge != null && edge.IsDoubleTrackMainline) || (railTrack != null && railTrack.name != null && (railTrack.name.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 || railTrack.name.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0));
-			bool flag3 = Pathfinder.IsPassingOrSidingTrack(railTrack);
+			bool flag3 = Pathfinder.IsPassingLoopTrack(railTrack);
 			bool flag4 = edge != null && !flag2 && !edge.IsYardTrack && !flag3;
 			if (flag4)
 			{
@@ -5644,7 +5644,7 @@ namespace AITraffic.Driver
 				}
 				RailEdge edge2 = RailGraph.Instance.GetEdge(railTrack2);
 				bool flag5 = (edge2 != null && edge2.IsDoubleTrackMainline) || (railTrack2 != null && railTrack2.name != null && (railTrack2.name.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 || railTrack2.name.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0));
-				bool flag6 = Pathfinder.IsPassingOrSidingTrack(railTrack2);
+				bool flag6 = Pathfinder.IsPassingLoopTrack(railTrack2);
 				if (!flag && (flag2 || flag3) && (flag5 || flag6))
 				{
 					break;
@@ -5758,7 +5758,7 @@ namespace AITraffic.Driver
 					{
 						continue;
 					}
-					// CRITICAL INVARIANT [AIE-08]: Entry Signal yellow-box boundary guard
+					// CRITICAL INVARIANT [AIE-08]: Entry Signal Bottleneck Hold boundary guard
 					if (upcomingSig.Distance > 1200f || AITraffic.Navigation.SignalRegistry.IsEntrySignal(upcomingSig.Signal))
 					{
 						break;
@@ -5774,7 +5774,7 @@ namespace AITraffic.Driver
 						flag13 = true;
 						if (string.IsNullOrEmpty(text))
 						{
-							text = "Junction exit signal is RED (Hp 0) and bottleneck occupied";
+							text = "Switch exit signal is RED (Hp 0) and bottleneck occupied";
 						}
 						break;
 					}
@@ -5850,7 +5850,7 @@ namespace AITraffic.Driver
 							{
 								float num7 = ((railTrack3.curve != null) ? railTrack3.curve.length : 50f);
 								num6 += num7;
-								if (Pathfinder.IsPassingOrSidingTrack(railTrack3))
+								if (Pathfinder.IsPassingLoopTrack(railTrack3))
 								{
 									flag21 = true;
 									break;
@@ -5880,11 +5880,11 @@ namespace AITraffic.Driver
 					{
 						if (!_isHoldingInMultiTrack && Main.IsDebugLoggingEnabled)
 						{
-							Main.LogDebug(string.Format("[AITraffic] Train '{0}' holding in multi-track section before junction bottleneck. Reason: {1}", LocoId, text));
+							Main.LogDebug(string.Format("[AITraffic] Train '{0}' holding in Bottleneck Hold before switch bottleneck. Reason: {1}", LocoId, text));
 						}
 						_isHoldingInMultiTrack = true;
 						_isHoldingForCorridor = true;
-						_corridorHoldReason = text ?? "Holding in multi-track section";
+						_corridorHoldReason = text ?? "Bottleneck Hold in multi-track section";
 						_corridorClearConfirmTimer = 4f;
 						float b2 = Mathf.Max(0f, num - 40f);
 						if (CurrentSpeedKmh < 1.5f && num <= 50f)
@@ -5893,12 +5893,12 @@ namespace AITraffic.Driver
 						}
 						_corridorHoldDistance = Mathf.Min(_corridorHoldDistance, b2);
 					}
-					else if ((DistanceToObstacle < 500f || CurrentSpeedKmh < 1.5f) && FindNearestTrailingSiding(out _trailingSidingSwitch, out _trailingSidingBranch, out _trailingSidingTrack))
+					else if ((DistanceToObstacle < 500f || CurrentSpeedKmh < 1.5f) && FindNearestTrailingPassingLoop(out _trailingLoopSwitch, out _trailingLoopBranch, out _trailingLoopTrack))
 					{
-						if (_reverseProtocolStage == SingleTrackReverseStage.None)
+						if (_yieldReverseStage == YieldReverseStage.None)
 						{
-							_reverseProtocolStage = SingleTrackReverseStage.HaltAndYield;
-							_reverseProtocolTimer = 0f;
+							_yieldReverseStage = YieldReverseStage.HaltAndYield;
+							_yieldReverseTimer = 0f;
 							if (Main.IsDebugLoggingEnabled)
 							{
 								Main.LogDebug(string.Format("[AITraffic] Face-to-face confrontation on single track! Train '{0}' initiating yield & reverse protocol.", LocoId));
@@ -5937,7 +5937,7 @@ namespace AITraffic.Driver
 					{
 						_isHoldingInMultiTrack = true;
 						_isHoldingForCorridor = true;
-						_corridorHoldReason = text ?? "Holding in multi-track section";
+						_corridorHoldReason = text ?? "Bottleneck Hold in multi-track section";
 						float b2 = Mathf.Max(0f, num - 40f);
 						if (CurrentSpeedKmh < 1.5f && num <= 50f)
 						{
@@ -5945,12 +5945,12 @@ namespace AITraffic.Driver
 						}
 						_corridorHoldDistance = Mathf.Min(_corridorHoldDistance, b2);
 					}
-					else if (!IsWorkerDriven && (((flag7 || flag8) && (DistanceToObstacle < 500f || CurrentSpeedKmh < 1.5f)) || (aIEngineer != null && DistanceToObstacle < 120f)) && FindNearestTrailingSiding(out _trailingSidingSwitch, out _trailingSidingBranch, out _trailingSidingTrack))
+					else if (!IsWorkerDriven && (((flag7 || flag8) && (DistanceToObstacle < 500f || CurrentSpeedKmh < 1.5f)) || (aIEngineer != null && DistanceToObstacle < 120f)) && FindNearestTrailingPassingLoop(out _trailingLoopSwitch, out _trailingLoopBranch, out _trailingLoopTrack))
 					{
-						if (_reverseProtocolStage == SingleTrackReverseStage.None)
+						if (_yieldReverseStage == YieldReverseStage.None)
 						{
-							_reverseProtocolStage = SingleTrackReverseStage.HaltAndYield;
-							_reverseProtocolTimer = 0f;
+							_yieldReverseStage = YieldReverseStage.HaltAndYield;
+							_yieldReverseTimer = 0f;
 							if (Main.IsDebugLoggingEnabled)
 							{
 								Main.LogDebug(string.Format("[AITraffic] Standoff on single track! Train '{0}' yielding and reversing for opposing train.", LocoId));
@@ -6099,7 +6099,7 @@ namespace AITraffic.Driver
 		}
 
 		// CRITICAL INVARIANT [AIE-24]: Enforce per-track trailing corridor release behind the rear bogie
-		// and immediate prior-corridor token teardown upon leaving double-track/sidings/yards or entering a new corridor.
+		// and immediate prior-corridor token teardown upon leaving double-track/Passing Loops/yards or entering a new corridor.
 		private void ReleaseClearedCorridorTracksAndTokens(List<RailTrack> currentCorridorTracks, bool keepCurrentCorridorToken)
 		{
 			if (RailGraph.Instance == null || !RailGraph.Instance.IsInitialized)
@@ -6214,7 +6214,7 @@ namespace AITraffic.Driver
 			_activeCorridorTracks.Clear();
 		}
 
-		private bool FindNearestTrailingSiding(out Junction trailingSwitch, out byte sidingBranch, out RailTrack sidingTrack, out byte mainlineBranch)
+		private bool FindNearestTrailingPassingLoop(out Junction trailingSwitch, out byte sidingBranch, out RailTrack sidingTrack, out byte mainlineBranch)
 		{
 			trailingSwitch = null;
 			sidingBranch = 0;
@@ -6240,16 +6240,16 @@ namespace AITraffic.Driver
 							break;
 						}
 					}
-					if ((num2 != CurrentPathTrackIndex || railTrack == null || !DoesJunctionConnectTrack(railTrack2.inJunction, railTrack)) && CheckJunctionForSidingBranch(railTrack2.inJunction, railTrack2, out sidingBranch, out sidingTrack, out mainlineBranch) && IsSidingClear(sidingTrack))
+					if ((num2 != CurrentPathTrackIndex || railTrack == null || !DoesJunctionConnectTrack(railTrack2.inJunction, railTrack)) && CheckSwitchForPassingLoopBranch(railTrack2.inJunction, railTrack2, out sidingBranch, out sidingTrack, out mainlineBranch) && IsPassingLoopClear(sidingTrack))
 					{
 						trailingSwitch = railTrack2.inJunction;
-						_trailingSidingMainlineBranch = mainlineBranch;
+						_trailingLoopMainlineBranch = mainlineBranch;
 						return true;
 					}
-					if ((num2 != CurrentPathTrackIndex || railTrack == null || !DoesJunctionConnectTrack(railTrack2.outJunction, railTrack)) && CheckJunctionForSidingBranch(railTrack2.outJunction, railTrack2, out sidingBranch, out sidingTrack, out mainlineBranch) && IsSidingClear(sidingTrack))
+					if ((num2 != CurrentPathTrackIndex || railTrack == null || !DoesJunctionConnectTrack(railTrack2.outJunction, railTrack)) && CheckSwitchForPassingLoopBranch(railTrack2.outJunction, railTrack2, out sidingBranch, out sidingTrack, out mainlineBranch) && IsPassingLoopClear(sidingTrack))
 					{
 						trailingSwitch = railTrack2.outJunction;
-						_trailingSidingMainlineBranch = mainlineBranch;
+						_trailingLoopMainlineBranch = mainlineBranch;
 						return true;
 					}
 				}
@@ -6280,13 +6280,13 @@ namespace AITraffic.Driver
 			return false;
 		}
 
-		private bool FindNearestTrailingSiding(out Junction trailingSwitch, out byte sidingBranch, out RailTrack sidingTrack)
+		private bool FindNearestTrailingPassingLoop(out Junction trailingSwitch, out byte sidingBranch, out RailTrack sidingTrack)
 		{
 			byte mainlineBranch;
-			return FindNearestTrailingSiding(out trailingSwitch, out sidingBranch, out sidingTrack, out mainlineBranch);
+			return FindNearestTrailingPassingLoop(out trailingSwitch, out sidingBranch, out sidingTrack, out mainlineBranch);
 		}
 
-		private bool IsSidingClear(RailTrack sidingTrack)
+		private bool IsPassingLoopClear(RailTrack sidingTrack)
 		{
 			if (sidingTrack == null)
 			{
@@ -6304,7 +6304,7 @@ namespace AITraffic.Driver
 			return true;
 		}
 
-		private bool CheckJunctionForSidingBranch(Junction j, RailTrack approachingTrack, out byte sidingBranch, out RailTrack sidingTrack, out byte mainlineBranch)
+		private bool CheckSwitchForPassingLoopBranch(Junction j, RailTrack approachingTrack, out byte sidingBranch, out RailTrack sidingTrack, out byte mainlineBranch)
 		{
 			sidingBranch = 0;
 			sidingTrack = null;
@@ -6329,10 +6329,10 @@ namespace AITraffic.Driver
 					{
 						mainlineBranch = b3;
 					}
-					else if (IsSidingClear(branch.track))
+					else if (IsPassingLoopClear(branch.track))
 					{
 						bool flag4 = SignalRegistry.IsTrackReservedByPlayerSignal(branch.track);
-						if ((Pathfinder.IsPassingOrSidingTrack(branch.track) || (branch.track.name != null && (branch.track.name.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("storage", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("-S]", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("-L]", StringComparison.OrdinalIgnoreCase) >= 0))) && !flag4 && !flag2)
+						if ((Pathfinder.IsPassingLoopTrack(branch.track) || (branch.track.name != null && (branch.track.name.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("storage", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("-S]", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("-L]", StringComparison.OrdinalIgnoreCase) >= 0))) && !flag4 && !flag2)
 						{
 							b = b3;
 							railTrack = branch.track;
@@ -6544,11 +6544,11 @@ namespace AITraffic.Driver
 				return;
 
 			if (_parkedStateLatched || HasArrivedAtDestination || IsPermanentlyStalled || _isEmergencyStop ||
-			    State == EngineState.TerminusStop || State == EngineState.StationHold || State == EngineState.PlayerCoPilotStandby ||
+			    State == EngineState.TerminusStop || State == EngineState.StationHold || State == EngineState.CoPilotStandby ||
 			    _isHoldingForCorridor || _isHoldingInMultiTrack || _isHoldingAtLoop ||
-			    _isWaitingOutsideStationThroat || _isWorkerApproachStaging || IsStationDestination ||
-			    _isShuntingMode || IsIntentionalReverseActive ||
-			    _reverseProtocolStage != SingleTrackReverseStage.None || _offRouteReverseStage != OffRouteReverseStage.None ||
+			    _isApproachStaging || _isWorkerApproachStaging || IsStationDestination ||
+			    _isOnSightShuntingMode || IsIntentionalReverseActive ||
+			    _yieldReverseStage != YieldReverseStage.None || _offRouteRecoveryStage != OffRouteRecoveryStage.None ||
 			    _playerYieldWaitTimer > 0f || _reroutePending || _rerouteTask != null ||
 			    DistanceToDestination <= 600f)
 			{
@@ -6802,16 +6802,16 @@ namespace AITraffic.Driver
 			}
 		}
 
-		private void UpdateSingleTrackReverseProtocol(float dt)
+		private void UpdateYieldReverseProtocol(float dt)
 		{
-			if (_reverseProtocolStage == SingleTrackReverseStage.None)
+			if (_yieldReverseStage == YieldReverseStage.None)
 			{
 				return;
 			}
-			switch (_reverseProtocolStage)
+			switch (_yieldReverseStage)
 			{
 			// CRITICAL INVARIANT [AIE-13]: SingleTrackReverse HaltAndYield
-			case SingleTrackReverseStage.HaltAndYield:
+			case YieldReverseStage.HaltAndYield:
 				TargetSpeedKmh = 0f;
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
@@ -6820,8 +6820,8 @@ namespace AITraffic.Driver
 				if (CurrentSpeedKmh < 0.2f)
 				{
 					_commandedIndependentBrake = 1f;
-					_reverseProtocolTimer = 0f;
-					_reverseProtocolStage = SingleTrackReverseStage.SoundingHorn;
+					_yieldReverseTimer = 0f;
+					_yieldReverseStage = YieldReverseStage.SoundingHorn;
 					if (Main.IsDebugLoggingEnabled)
 					{
 						Main.LogDebug(string.Format("[AITraffic] Train '{0}' stopped and yielded on single track. Sounding reverse horn bursts.", LocoId));
@@ -6829,10 +6829,10 @@ namespace AITraffic.Driver
 				}
 				break;
 			// CRITICAL INVARIANT [AIE-13]: SingleTrackReverse SoundingHorn
-			case SingleTrackReverseStage.SoundingHorn:
+			case YieldReverseStage.SoundingHorn:
 			{
-				_reverseProtocolTimer += dt;
-				float reverseProtocolTimer = _reverseProtocolTimer;
+				_yieldReverseTimer += dt;
+				float reverseProtocolTimer = _yieldReverseTimer;
 				if (reverseProtocolTimer < 2f)
 				{
 					if (_controlsOverrider != null && _controlsOverrider.Horn != null)
@@ -6877,10 +6877,10 @@ namespace AITraffic.Driver
 				{
 					_controlsOverrider.Horn.Set(0f);
 				}
-				_reverseProtocolStage = SingleTrackReverseStage.SettingLights;
+				_yieldReverseStage = YieldReverseStage.SettingLights;
 				break;
 			}
-			case SingleTrackReverseStage.SettingLights:
+			case YieldReverseStage.SettingLights:
 				if (_controlsOverrider != null)
 				{
 					if (_controlsOverrider.HeadlightsFront != null)
@@ -6892,87 +6892,87 @@ namespace AITraffic.Driver
 						_controlsOverrider.HeadlightsRear.Set(1f);
 					}
 				}
-				FindNearestTrailingSiding(out _trailingSidingSwitch, out _trailingSidingBranch, out _trailingSidingTrack, out _trailingSidingMainlineBranch);
-				_reverseProtocolStage = SingleTrackReverseStage.ReversingToSiding;
-				_reverseProtocolTimer = 0f;
+				FindNearestTrailingPassingLoop(out _trailingLoopSwitch, out _trailingLoopBranch, out _trailingLoopTrack, out _trailingLoopMainlineBranch);
+				_yieldReverseStage = YieldReverseStage.ReversingToPassingLoop;
+				_yieldReverseTimer = 0f;
 				break;
-			// CRITICAL INVARIANT [AIE-13]: ReversingToSiding stall-only reverse timer
-			case SingleTrackReverseStage.ReversingToSiding:
+			// CRITICAL INVARIANT [AIE-13]: ReversingToPassingLoop stall-only reverse timer
+			case YieldReverseStage.ReversingToPassingLoop:
 				if (CurrentSpeedKmh < 1.0f)
 				{
-					_reverseProtocolTimer += dt;
+					_yieldReverseTimer += dt;
 				}
 				else
 				{
-					_reverseProtocolTimer = 0f;
+					_yieldReverseTimer = 0f;
 				}
-				if (_reverseProtocolTimer > 120f)
+				if (_yieldReverseTimer > 120f)
 				{
 					if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 					{
-						Main.ModEntry.Logger.Warning(string.Format("[AITraffic] Train '{0}' reverse to siding stalled for {1:F0}s. Securing train at terminus stop.", LocoId, _reverseProtocolTimer));
+						Main.ModEntry.Logger.Warning(string.Format("[AITraffic] Train '{0}' Yield Reverse to Passing Loop stalled for {1:F0}s. Securing train at terminus stop.", LocoId, _yieldReverseTimer));
 					}
-					_reverseProtocolStage = SingleTrackReverseStage.None;
-					_reverseProtocolTimer = 0f;
+					_yieldReverseStage = YieldReverseStage.None;
+					_yieldReverseTimer = 0f;
 					EnterTerminusStop();
 					break;
 				}
 				ApplyClosedLoopReverseControl(15f, dt);
-				if (_trailingSidingSwitch != null)
+				if (_trailingLoopSwitch != null)
 				{
-					Vector3 position = _trailingSidingSwitch.transform.position;
+					Vector3 position = _trailingLoopSwitch.transform.position;
 					Vector3 trailingCarPosition = GetTrailingCarPosition();
 					float num = Vector3.Distance(trailingCarPosition, position);
 					if (num < 120f)
 					{
-						JunctionController.Instance.RequestJunctionAlignment(_trailingSidingSwitch, _trailingSidingBranch, this);
+						SwitchController.Instance.RequestSwitchAlignment(_trailingLoopSwitch, _trailingLoopBranch, this);
 					}
-					if (_trailingSidingTrack != null && IsAnyCarOnTrack(_trailingSidingTrack))
+					if (_trailingLoopTrack != null && IsAnyCarOnTrack(_trailingLoopTrack))
 					{
-						_reverseProtocolStage = SingleTrackReverseStage.DuckingIntoSiding;
-						_reverseProtocolTimer = 0f;
+						_yieldReverseStage = YieldReverseStage.DuckingIntoPassingLoop;
+						_yieldReverseTimer = 0f;
 					}
 				}
-				else if (CurrentTrack != null && (Pathfinder.IsPassingOrSidingTrack(CurrentTrack) || CurrentTrack.name.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0))
+				else if (CurrentTrack != null && (Pathfinder.IsPassingLoopTrack(CurrentTrack) || CurrentTrack.name.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0))
 				{
-					_reverseProtocolStage = SingleTrackReverseStage.DuckingIntoSiding;
-					_reverseProtocolTimer = 0f;
+					_yieldReverseStage = YieldReverseStage.DuckingIntoPassingLoop;
+					_yieldReverseTimer = 0f;
 				}
 				break;
-			case SingleTrackReverseStage.DuckingIntoSiding:
+			case YieldReverseStage.DuckingIntoPassingLoop:
 			{
 				if (CurrentSpeedKmh < 1f)
 				{
-					_reverseProtocolTimer += dt;
+					_yieldReverseTimer += dt;
 				}
 				else
 				{
-					_reverseProtocolTimer = 0f;
+					_yieldReverseTimer = 0f;
 				}
-				if (_reverseProtocolTimer > 120f)
+				if (_yieldReverseTimer > 120f)
 				{
 					if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 					{
-						Main.ModEntry.Logger.Warning(string.Format("[AITraffic] Train '{0}' ducking into siding timed out after {1:F0}s. Securing train in siding.", LocoId, _reverseProtocolTimer));
+						Main.ModEntry.Logger.Warning(string.Format("[AITraffic] Train '{0}' ducking into Passing Loop timed out after {1:F0}s. Securing train in Passing Loop.", LocoId, _yieldReverseTimer));
 					}
-					_reverseProtocolStage = SingleTrackReverseStage.SecuredInSiding;
-					_reverseProtocolTimer = 0f;
+					_yieldReverseStage = YieldReverseStage.SecuredInPassingLoop;
+					_yieldReverseTimer = 0f;
 					break;
 				}
 				ApplyClosedLoopReverseControl(10f, dt);
 				bool flag5 = false;
-				if (_trailingSidingSwitch != null)
+				if (_trailingLoopSwitch != null)
 				{
 					RailTrack railTrack3 = null;
-					if (_trailingSidingSwitch.outBranches != null && _trailingSidingMainlineBranch < _trailingSidingSwitch.outBranches.Count)
+					if (_trailingLoopSwitch.outBranches != null && _trailingLoopMainlineBranch < _trailingLoopSwitch.outBranches.Count)
 					{
-						Junction.Branch branch = _trailingSidingSwitch.outBranches[_trailingSidingMainlineBranch];
+						Junction.Branch branch = _trailingLoopSwitch.outBranches[_trailingLoopMainlineBranch];
 						if (branch != null)
 						{
 							railTrack3 = branch.track;
 						}
 					}
-					RailTrack railTrack4 = ((_trailingSidingSwitch.inBranch != null && _trailingSidingSwitch.inBranch.track != _trailingSidingTrack) ? _trailingSidingSwitch.inBranch.track : null);
+					RailTrack railTrack4 = ((_trailingLoopSwitch.inBranch != null && _trailingLoopSwitch.inBranch.track != _trailingLoopTrack) ? _trailingLoopSwitch.inBranch.track : null);
 					RailTrack railTrack5 = ((_trainCar != null && _trainCar.FrontBogie != null) ? _trainCar.FrontBogie.track : null);
 					RailTrack railTrack6 = ((_trainCar != null && _trainCar.RearBogie != null) ? _trainCar.RearBogie.track : null);
 					bool flag6 = railTrack5 != null && railTrack6 != null && railTrack5 != railTrack3 && railTrack6 != railTrack3 && railTrack5 != railTrack4 && railTrack6 != railTrack4;
@@ -6981,7 +6981,7 @@ namespace AITraffic.Driver
 						for (int j = 0; j < CurrentPath.Tracks.Count; j++)
 						{
 							RailTrack railTrack7 = CurrentPath.Tracks[j];
-							if (!(railTrack7 == null) && !(railTrack7 == _trailingSidingTrack) && (railTrack5 == railTrack7 || railTrack6 == railTrack7 || IsAnyCarOnTrack(railTrack7)))
+							if (!(railTrack7 == null) && !(railTrack7 == _trailingLoopTrack) && (railTrack5 == railTrack7 || railTrack6 == railTrack7 || IsAnyCarOnTrack(railTrack7)))
 							{
 								flag6 = false;
 								break;
@@ -6989,14 +6989,14 @@ namespace AITraffic.Driver
 						}
 					}
 					Vector3 a2 = ((_trainCar != null) ? _trainCar.transform.position : Vector3.zero);
-					Vector3 position = _trailingSidingSwitch.transform.position;
+					Vector3 position = _trailingLoopSwitch.transform.position;
 					float num2 = Vector3.Distance(a2, position);
 					bool flag7 = (railTrack3 != null && IsAnyCarOnTrack(railTrack3)) || (railTrack4 != null && IsAnyCarOnTrack(railTrack4));
 					Trainset requesterTrainset = ((_trainCar != null) ? _trainCar.trainset : null);
 					TrainCar occCar;
 					Trainset reqTrainset = requesterTrainset;
-					// CRITICAL INVARIANT [AIE-12]: Siding reverse clearance
-					bool flag = JunctionController.IsJunctionPhysicallyOccupied(_trailingSidingSwitch, out occCar, reqTrainset);
+					// CRITICAL INVARIANT [AIE-12]: Passing Loop reverse clearance
+					bool flag = SwitchController.IsSwitchPhysicallyOccupied(_trailingLoopSwitch, out occCar, reqTrainset);
 					bool flag8 = GoverningSignal == null || DistanceToGoverningSignal > 65f || DistanceToGoverningSignal >= 5f;
 					bool signalClearanceMet = flag8;
 					if (GoverningSignal != null && DistanceToGoverningSignal < 5f && num2 < 60f)
@@ -7014,12 +7014,12 @@ namespace AITraffic.Driver
 				}
 				if (flag5)
 				{
-					_reverseProtocolStage = SingleTrackReverseStage.SecuredInSiding;
-					_reverseProtocolTimer = 0f;
+					_yieldReverseStage = YieldReverseStage.SecuredInPassingLoop;
+					_yieldReverseTimer = 0f;
 				}
 				break;
 			}
-			case SingleTrackReverseStage.SecuredInSiding:
+			case YieldReverseStage.SecuredInPassingLoop:
 			{
 				TargetSpeedKmh = 0f;
 				_commandedThrottle = 0f;
@@ -7033,28 +7033,28 @@ namespace AITraffic.Driver
 				ReleaseActiveCorridorToken();
 				State = EngineState.Idle;
 				RailTrack railTrack = null;
-				if (_trailingSidingSwitch != null && _trailingSidingSwitch.outBranches != null && _trailingSidingMainlineBranch < _trailingSidingSwitch.outBranches.Count)
+				if (_trailingLoopSwitch != null && _trailingLoopSwitch.outBranches != null && _trailingLoopMainlineBranch < _trailingLoopSwitch.outBranches.Count)
 				{
-					Junction.Branch branch = _trailingSidingSwitch.outBranches[_trailingSidingMainlineBranch];
+					Junction.Branch branch = _trailingLoopSwitch.outBranches[_trailingLoopMainlineBranch];
 					if (branch != null)
 					{
 						railTrack = branch.track;
 					}
 				}
-				RailTrack railTrack2 = ((_trailingSidingSwitch != null && _trailingSidingSwitch.inBranch != null && _trailingSidingSwitch.inBranch.track != _trailingSidingTrack) ? _trailingSidingSwitch.inBranch.track : null);
-				if (_trailingSidingSwitch != null && JunctionController.Instance != null)
+				RailTrack railTrack2 = ((_trailingLoopSwitch != null && _trailingLoopSwitch.inBranch != null && _trailingLoopSwitch.inBranch.track != _trailingLoopTrack) ? _trailingLoopSwitch.inBranch.track : null);
+				if (_trailingLoopSwitch != null && SwitchController.Instance != null)
 				{
 					Trainset requesterTrainset = ((_trainCar != null) ? _trainCar.trainset : null);
 					TrainCar occupyingCar2;
-					bool flag = JunctionController.IsJunctionPhysicallyOccupied(_trailingSidingSwitch, out occupyingCar2, requesterTrainset);
+					bool flag = SwitchController.IsSwitchPhysicallyOccupied(_trailingLoopSwitch, out occupyingCar2, requesterTrainset);
 					bool flag2 = (railTrack != null && IsAnyCarOnTrack(railTrack)) || (railTrack2 != null && IsAnyCarOnTrack(railTrack2));
 					if (!flag && !flag2)
 					{
-						if (_trailingSidingSwitch.selectedBranch != _trailingSidingMainlineBranch)
+						if (_trailingLoopSwitch.selectedBranch != _trailingLoopMainlineBranch)
 						{
-							JunctionController.Instance.RequestJunctionAlignment(_trailingSidingSwitch, _trailingSidingMainlineBranch, this, false);
+							SwitchController.Instance.RequestSwitchAlignment(_trailingLoopSwitch, _trailingLoopMainlineBranch, this, false);
 						}
-						JunctionController.Instance.ReleaseJunction(_trailingSidingSwitch, this);
+						SwitchController.Instance.ReleaseSwitch(_trailingLoopSwitch, this);
 					}
 				}
 				bool flag3 = false;
@@ -7087,11 +7087,11 @@ namespace AITraffic.Driver
 				}
 				if (flag3)
 				{
-					_reverseProtocolTimer = 0f;
+					_yieldReverseTimer = 0f;
 					break;
 				}
-				_reverseProtocolTimer += dt;
-				if (!(_reverseProtocolTimer >= 10f))
+				_yieldReverseTimer += dt;
+				if (!(_yieldReverseTimer >= 10f))
 				{
 					break;
 				}
@@ -7120,17 +7120,17 @@ namespace AITraffic.Driver
 					}
 					_commandedIndependentBrake = 0f;
 					_commandedTrainBrake = 0f;
-					_reverseProtocolStage = SingleTrackReverseStage.None;
-					_reverseProtocolTimer = 0f;
+					_yieldReverseStage = YieldReverseStage.None;
+					_yieldReverseTimer = 0f;
 					if (Main.IsDebugLoggingEnabled)
 					{
-						Main.LogDebug(string.Format("[AITraffic] Train '{0}' siding wait complete (corridor clear for 10s). Resuming forward route to destination.", LocoId));
+						Main.LogDebug(string.Format("[AITraffic] Train '{0}' Passing Loop wait complete (corridor clear for 10s). Resuming forward route to destination.", LocoId));
 					}
 					State = EngineState.Accelerating;
 				}
 				else
 				{
-					_reverseProtocolTimer = 5f;
+					_yieldReverseTimer = 5f;
 				}
 				break;
 			}
@@ -7138,27 +7138,27 @@ namespace AITraffic.Driver
 		}
 
 		// CRITICAL INVARIANT [AIE-09]: Off-Route Spur Reverse Interlocking
-		private void UpdateOffRouteReverseProtocol(float dt)
+		private void UpdateOffRouteRecoveryProtocol(float dt)
 		{
-			if (_offRouteReverseStage == OffRouteReverseStage.None)
+			if (_offRouteRecoveryStage == OffRouteRecoveryStage.None)
 			{
 				return;
 			}
-			_offRouteReverseTimer += dt;
-			if (_offRouteReverseTimer > 90f)
+			_offRouteRecoveryTimer += dt;
+			if (_offRouteRecoveryTimer > 90f)
 			{
 				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 				{
-					Main.ModEntry.Logger.Warning(string.Format("[AITraffic] Train '{0}' off-route reverse protocol timed out after {1:F0}s. Parking train safely.", LocoId, _offRouteReverseTimer));
+					Main.ModEntry.Logger.Warning(string.Format("[AITraffic] Train '{0}' Off-Route Recovery protocol timed out after {1:F0}s. Parking train safely.", LocoId, _offRouteRecoveryTimer));
 				}
-				_offRouteReverseStage = OffRouteReverseStage.None;
-				_offRouteReverseTimer = 0f;
+				_offRouteRecoveryStage = OffRouteRecoveryStage.None;
+				_offRouteRecoveryTimer = 0f;
 				EnterTerminusStop();
 				return;
 			}
-			switch (_offRouteReverseStage)
+			switch (_offRouteRecoveryStage)
 			{
-			case OffRouteReverseStage.Halting:
+			case OffRouteRecoveryStage.Halting:
 				TargetSpeedKmh = 0f;
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
@@ -7167,8 +7167,8 @@ namespace AITraffic.Driver
 				if (CurrentSpeedKmh < 0.2f)
 				{
 					_commandedIndependentBrake = 1f;
-					_offRouteReverseStage = OffRouteReverseStage.ReversingBehindSwitch;
-					_offRouteReverseTimer = 0f;
+					_offRouteRecoveryStage = OffRouteRecoveryStage.ReversingBehindSwitch;
+					_offRouteRecoveryTimer = 0f;
 					if (Main.IsDebugLoggingEnabled)
 					{
 						Main.LogDebug(string.Format("[AITraffic] Train '{0}' halted on spur. Commencing reverse behind switch '{1}'.", LocoId, (_offRouteDivergingSwitch != null) ? _offRouteDivergingSwitch.name : "unknown"));
@@ -7176,7 +7176,7 @@ namespace AITraffic.Driver
 				}
 				break;
 			// CRITICAL INVARIANT [AIE-09]: OffRouteReverse ReversingBehindSwitch
-			case OffRouteReverseStage.ReversingBehindSwitch:
+			case OffRouteRecoveryStage.ReversingBehindSwitch:
 			{
 				Trainset trainset = ((_trainCar != null) ? _trainCar.trainset : null);
 				if (_offRouteRecoveryTargetTrack != null && ((RailGraph.Instance != null && RailGraph.Instance.IsTrackOccupied(_offRouteRecoveryTargetTrack, null, trainset)) || SignalRegistry.IsTrackOccupiedByPlayer(_offRouteRecoveryTargetTrack, trainset)))
@@ -7186,14 +7186,14 @@ namespace AITraffic.Driver
 					_rampThrottle = 0f;
 					_commandedTrainBrake = 1f;
 					_commandedIndependentBrake = ((CurrentSpeedKmh < 0.2f) ? 1f : 0f);
-					_offRouteReverseTimer = Mathf.Max(0f, _offRouteReverseTimer - dt);
+					_offRouteRecoveryTimer = Mathf.Max(0f, _offRouteRecoveryTimer - dt);
 					break;
 				}
 				Junction junction;
 				byte requiredBranch;
-				if (_offRouteDivergingSwitch != null && _offRouteRecoveryTargetTrack != null && CurrentTrack != null && CurrentTrack != _offRouteRecoveryTargetTrack && (SignalRegistry.TryGetJunctionBetweenTracks(_offRouteRecoveryTargetTrack, CurrentTrack, out junction, out requiredBranch) || SignalRegistry.TryGetJunctionBetweenTracks(CurrentTrack, _offRouteRecoveryTargetTrack, out junction, out requiredBranch)) && junction == _offRouteDivergingSwitch && _offRouteDivergingSwitch.selectedBranch != requiredBranch)
+				if (_offRouteDivergingSwitch != null && _offRouteRecoveryTargetTrack != null && CurrentTrack != null && CurrentTrack != _offRouteRecoveryTargetTrack && (SignalRegistry.TryGetSwitchBetweenTracks(_offRouteRecoveryTargetTrack, CurrentTrack, out junction, out requiredBranch) || SignalRegistry.TryGetSwitchBetweenTracks(CurrentTrack, _offRouteRecoveryTargetTrack, out junction, out requiredBranch)) && junction == _offRouteDivergingSwitch && _offRouteDivergingSwitch.selectedBranch != requiredBranch)
 				{
-					JunctionController.Instance.RequestJunctionAlignment(_offRouteDivergingSwitch, requiredBranch, this, false);
+					SwitchController.Instance.RequestSwitchAlignment(_offRouteDivergingSwitch, requiredBranch, this, false);
 				}
 				ApplyClosedLoopReverseControl(15f, dt);
 				bool flag2 = false;
@@ -7201,7 +7201,7 @@ namespace AITraffic.Driver
 				{
 					Vector3 position = _offRouteDivergingSwitch.transform.position;
 					TrainCar occupyingCar;
-					bool flag3 = JunctionController.IsJunctionPhysicallyOccupied(_offRouteDivergingSwitch, out occupyingCar);
+					bool flag3 = SwitchController.IsSwitchPhysicallyOccupied(_offRouteDivergingSwitch, out occupyingCar);
 					bool flag4 = false;
 					List<TrainCar> list = ((_trainCar != null && _trainCar.trainset != null) ? _trainCar.trainset.cars : null);
 					if (list != null && list.Count > 0)
@@ -7243,8 +7243,8 @@ namespace AITraffic.Driver
 				}
 				if (flag2)
 				{
-					_offRouteReverseStage = OffRouteReverseStage.RealigningAndResuming;
-					_offRouteReverseTimer = 0f;
+					_offRouteRecoveryStage = OffRouteRecoveryStage.RealigningAndResuming;
+					_offRouteRecoveryTimer = 0f;
 					if (Main.IsDebugLoggingEnabled)
 					{
 						Main.LogDebug(string.Format("[AITraffic] Train '{0}' cleared switch into target track '{1}'. Realigning and resuming.", LocoId, (_offRouteRecoveryTargetTrack != null) ? _offRouteRecoveryTargetTrack.name : "unknown"));
@@ -7253,7 +7253,7 @@ namespace AITraffic.Driver
 				break;
 			}
 			// CRITICAL INVARIANT [AIE-09]: OffRouteReverse RealigningAndResuming
-			case OffRouteReverseStage.RealigningAndResuming:
+			case OffRouteRecoveryStage.RealigningAndResuming:
 			{
 				TargetSpeedKmh = 0f;
 				_commandedThrottle = 0f;
@@ -7267,25 +7267,25 @@ namespace AITraffic.Driver
 				bool flag = true;
 				if (_offRouteDivergingSwitch != null)
 				{
-					flag = JunctionController.Instance.RequestJunctionAlignment(_offRouteDivergingSwitch, _offRouteMainlineBranch, this, false);
-					JunctionController.Instance.ReleaseJunction(_offRouteDivergingSwitch, this);
+					flag = SwitchController.Instance.RequestSwitchAlignment(_offRouteDivergingSwitch, _offRouteMainlineBranch, this, false);
+					SwitchController.Instance.ReleaseSwitch(_offRouteDivergingSwitch, this);
 				}
 				if (!flag)
 				{
-					_offRouteReverseTimer = Mathf.Max(0f, _offRouteReverseTimer - dt);
+					_offRouteRecoveryTimer = Mathf.Max(0f, _offRouteRecoveryTimer - dt);
 					break;
 				}
 				_reroutePending = false;
 				if (!RecalculateRouteToDestination(true) && _reroutePending)
 				{
-					_offRouteReverseTimer = Mathf.Max(0f, _offRouteReverseTimer - dt);
+					_offRouteRecoveryTimer = Mathf.Max(0f, _offRouteRecoveryTimer - dt);
 					break;
 				}
 				float ambientLockedReverser = (_commandedReverser = (_desiredReverser = ((_ambientLockedReverser != 0f) ? _ambientLockedReverser : ((TargetDirection != 0f) ? TargetDirection : 1f))));
 				_commandedIndependentBrake = 0f;
 				_commandedTrainBrake = 0f;
-				_offRouteReverseStage = OffRouteReverseStage.None;
-				_offRouteReverseTimer = 0f;
+				_offRouteRecoveryStage = OffRouteRecoveryStage.None;
+				_offRouteRecoveryTimer = 0f;
 				_ambientLockedReverser = ambientLockedReverser;
 				State = EngineState.Accelerating;
 				if (Main.IsDebugLoggingEnabled)
@@ -7299,7 +7299,7 @@ namespace AITraffic.Driver
 
 		private void UpdateSpeedProfile(float dt)
 		{
-			if (_isEmergencyStop || _isHoldingAtLoop || _isWaitingOutsideStationThroat)
+			if (_isEmergencyStop || _isHoldingAtLoop || _isApproachStaging)
 			{
 				TargetSpeedKmh = 0f;
 				TargetSpeedMs = 0f;
@@ -7353,7 +7353,7 @@ namespace AITraffic.Driver
 				for (int i = 0; i < _upcomingSignals.Count; i++)
 				{
 					SignalRegistry.UpcomingSignal item = _upcomingSignals[i];
-					if (_isShuntingMode)
+					if (_isOnSightShuntingMode)
 					{
 						Signals.Game.Signal signal = ((item.Signal != null && item.Signal.Parent != null) ? item.Signal.Parent : item.Signal);
 						Signals.Game.Signal signal2 = ((_shuntingBypassedSignal != null && _shuntingBypassedSignal.Parent != null) ? _shuntingBypassedSignal.Parent : _shuntingBypassedSignal);
@@ -7459,7 +7459,7 @@ namespace AITraffic.Driver
 					currentSpeedProfile.LimitingReason = SpeedLimitReason.DefaultLineSpeed;
 				}
 			}
-			if (_isShuntingMode && currentSpeedProfile.TargetSpeedKmh > 15f)
+			if (_isOnSightShuntingMode && currentSpeedProfile.TargetSpeedKmh > 15f)
 			{
 				currentSpeedProfile.TargetSpeedKmh = 15f;
 				currentSpeedProfile.TargetSpeedMs = SpeedProfileGenerator.KmHToMs(15f);
@@ -7684,7 +7684,7 @@ namespace AITraffic.Driver
 		}
 
 		// Active rain only. Damp rail (wetness > 0.1 persists long after rain) no longer promotes the hill ladder
-		// into Stage2_Sanded — that promotion was the root cause of the DM3 sander over-use.
+		// into SandedRetry — that promotion was the root cause of the DM3 sander over-use.
 		private bool IsSanderWetConditionMet()
 		{
 			try
@@ -7702,7 +7702,7 @@ namespace AITraffic.Driver
 			return false;
 		}
 
-		// CRITICAL INVARIANT [AIE-01] (amended): Stage2_Sanded / MomentumRunUp still mandate sanding, but the
+		// CRITICAL INVARIANT [AIE-01] (amended): SandedRetry / MomentumRunUp still mandate sanding, but the
 		// actuator sands CONTINUOUSLY only while the launch is failing — actual slip, actual slide, an armed sand
 		// hold, the aggressive MomentumRunUp escalation, or a Stage2 retry with NO measured progress while
 		// stagnating for longer than 0.5 s. A Stage2 retry that is measurably moving gets the existing
@@ -7711,7 +7711,7 @@ namespace AITraffic.Driver
 		{
 			if (_isWheelSlipping || _isWheelSliding || _sandHoldTimer > 0f) return true;
 			if (HillStage == HillLaunchStage.MomentumRunUp) return true;
-			if (HillStage == HillLaunchStage.Stage2_Sanded)
+			if (HillStage == HillLaunchStage.SandedRetry)
 			{
 				return !_hasMadeProgressSinceStageEntry && _hillStagnationTimer > 0.5f;
 			}
@@ -7757,7 +7757,7 @@ namespace AITraffic.Driver
 				_sanderRequested = true;
 				_sandHoldTimer = Mathf.Max(_sandHoldTimer, 3f);
 				float num = ((IniConfigManager.Instance != null && IniConfigManager.Instance.Physics != null) ? IniConfigManager.Instance.Physics.SlipCutFactor : 0.6f);
-				float target = (IsLocoDM3 ? Mathf.Max(0.7f, _slipThrottleReduction - 0.15f) : (IsHillStarting ? Mathf.Max(0.5f, HillEquilibriumThrottle) : num));
+				float target = (IsLocoDM3 ? Mathf.Max(0.7f, _slipThrottleReduction - 0.15f) : (IsHillLaunching ? Mathf.Max(0.5f, HillEquilibriumThrottle) : num));
 				_slipThrottleReduction = Mathf.MoveTowards(_slipThrottleReduction, target, 4f * dt);
 			}
 			else
@@ -7789,17 +7789,17 @@ namespace AITraffic.Driver
 
 		private void UpdateSanderActuation(float dt)
 		{
-			if (_controlsOverrider == null || _controlsOverrider.Sander == null || State == EngineState.PlayerCoPilotStandby)
+			if (_controlsOverrider == null || _controlsOverrider.Sander == null || State == EngineState.CoPilotStandby)
 			{
 				return;
 			}
-			if (HillStage == HillLaunchStage.Stage1_Clean && IsSanderWetConditionMet())
+			if (HillStage == HillLaunchStage.CleanStart && IsSanderWetConditionMet())
 			{
-				HillStage = HillLaunchStage.Stage2_Sanded;
+				HillStage = HillLaunchStage.SandedRetry;
 				_sanderRequested = true;
 				_stage2ContinuousSandingTimer = 0f;
 			}
-			if (HillStage == HillLaunchStage.Stage1_Clean)
+			if (HillStage == HillLaunchStage.CleanStart)
 			{
 				_sanderRequested = false;
 				_sanderActiveTimer = 0f;
@@ -7984,7 +7984,7 @@ namespace AITraffic.Driver
 			{
 				UpdateResourceConsumptionStallCapping(dt);
 			}
-			if (State == EngineState.PlayerCoPilotStandby)
+			if (State == EngineState.CoPilotStandby)
 			{
 				return;
 			}
@@ -8026,7 +8026,7 @@ namespace AITraffic.Driver
 			{
 				_rollbackClearTimer = 0f;
 			}
-			if (!IsHillStarting && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive && (State == EngineState.Accelerating || State == EngineState.Starting) && num7 < -0.25f)
+			if (!IsHillLaunching && HillStage != HillLaunchStage.GradeRetreat && !IsIntentionalReverseActive && !IsTurnaroundActive && (State == EngineState.Accelerating || State == EngineState.Starting) && num7 < -0.25f)
 			{
 				_flatRollbackDebounceTimer += dt;
 			}
@@ -8034,7 +8034,7 @@ namespace AITraffic.Driver
 			{
 				_flatRollbackDebounceTimer = 0f;
 			}
-			if (num7 > 0.15f || (CurrentSpeedKmh > 3f && (State == EngineState.Cruising || State == EngineState.Accelerating)) || IsIntentionalReverseActive || IsTurnaroundActive || HillStage == HillLaunchStage.RollbackDescent)
+			if (num7 > 0.15f || (CurrentSpeedKmh > 3f && (State == EngineState.Cruising || State == EngineState.Accelerating)) || IsIntentionalReverseActive || IsTurnaroundActive || HillStage == HillLaunchStage.GradeRetreat)
 			{
 				_isRollbackDetected = false;
 			}
@@ -8057,15 +8057,15 @@ namespace AITraffic.Driver
 			{
 				_isRollbackDetected = false;
 			}
-			if (IsIntentionalReverseActive || IsTurnaroundActive || HillStage == HillLaunchStage.RollbackDescent)
+			if (IsIntentionalReverseActive || IsTurnaroundActive || HillStage == HillLaunchStage.GradeRetreat)
 			{
 				_isRollbackDetected = false;
 			}
 			IsRollbackDetected = _isRollbackDetected;
-			if (HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive)
+			if (HillStage != HillLaunchStage.GradeRetreat && !IsIntentionalReverseActive && !IsTurnaroundActive)
 			{
-				bool hillImmediateRollback = IsHillStarting && num7 < -0.4f && (State == EngineState.Accelerating || State == EngineState.Starting);
-				bool flatSustainedRollback = !IsHillStarting && _flatRollbackDebounceTimer >= 0.25f && (State == EngineState.Accelerating || State == EngineState.Starting);
+				bool hillImmediateRollback = IsHillLaunching && num7 < -0.4f && (State == EngineState.Accelerating || State == EngineState.Starting);
+				bool flatSustainedRollback = !IsHillLaunching && _flatRollbackDebounceTimer >= 0.25f && (State == EngineState.Accelerating || State == EngineState.Starting);
 				if (hillImmediateRollback || flatSustainedRollback)
 				{
 					_commandedThrottle = 0f;
@@ -8309,7 +8309,7 @@ namespace AITraffic.Driver
 
 		private void UpdateLevelCrossingHorn(float dt)
 		{
-			if (_controlsOverrider == null || _controlsOverrider.Horn == null || State == EngineState.PlayerCoPilotStandby)
+			if (_controlsOverrider == null || _controlsOverrider.Horn == null || State == EngineState.CoPilotStandby)
 			{
 				return;
 			}
@@ -8357,7 +8357,7 @@ namespace AITraffic.Driver
 		}
 
 		// CRITICAL INVARIANT [AIE-03]: Grade Equilibrium Model
-		public void ComputeHillStartEquilibrium(out float reqForceN, out float eqThrottle, out float targetLaunchThrottle)
+		public void ComputeHillLaunchEquilibrium(out float reqForceN, out float eqThrottle, out float targetLaunchThrottle)
 		{
 			float num = ((_commandedReverser != 0f) ? _commandedReverser : ((_desiredReverser != 0f) ? _desiredReverser : TargetDirection));
 			if (num == 0f)
@@ -8691,7 +8691,7 @@ namespace AITraffic.Driver
 			{
 				num4 = 1f;
 			}
-			else if (IsHillStarting || HillStage != 0)
+			else if (IsHillLaunching || HillStage != 0)
 			{
 				num4 = Mathf.Max(0.4f, Mathf.Min(1f, HillEquilibriumThrottle + 0.2f));
 			}
@@ -8736,7 +8736,7 @@ namespace AITraffic.Driver
 				{
 					_rampThrottle = 0.85f;
 				}
-				else if (IsHillStarting || HillStage != 0)
+				else if (IsHillLaunching || HillStage != 0)
 				{
 					_rampThrottle = Mathf.Max(0.2f, HillEquilibriumThrottle);
 				}
@@ -8756,7 +8756,7 @@ namespace AITraffic.Driver
 				{
 					num7 = (isLocoDM ? 1.4f : 0.12f);
 				}
-				if (HillStage != HillLaunchStage.Stage2_Sanded && HillStage != HillLaunchStage.MomentumRunUp)
+				if (HillStage != HillLaunchStage.SandedRetry && HillStage != HillLaunchStage.MomentumRunUp)
 				{
 					float trackWetness = GetTrackWetness();
 					if (trackWetness > 0.01f)
@@ -8901,7 +8901,7 @@ namespace AITraffic.Driver
 					return;
 				}
 			}
-			if (State == EngineState.PlayerCoPilotStandby)
+			if (State == EngineState.CoPilotStandby)
 			{
 				return;
 			}
@@ -8942,7 +8942,7 @@ namespace AITraffic.Driver
 				{
 					if (HillStage == HillLaunchStage.None)
 					{
-						HillStage = ((!IsPrecipitationActive()) ? HillLaunchStage.Stage1_Clean : HillLaunchStage.Stage2_Sanded);
+						HillStage = ((!IsPrecipitationActive()) ? HillLaunchStage.CleanStart : HillLaunchStage.SandedRetry);
 						_hillStagnationTimer = 0f;
 						_stage2ContinuousSandingTimer = 0f;
 						_hillGroundProgressWindowTimer = 0f;
@@ -8992,12 +8992,12 @@ namespace AITraffic.Driver
 				// stagnation: it freezes the stagnation/ladder evidence and suppresses the brake slam below, otherwise
 				// a healthy L-020 launch is scored as a permanent stall.
 				bool dm3GearboxBusy = _dm3Controller != null && _dm3Controller.IsDM3 && (_dm3Controller.IsShifting || _dm3Controller.IsInNeutral);
-				IsHillStarting = flag12 && num13 < 0.2f;
+				IsHillLaunching = flag12 && num13 < 0.2f;
 				if (flag12)
 				{
 					if (HillStage == HillLaunchStage.None)
 					{
-						HillStage = ((!IsSanderWetConditionMet()) ? HillLaunchStage.Stage1_Clean : HillLaunchStage.Stage2_Sanded);
+						HillStage = ((!IsSanderWetConditionMet()) ? HillLaunchStage.CleanStart : HillLaunchStage.SandedRetry);
 						_hillStagnationTimer = 0f;
 						_stage2ContinuousSandingTimer = 0f;
 						_hillGroundProgressWindowTimer = 0f;
@@ -9011,7 +9011,7 @@ namespace AITraffic.Driver
 						_stageEntryPosition = ((_trainCar != null) ? _trainCar.transform.position : Vector3.zero);
 						_hasMadeProgressSinceStageEntry = false;
 					}
-					if (HillStage == HillLaunchStage.RollbackDescent)
+					if (HillStage == HillLaunchStage.GradeRetreat)
 					{
 						_commandedReverser = (_desiredReverser = 0f - num10);
 						_commandedThrottle = 0f;
@@ -9070,7 +9070,7 @@ namespace AITraffic.Driver
 					}
 					else
 					{
-						if (HillStage == HillLaunchStage.PermanentlyStalled)
+						if (HillStage == HillLaunchStage.PermanentStall)
 						{
 							// CRITICAL INVARIANT [AIE-22]: terminal and ONE-SHOT. The old body re-clamped and re-toasted
 							// on every frame that still satisfied flag12, faked a terminus arrival (which COMPLETED the
@@ -9090,15 +9090,15 @@ namespace AITraffic.Driver
 							}
 							break;
 						}
-						if (HillStage == HillLaunchStage.Stage1_Clean && IsSanderWetConditionMet())
+						if (HillStage == HillLaunchStage.CleanStart && IsSanderWetConditionMet())
 						{
-							HillStage = HillLaunchStage.Stage2_Sanded;
+							HillStage = HillLaunchStage.SandedRetry;
 							_hillStagnationTimer = 0f;
 							_stage2ContinuousSandingTimer = 0f;
 							_stageEntryPosition = ((_trainCar != null) ? _trainCar.transform.position : Vector3.zero);
 							_hasMadeProgressSinceStageEntry = false;
 						}
-						if (HillStage == HillLaunchStage.Stage2_Sanded)
+						if (HillStage == HillLaunchStage.SandedRetry)
 						{
 							// CRITICAL INVARIANT [AIE-21] preserved: dm3GearboxBusy still freezes the STAGNATION clock and
 							// its 6 s ground-progress window everywhere else. It is dropped ONLY here, because freezing
@@ -9124,11 +9124,11 @@ namespace AITraffic.Driver
 								_currentTrainBrake = 1f;
 								_commandedThrottle = 0f;
 								_rampThrottle = 0f;
-								HillStage = HillLaunchStage.RollbackDescent;
+								HillStage = HillLaunchStage.GradeRetreat;
 								_rollbackStartPosition = ((_trainCar != null) ? _trainCar.transform.position : Vector3.zero);
 								if (Main.IsDebugLoggingEnabled)
 								{
-									Main.LogDebug(string.Format("[AITraffic] Train '{0}' exceeded continuous sanding timeout (11s) on hill. Initiating controlled rollback descent.", LocoId));
+									Main.LogDebug(string.Format("[AITraffic] Train '{0}' exceeded continuous sanding timeout (11s) on hill. Initiating Grade Retreat.", LocoId));
 								}
 								break;
 							}
@@ -9140,9 +9140,9 @@ namespace AITraffic.Driver
 						float reqForceN;
 						float eqThrottle;
 						float targetLaunchThrottle;
-						ComputeHillStartEquilibrium(out reqForceN, out eqThrottle, out targetLaunchThrottle);
+						ComputeHillLaunchEquilibrium(out reqForceN, out eqThrottle, out targetLaunchThrottle);
 						HillEquilibriumThrottle = eqThrottle;
-						if (HillStage == HillLaunchStage.Stage1_Clean)
+						if (HillStage == HillLaunchStage.CleanStart)
 						{
 							_sanderRequested = false;
 							if (_controlsOverrider != null && _controlsOverrider.Sander != null)
@@ -9156,7 +9156,7 @@ namespace AITraffic.Driver
 							// CRITICAL INVARIANT [AIE-25]: this ladder runs at :2213, i.e. AFTER UpdateSanderActuation
 							// at :2209, so it is the last sander write of the frame. It may therefore only force the
 							// valve OPEN while the launch is genuinely failing; writing 0f here would overwrite the
-							// 3 s-on / 1 s-off duty cycle that the progressing Stage2_Sanded retry must get. The
+							// 3 s-on / 1 s-off duty cycle that the progressing SandedRetry retry must get. The
 							// OFF half of the duty cycle is owned by UpdateSanderActuation (7653-7686).
 							if (_controlsOverrider != null && _controlsOverrider.Sander != null && IsSandingWarranted())
 							{
@@ -9309,13 +9309,13 @@ namespace AITraffic.Driver
 							_currentTrainBrake = 1f;
 							_commandedThrottle = 0f;
 							_rampThrottle = 0f;
-							if (HillStage == HillLaunchStage.Stage1_Clean)
+							if (HillStage == HillLaunchStage.CleanStart)
 							{
-								HillStage = HillLaunchStage.Stage2_Sanded;
+								HillStage = HillLaunchStage.SandedRetry;
 							}
-							else if (HillStage == HillLaunchStage.Stage2_Sanded && num11 >= 0.005f)
+							else if (HillStage == HillLaunchStage.SandedRetry && num11 >= 0.005f)
 							{
-								HillStage = HillLaunchStage.RollbackDescent;
+								HillStage = HillLaunchStage.GradeRetreat;
 								_rollbackStartPosition = ((_trainCar != null) ? _trainCar.transform.position : Vector3.zero);
 							}
 							else if (HillStage == HillLaunchStage.MomentumRunUp)
@@ -9326,11 +9326,11 @@ namespace AITraffic.Driver
 								// permanent stall.
 								if (_momentumRunUpAttempts >= MaxMomentumRunUpAttempts && !_hasMadeProgressSinceStageEntry)
 								{
-									HillStage = HillLaunchStage.PermanentlyStalled;
+									HillStage = HillLaunchStage.PermanentStall;
 								}
 								else
 								{
-									HillStage = HillLaunchStage.RollbackDescent;
+									HillStage = HillLaunchStage.GradeRetreat;
 									_rollbackStartPosition = ((_trainCar != null) ? _trainCar.transform.position : Vector3.zero);
 									_stageEntryPosition = _rollbackStartPosition;
 									_hasMadeProgressSinceStageEntry = false;
@@ -9688,10 +9688,10 @@ namespace AITraffic.Driver
 				}
 				_reservedTracks.Clear();
 			}
-			if (JunctionController.Instance != null)
+			if (SwitchController.Instance != null)
 			{
 				// CRITICAL INVARIANT [WRK-04]: ReleaseAllLocksFor
-				JunctionController.Instance.ReleaseAllLocksFor(this);
+				SwitchController.Instance.ReleaseAllLocksFor(this);
 			}
 			ReleaseAllSignalReservations();
 			_isHoldingForCorridor = false;
@@ -9791,8 +9791,8 @@ namespace AITraffic.Driver
 			{
 				return;
 			}
-			// CRITICAL INVARIANT [WRK-09]: Zero Control Actuation During PlayerCoPilotStandby & Smooth 2.0s Resumption Blend
-			if (State == EngineState.PlayerCoPilotStandby)
+			// CRITICAL INVARIANT [WRK-09]: Zero Control Actuation During CoPilotStandby & Smooth 2.0s Resumption Blend
+			if (State == EngineState.CoPilotStandby)
 			{
 				SyncCurrentControlsFromCabLevers();
 				return;
@@ -9813,7 +9813,7 @@ namespace AITraffic.Driver
 				_commandedTrainBrake = 1f;
 				_currentTrainBrake = 1f;
 			}
-			if (_isRollbackDetected && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive && !IsSetOutActive)
+			if (_isRollbackDetected && HillStage != HillLaunchStage.GradeRetreat && !IsIntentionalReverseActive && !IsTurnaroundActive && !IsSetOutActive)
 			{
 				_commandedThrottle = 0f;
 				_rampThrottle = 0f;
@@ -9911,13 +9911,13 @@ namespace AITraffic.Driver
 						RecordCoPilotPostWrite(ref _copilotReverserState, _controlsOverrider.Reverser.Value, revCtrl);
 					}
 				}
-				if (_controlsOverrider.Handbrake != null && !_isEmergencyStop && State != EngineState.TerminusStop && !IsSetOutActive && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
+				if (_controlsOverrider.Handbrake != null && !_isEmergencyStop && State != EngineState.TerminusStop && !IsSetOutActive && _yieldReverseStage != YieldReverseStage.SecuredInPassingLoop && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
 				{
 					_controlsOverrider.Handbrake.Set(0f);
 				}
 				return;
 			}
-			float num2 = ((IsHillStarting && num > _currentThrottle) ? Mathf.Max(ThrottleSlewRate, 0.16f) : ThrottleSlewRate);
+			float num2 = ((IsHillLaunching && num > _currentThrottle) ? Mathf.Max(ThrottleSlewRate, 0.16f) : ThrottleSlewRate);
 			if (IsTurnaroundActive)
 			{
 				if (num <= 0.01f && _commandedTrainBrake >= 0.5f)
@@ -9943,7 +9943,7 @@ namespace AITraffic.Driver
 			float num3 = ((trackWetness > 0.1f) ? 1.2f : 3.5f);
 			float num4 = ((_commandedTrainBrake > _currentTrainBrake) ? num3 : 0.45f);
 			float num5 = Mathf.Min(DistanceToRedSignal, Mathf.Min(EffectiveObstacleDistance, DistanceToDestination));
-			if (_commandedTrainBrake >= 0.85f && (num5 < 40f || EffectiveObstacleDistance < 40f || (!IsIntentionalReverseActive && !IsTurnaroundActive && (DistanceToObstacle < 45f || (DistanceToRedSignal < 12f && !_isSelfBlockedShunting))) || (_isRollbackDetected && HillStage != HillLaunchStage.RollbackDescent && !IsIntentionalReverseActive && !IsTurnaroundActive) || (IsTurnaroundActive && (TargetSpeedKmh <= 0.1f || CurrentSpeedKmh < 1.5f)) || State == EngineState.Idle || State == EngineState.Starting || State == EngineState.StationHold || State == EngineState.TerminusStop))
+			if (_commandedTrainBrake >= 0.85f && (num5 < 40f || EffectiveObstacleDistance < 40f || (!IsIntentionalReverseActive && !IsTurnaroundActive && (DistanceToObstacle < 45f || (DistanceToRedSignal < 12f && !_isSelfBlockedShunting))) || (_isRollbackDetected && HillStage != HillLaunchStage.GradeRetreat && !IsIntentionalReverseActive && !IsTurnaroundActive) || (IsTurnaroundActive && (TargetSpeedKmh <= 0.1f || CurrentSpeedKmh < 1.5f)) || State == EngineState.Idle || State == EngineState.Starting || State == EngineState.StationHold || State == EngineState.TerminusStop))
 			{
 				_currentTrainBrake = _commandedTrainBrake;
 			}
@@ -10016,7 +10016,7 @@ namespace AITraffic.Driver
 				}
 			}
 			// CRITICAL INVARIANT [WRK-10]: approach-staging holding brake during stop-line wait; never engages the handbrake (unlike the WRK-08 block below)
-			if (_isWorkerApproachStaging && _isWaitingOutsideStationThroat && CurrentSpeedKmh < 0.2f)
+			if (_isWorkerApproachStaging && _isApproachStaging && CurrentSpeedKmh < 0.2f)
 			{
 				_commandedTrainBrake = 1f;
 				_currentTrainBrake = 1f;
@@ -10062,7 +10062,7 @@ namespace AITraffic.Driver
 					_trainCar.brakeSystem.SetHandbrakePosition(1f, true);
 				}
 			}
-			else if (_controlsOverrider.Handbrake != null && State != EngineState.TerminusStop && !IsSetOutActive && _reverseProtocolStage != SingleTrackReverseStage.SecuredInSiding && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
+			else if (_controlsOverrider.Handbrake != null && State != EngineState.TerminusStop && !IsSetOutActive && _yieldReverseStage != YieldReverseStage.SecuredInPassingLoop && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
 			{
 				_controlsOverrider.Handbrake.Set(0f);
 			}
@@ -10384,7 +10384,7 @@ namespace AITraffic.Driver
 
 		public void Resume()
 		{
-			if (State == EngineState.PlayerCoPilotStandby)
+			if (State == EngineState.CoPilotStandby)
 			{
 				ResumeAIDriving(false);
 				return;
@@ -10392,7 +10392,7 @@ namespace AITraffic.Driver
 			// CRITICAL INVARIANT [WRK-10]: re-arm the staging audit state on resume and force an immediate congestion re-check
 			if (_isWorkerApproachStaging)
 			{
-				_stationThroatPollTimer = 0f;
+				_approachStagingPollTimer = 0f;
 				_workerApproachAuditTimer = 0f;
 				_workerAltSearchExhausted = false;
 				_workerAltCandidatesReady = false;
@@ -10479,7 +10479,7 @@ namespace AITraffic.Driver
 			_copilotStartDynBrake = _currentDynamicBrake;
 			_copilotBlendTimer = CoPilotBlendDuration;
 			// CRITICAL INVARIANT [AIE-23]: 3.0 s of grace on resume as well as on hire — one constant, one value.
-			_copilotTakeoverGraceTimer = CoPilotTakeoverGraceDuration;
+			_playerTakeoverGraceTimer = PlayerTakeoverGraceDuration;
 			_isEmergencyStop = false;
 			_holdAtNextLoopRequested = false;
 			_isHoldingAtLoop = false;
@@ -10542,7 +10542,7 @@ namespace AITraffic.Driver
 		}
 
 		// ==== Worker lifecycle state (v0.2.9 · D1/D2/D3/D4) — see GRAVEYARD [AIE-21] [AIE-22] [AIE-23] ====
-		private const float CoPilotTakeoverGraceDuration = 3.0f;
+		private const float PlayerTakeoverGraceDuration = 3.0f;
 		private const float CoPilotTakeoverThreshold = 0.18f;
 		private const float CoPilotLeverPauseDuration = 0.50f;
 		private const float CoPilotLeverMoveEpsilon = 0.0005f;
@@ -10679,7 +10679,7 @@ namespace AITraffic.Driver
 		// CRITICAL INVARIANT [AIE-23]: the ONLY legal way for a worker session to start. WorkerManager calls this once
 		// per attach, in the same frame as AddComponent, and AssignNextItineraryLeg() calls it on every multi-leg
 		// departure, so the control baselines, lever observers and 3.0 s takeover grace window are all armed BEFORE
-		// the next UpdatePlayerCoPilotHandover tick.
+		// the next UpdatePlayerTakeover tick.
 		public void BeginWorkerCoPilotSession()
 		{
 			if (_controlsOverrider == null && _trainCar != null && _trainCar.SimController != null)
@@ -10693,11 +10693,11 @@ namespace AITraffic.Driver
 			SyncCurrentControlsFromCabLevers();
 			_playerWasInCab = (PlayerManager.Car == _trainCar);
 			_copilotBlendTimer = 0f;
-			_copilotTakeoverGraceTimer = CoPilotTakeoverGraceDuration;
+			_playerTakeoverGraceTimer = PlayerTakeoverGraceDuration;
 			_parkedStateLatched = false;
 			if (Main.ModEntry != null)
 			{
-				Main.ModEntry.Logger.Log(string.Format("[AITraffic] [CoPilot] Worker session armed on '{0}': grace {1:0.0}s, baseline throttle {2:0.00} / brake {3:0.00} / ind {4:0.00} / rev {5:0.00}.", LocoId, CoPilotTakeoverGraceDuration, _currentThrottle, _currentTrainBrake, _currentIndependentBrake, _currentReverser));
+				Main.ModEntry.Logger.Log(string.Format("[AITraffic] [CoPilot] Worker session armed on '{0}': grace {1:0.0}s, baseline throttle {2:0.00} / brake {3:0.00} / ind {4:0.00} / rev {5:0.00}.", LocoId, PlayerTakeoverGraceDuration, _currentThrottle, _currentTrainBrake, _currentIndependentBrake, _currentReverser));
 			}
 		}
 
@@ -10784,13 +10784,13 @@ namespace AITraffic.Driver
 			return false;
 		}
 
-		private void UpdatePlayerCoPilotHandover(float dt)
+		private void UpdatePlayerTakeover(float dt)
 		{
 			if (!IsWorkerDriven || _trainCar == null || _controlsOverrider == null || State == EngineState.TerminusStop || _parkedStateLatched)
 			{
 				return;
 			}
-			if (State == EngineState.PlayerCoPilotStandby)
+			if (State == EngineState.CoPilotStandby)
 			{
 				if (IsPlayerInConsistOrCab() && IniConfigManager.Instance != null && IniConfigManager.Instance.IsCoPilotResumeHotkeyDown())
 				{
@@ -10816,19 +10816,19 @@ namespace AITraffic.Driver
 				{
 					SyncLeverObserversFromCab();
 				}
-				_copilotTakeoverGraceTimer = Mathf.Max(_copilotTakeoverGraceTimer, CoPilotTakeoverGraceDuration);
+				_playerTakeoverGraceTimer = Mathf.Max(_playerTakeoverGraceTimer, PlayerTakeoverGraceDuration);
 				return;
 			}
 			// CRITICAL INVARIANT [AIE-23]: these masks are evaluated before any lever test, so a hire, resume,
 			// or cab-entry transition can never produce a takeover. The grace countdown itself is ticked exactly
 			// once per frame in Update().
-			if (_isStartingEngine || _copilotBlendTimer > 0f || _copilotTakeoverGraceTimer > 0f)
+			if (_isStartingEngine || _copilotBlendTimer > 0f || _playerTakeoverGraceTimer > 0f)
 			{
 				SyncLeverObserversFromCab();
 				return;
 			}
 			// CRITICAL INVARIANT [WRK-10]: staging hold masks train/ind brake baseline context (0.18f deadzone)
-			bool flag2 = (_isEmergencyStop || _isHoldingAtLoop || (_isWorkerApproachStaging && _isWaitingOutsideStationThroat)) && CurrentSpeedKmh < 0.2f;
+			bool flag2 = (_isEmergencyStop || _isHoldingAtLoop || (_isWorkerApproachStaging && _isApproachStaging)) && CurrentSpeedKmh < 0.2f;
 			float num = (flag2 ? 1f : _currentTrainBrake);
 			float num2 = (flag2 ? 1f : _currentIndependentBrake);
 			float throttleValue = ((_controlsOverrider.Throttle != null) ? _controlsOverrider.Throttle.Value : _currentThrottle);
@@ -10890,7 +10890,7 @@ namespace AITraffic.Driver
 			if (touchedLever != null)
 			{
 				LogCoPilotTakeover(touchedLever, touchedActual, touchedExpected);
-				EnterPlayerCoPilotStandby();
+				EnterCoPilotStandby();
 			}
 		}
 
@@ -10904,9 +10904,9 @@ namespace AITraffic.Driver
 			}
 		}
 
-		public void EnterPlayerCoPilotStandby()
+		public void EnterCoPilotStandby()
 		{
-			if (State == EngineState.PlayerCoPilotStandby || State == EngineState.TerminusStop)
+			if (State == EngineState.CoPilotStandby || State == EngineState.TerminusStop)
 			{
 				return;
 			}
@@ -10932,7 +10932,7 @@ namespace AITraffic.Driver
 			{
 				BrakePID.Reset();
 			}
-			State = EngineState.PlayerCoPilotStandby;
+			State = EngineState.CoPilotStandby;
 			if (IsTurnaroundActive)
 			{
 				ReleaseYieldableTurnaroundLocks();
@@ -10941,7 +10941,7 @@ namespace AITraffic.Driver
 			// with the loco id, so the takeover is visible in Player.log (it was toast-only and therefore invisible).
 			if (Main.ModEntry != null)
 			{
-				Main.ModEntry.Logger.Warning(string.Format("[AITraffic] [CoPilot] '{0}' handed over to the player at {1:0.0} km/h (state PlayerCoPilotStandby).", LocoId, CurrentSpeedKmh));
+				Main.ModEntry.Logger.Warning(string.Format("[AITraffic] [CoPilot] '{0}' handed over to the player at {1:0.0} km/h (state CoPilotStandby).", LocoId, CurrentSpeedKmh));
 			}
 			if (WorkerManager.Instance != null)
 			{
@@ -10963,7 +10963,7 @@ namespace AITraffic.Driver
 			{
 				return;
 			}
-			if (State == EngineState.PlayerCoPilotStandby)
+			if (State == EngineState.CoPilotStandby)
 			{
 				for (int i = 0; i < count; i++)
 				{
@@ -10980,12 +10980,12 @@ namespace AITraffic.Driver
 				|| State == EngineState.TerminusStop
 				|| _isHoldingForCorridor
 				|| _isHoldingInMultiTrack
-				|| _isWaitingOutsideStationThroat
+				|| _isApproachStaging
 				|| _isHoldingAtLoop
 				|| _isEmergencyStop
 				|| _stoppedAtRedTimer > 0.5f
 				|| _hillStagnationTimer > 5.0f
-				|| HillStage == HillLaunchStage.PermanentlyStalled
+				|| HillStage == HillLaunchStage.PermanentStall
 				|| _runAroundStage == RunAroundStage.SecureConsist
 				|| _runAroundStage == RunAroundStage.UncoupleLocomotive
 				|| _runAroundStage == RunAroundStage.ConsistRecommission
@@ -10994,7 +10994,7 @@ namespace AITraffic.Driver
 
 			bool isSlipOrHillCap = _isWheelSlipping
 				|| _isWheelSliding
-				|| IsHillStarting
+				|| IsHillLaunching
 				|| HillStage != HillLaunchStage.None
 				|| _hillStagnationTimer > 0f;
 
@@ -11043,10 +11043,10 @@ namespace AITraffic.Driver
 			_precalculatedWorkerBypassIsShunting = false;
 			_precalculatedWorkerBypassSignal = null;
 			_precalculatedWorkerBypassTargetSignal = null;
-			_hasPrecalculatedWorkerTrailingSiding = false;
-			_precalculatedWorkerSidingSwitch = null;
-			_precalculatedWorkerSidingBranch = 0;
-			_precalculatedWorkerSidingTrack = null;
+			_hasPrecalculatedWorkerPassingLoop = false;
+			_precalculatedWorkerLoopSwitch = null;
+			_precalculatedWorkerLoopBranch = 0;
+			_precalculatedWorkerLoopTrack = null;
 		}
 
 		public void AcknowledgeWorkerBlockedWait(float waitSeconds)
@@ -11071,7 +11071,7 @@ namespace AITraffic.Driver
 			}
 			if (_precalculatedWorkerBypassIsShunting)
 			{
-				_isShuntingMode = true;
+				_isOnSightShuntingMode = true;
 				_isSelfBlockedShunting = false;
 				_shuntingBypassedSignal = _precalculatedWorkerBypassSignal;
 				SetShuntingTarget(_precalculatedWorkerBypassTargetSignal);
@@ -11091,26 +11091,26 @@ namespace AITraffic.Driver
 			return true;
 		}
 
-		public bool ExecuteWorkerTrailingSidingBackup()
+		public bool ExecuteWorkerYieldReverse()
 		{
 			if (IsTurnaroundActive || IsSetOutActive)
 			{
 				return false;
 			}
-			if (!HasPrecalculatedWorkerTrailingSiding)
+			if (!HasPrecalculatedWorkerPassingLoop)
 			{
-				if (!FindNearestTrailingSiding(out _precalculatedWorkerSidingSwitch, out _precalculatedWorkerSidingBranch, out _precalculatedWorkerSidingTrack))
+				if (!FindNearestTrailingPassingLoop(out _precalculatedWorkerLoopSwitch, out _precalculatedWorkerLoopBranch, out _precalculatedWorkerLoopTrack))
 				{
 					return false;
 				}
 			}
-			_trailingSidingSwitch = _precalculatedWorkerSidingSwitch;
-			_trailingSidingBranch = _precalculatedWorkerSidingBranch;
-			_trailingSidingTrack = _precalculatedWorkerSidingTrack;
-			_reverseProtocolStage = SingleTrackReverseStage.HaltAndYield;
-			_reverseProtocolTimer = 0f;
+			_trailingLoopSwitch = _precalculatedWorkerLoopSwitch;
+			_trailingLoopBranch = _precalculatedWorkerLoopBranch;
+			_trailingLoopTrack = _precalculatedWorkerLoopTrack;
+			_yieldReverseStage = YieldReverseStage.HaltAndYield;
+			_yieldReverseTimer = 0f;
 			_isHoldingForCorridor = true;
-			_corridorHoldReason = "Backing into trailing siding (Radio Order)";
+			_corridorHoldReason = "Yield Reverse into Passing Loop (Radio Order)";
 			ResetWorkerBlockedAlertState(60f);
 			_isEmergencyStop = false;
 			_holdAtNextLoopRequested = false;
@@ -11123,13 +11123,13 @@ namespace AITraffic.Driver
 		// CRITICAL INVARIANT [WRK-10]: approach-staging congestion audit; never latch unless the receiving track is blocked and a stop line is computable
 		private void AuditWorkerApproachCongestion(float dt)
 		{
-			if (!IsWorkerDriven || !IsTerminusDestination || HasArrivedAtDestination || State == EngineState.TerminusStop || State == EngineState.PlayerCoPilotStandby)
+			if (!IsWorkerDriven || !IsTerminusDestination || HasArrivedAtDestination || State == EngineState.TerminusStop || State == EngineState.CoPilotStandby)
 			{
 				ClearWorkerApproachStaging();
 			}
 			else
 			{
-				if (IsTurnaroundActive || _reverseProtocolStage != SingleTrackReverseStage.None || _offRouteReverseStage != OffRouteReverseStage.None || _isEmergencyStop || _isHoldingAtLoop || CurrentPath == null || CurrentPath.Tracks == null || CurrentPath.Tracks.Count == 0)
+				if (IsTurnaroundActive || _yieldReverseStage != YieldReverseStage.None || _offRouteRecoveryStage != OffRouteRecoveryStage.None || _isEmergencyStop || _isHoldingAtLoop || CurrentPath == null || CurrentPath.Tracks == null || CurrentPath.Tracks.Count == 0)
 				{
 					return;
 				}
@@ -11159,7 +11159,7 @@ namespace AITraffic.Driver
 					_workerAltCandidatesReady = false;
 					_workerStagingHasStopLine = !float.IsInfinity(num);
 					_workerStagingStopDistToDest = (_workerStagingHasStopLine ? (DistanceToDestination - num) : 0f);
-					_stationThroatPollTimer = 15f;
+					_approachStagingPollTimer = 15f;
 					WorkerManager.SetWorkerTaskStatusMessage(this, $"Approach staging: arrival track '{railTrack.name}' occupied");
 					if (Main.IsDebugLoggingEnabled)
 					{
@@ -11171,7 +11171,7 @@ namespace AITraffic.Driver
 					return;
 				}
 				string text = ((_workerStagingStation != null && _workerStagingStation.stationInfo != null) ? _workerStagingStation.stationInfo.Name : (DestinationStationName ?? "Destination"));
-				if (!_isWaitingOutsideStationThroat)
+				if (!_isApproachStaging)
 				{
 					_workerApproachAuditTimer -= dt;
 					if (_workerApproachAuditTimer <= 0f)
@@ -11185,17 +11185,17 @@ namespace AITraffic.Driver
 					}
 					if (CurrentSpeedKmh < 0.2f && (!_workerStagingHasStopLine || GetWorkerStagingLiveStopDistance() <= 30f))
 					{
-						_isWaitingOutsideStationThroat = true;
+						_isApproachStaging = true;
 						TargetSpeedKmh = 0f;
 						TargetSpeedMs = 0f;
 						_commandedThrottle = 0f;
 						_rampThrottle = 0f;
 						_commandedTrainBrake = 1f;
-						if (JunctionController.Instance != null)
+						if (SwitchController.Instance != null)
 						{
-							JunctionController.Instance.ReleaseAllLocksFor(this);
+							SwitchController.Instance.ReleaseAllLocksFor(this);
 						}
-						_stationThroatPollTimer = 15f;
+						_approachStagingPollTimer = 15f;
 						WorkerManager.SetWorkerTaskStatusMessage(this, $"STAGING at {text} approach: receiving track occupied");
 						if (WorkerManager.Instance != null)
 						{
@@ -11204,12 +11204,12 @@ namespace AITraffic.Driver
 					}
 					return;
 				}
-				_stationThroatPollTimer -= dt;
-				if (_stationThroatPollTimer > 0f)
+				_approachStagingPollTimer -= dt;
+				if (_approachStagingPollTimer > 0f)
 				{
 					return;
 				}
-				_stationThroatPollTimer = 15f;
+				_approachStagingPollTimer = 15f;
 				if (!IsWorkerStagingTrackBlocked(railTrack))
 				{
 					WorkerManager.SetWorkerTaskStatusMessage(this, $"En route to {text}");
@@ -11228,11 +11228,11 @@ namespace AITraffic.Driver
 		}
 
 
-		// CRITICAL INVARIANT [WRK-10]: frame-atomic staging reset; caller clears _isWaitingOutsideStationThroat in the same frame. Do NOT reset _workerStagingStopDistToDest here.
+		// CRITICAL INVARIANT [WRK-10]: frame-atomic staging reset; caller clears _isApproachStaging in the same frame. Do NOT reset _workerStagingStopDistToDest here.
 		private void ClearWorkerApproachStaging()
 		{
 			_isWorkerApproachStaging = false;
-			_isWaitingOutsideStationThroat = false;
+			_isApproachStaging = false;
 			_workerStagingHasStopLine = false;
 			_workerStagingIsAutoTrack = false;
 			_workerStagingStation = null;
@@ -11317,7 +11317,7 @@ namespace AITraffic.Driver
 			RailTrack railTrack2 = tracks[num];
 			List<RailTrack> list = ((station != null) ? station.AllStationTracks : null);
 			TrainCar trainCar = GetConsistTailCar() ?? _trainCar;
-			if (railTrack2 != null && _trainCar != null && trainCar != null && _trainCar.FrontBogie != null && _trainCar.RearBogie != null && trainCar.FrontBogie != null && trainCar.RearBogie != null && _trainCar.FrontBogie.track == railTrack2 && _trainCar.RearBogie.track == railTrack2 && trainCar.FrontBogie.track == railTrack2 && trainCar.RearBogie.track == railTrack2 && railTrack2.curve != null && railTrack2.curve.length >= ConsistLengthMeters + 25f && IsPassingLoopOrSidingTrack(railTrack2) && (list == null || !list.Contains(railTrack2)))
+			if (railTrack2 != null && _trainCar != null && trainCar != null && _trainCar.FrontBogie != null && _trainCar.RearBogie != null && trainCar.FrontBogie != null && trainCar.RearBogie != null && _trainCar.FrontBogie.track == railTrack2 && _trainCar.RearBogie.track == railTrack2 && trainCar.FrontBogie.track == railTrack2 && trainCar.RearBogie.track == railTrack2 && railTrack2.curve != null && railTrack2.curve.length >= ConsistLengthMeters + 25f && IsPassingLoopOrYardTrack(railTrack2) && (list == null || !list.Contains(railTrack2)))
 			{
 				float num4 = num3 - 35f;
 				if (num4 >= CalculateStoppingDistance())
@@ -11465,8 +11465,8 @@ namespace AITraffic.Driver
 		{
 			get
 			{
-				return _reverseProtocolStage != SingleTrackReverseStage.None
-					|| _offRouteReverseStage != OffRouteReverseStage.None;
+				return _yieldReverseStage != YieldReverseStage.None
+					|| _offRouteRecoveryStage != OffRouteRecoveryStage.None;
 			}
 		}
 
@@ -11581,13 +11581,13 @@ namespace AITraffic.Driver
 			return true;
 		}
 
-		private static bool IsPassingLoopOrSidingTrack(RailTrack track)
+		private static bool IsPassingLoopOrYardTrack(RailTrack track)
 		{
 			if (track == null)
 			{
 				return false;
 			}
-			if (Pathfinder.IsShuntingOrStorageTrack(track))
+			if (Pathfinder.IsStorageOrShuntingTrack(track))
 			{
 				return true;
 			}
@@ -11606,7 +11606,7 @@ namespace AITraffic.Driver
 				TrainCar rearCar = GetConsistTailCar() ?? _trainCar;
 				Bogie rearBogie = GetConsistTailBogie(rearCar);
 				RailTrack rearTrack = ((rearBogie != null && rearBogie.track != null) ? rearBogie.track : curTrack);
-				if (IsPassingLoopOrSidingTrack(curTrack) && IsPassingLoopOrSidingTrack(rearTrack))
+				if (IsPassingLoopOrYardTrack(curTrack) && IsPassingLoopOrYardTrack(rearTrack))
 				{
 					_isHoldingAtLoop = true;
 					_holdAtNextLoopRequested = false;
@@ -11621,11 +11621,11 @@ namespace AITraffic.Driver
 			}
 
 			// CRITICAL INVARIANT [WRK-10]: suppress the 30s escalation timeout while already holding for an occupied receiving track
-			if (_isWorkerApproachStaging && _isWaitingOutsideStationThroat)
+			if (_isWorkerApproachStaging && _isApproachStaging)
 			{
 				return;
 			}
-			if (_isEmergencyStop || _isHoldingAtLoop || State == EngineState.TerminusStop || State == EngineState.StationHold || State == EngineState.PlayerCoPilotStandby || HasArrivedAtDestination || IsIntentionalReverseActive)
+			if (_isEmergencyStop || _isHoldingAtLoop || State == EngineState.TerminusStop || State == EngineState.StationHold || State == EngineState.CoPilotStandby || HasArrivedAtDestination || IsIntentionalReverseActive)
 			{
 				_workerObstructionHoldTimer = 0f;
 				_workerBlockedEvalInProgress = false;
@@ -11643,7 +11643,7 @@ namespace AITraffic.Driver
 			float activeSigDist = ((signal == GoverningSignal) ? DistanceToGoverningSignal : DistanceToSignal);
 			bool isDestStopSig = signal != null && IsDestinationTerminalSignal(signal, activeSigDist) && DistanceToDestination <= 25f;
 			bool hasRedHold = !isDestStopSig && (isRedSignalStop || _stoppedAtRedTimer >= 5f);
-			bool hasThroatHold = _isWaitingOutsideStationThroat;
+			bool hasThroatHold = _isApproachStaging;
 			bool isBlockedHold = CurrentSpeedKmh < 0.5f && (hasObstacleHold || hasCorridorHold || hasSwitchHold || hasRedHold || hasThroatHold);
 
 			if (!isBlockedHold)
@@ -11672,7 +11672,7 @@ namespace AITraffic.Driver
 				_workerBlockedEvalStep = 0;
 				_precalculatedWorkerBypassPath = null;
 				_precalculatedWorkerBypassIsShunting = false;
-				_hasPrecalculatedWorkerTrailingSiding = FindNearestTrailingSiding(out _precalculatedWorkerSidingSwitch, out _precalculatedWorkerSidingBranch, out _precalculatedWorkerSidingTrack);
+				_hasPrecalculatedWorkerPassingLoop = FindNearestTrailingPassingLoop(out _precalculatedWorkerLoopSwitch, out _precalculatedWorkerLoopBranch, out _precalculatedWorkerLoopTrack);
 				if (hasThroatHold)
 				{
 					_workerBlockedReason = "Arrival tracks occupied";
@@ -11723,7 +11723,7 @@ namespace AITraffic.Driver
 					RailTrack tB = CurrentPath.Tracks[i + 1];
 					Junction junc;
 					byte branch;
-					if (tA != null && tB != null && SignalRegistry.TryGetJunctionBetweenTracks(tA, tB, out junc, out branch) && junc != null && junc.outBranches != null && junc.outBranches.Count > 1)
+					if (tA != null && tB != null && SignalRegistry.TryGetSwitchBetweenTracks(tA, tB, out junc, out branch) && junc != null && junc.outBranches != null && junc.outBranches.Count > 1)
 					{
 						excludedTrack = tB;
 						break;
@@ -11846,7 +11846,7 @@ namespace AITraffic.Driver
 		}
 
 		// =========================================================================
-		// Package 5 [WRK-13]: Autonomous Locomotive Run-Around & Slow Shunting Reverse Shove
+		// Package 5 [WRK-13]: Autonomous Locomotive Run-Around & On-Sight Shunting Reverse Shove
 		// =========================================================================
 
 		/// <summary>
@@ -11928,7 +11928,7 @@ namespace AITraffic.Driver
 		/// Extracts the contiguous head-end MU traction set starting from leadLoco and the remaining wagons.
 		/// Returns false if wagons are coupled on BOTH ends of the traction set (mid-train loco) or if zero wagons exist.
 		/// </summary>
-		public static bool TryExtractHeadEndLocoSet(TrainCar leadLoco, List<TrainCar> outLocoSet, List<TrainCar> outWagons, out Coupler locoUncoupleCoupler, out Coupler firstWagonCoupler, out TrainCar tailWagon, out Coupler tailFreeCoupler)
+		public static bool TryExtractHeadEndTractionSet(TrainCar leadLoco, List<TrainCar> outLocoSet, List<TrainCar> outWagons, out Coupler locoUncoupleCoupler, out Coupler firstWagonCoupler, out TrainCar tailWagon, out Coupler tailFreeCoupler)
 		{
 			outLocoSet.Clear();
 			outWagons.Clear();
@@ -12023,12 +12023,12 @@ namespace AITraffic.Driver
 					case RunAroundStage.ReadyForDeparture:
 						return false;
 					case RunAroundStage.AdvancePastThroat:
-						if (junction == _runAroundPlan.FrontJunction) return true;
+						if (junction == _runAroundPlan.FrontSwitch) return true;
 						activeSub = _runAroundPlan.AdvancePath;
 						startIdx = _runAroundSubPathIndex;
 						break;
 					case RunAroundStage.TraverseLoop:
-						if (junction == _runAroundPlan.RearJunction) return true;
+						if (junction == _runAroundPlan.RearSwitch) return true;
 						activeSub = _runAroundPlan.LoopPath;
 						startIdx = _runAroundSubPathIndex;
 						break;
@@ -12068,7 +12068,7 @@ namespace AITraffic.Driver
 				{
 					Junction junc;
 					byte br;
-					if (SignalRegistry.TryGetJunctionBetweenTracks(activeSub.Tracks[i], activeSub.Tracks[i + 1], out junc, out br) && junc == junction)
+					if (SignalRegistry.TryGetSwitchBetweenTracks(activeSub.Tracks[i], activeSub.Tracks[i + 1], out junc, out br) && junc == junction)
 						return true;
 				}
 			}
@@ -12077,15 +12077,15 @@ namespace AITraffic.Driver
 
 		private void ReleaseYieldableTurnaroundLocks()
 		{
-			if (JunctionController.Instance == null) return;
-			var locked = JunctionController.Instance.GetLockedJunctionsFor(this);
+			if (SwitchController.Instance == null) return;
+			var locked = SwitchController.Instance.GetLockedSwitchesFor(this);
 			for (int i = 0; i < locked.Count; i++)
 			{
 				Junction junc = locked[i];
-				if (junc != null && !ShouldProtectJunctionLock(junc))
+				if (junc != null && !ShouldProtectSwitchLock(junc))
 				{
-					JunctionController.Instance.CancelTrainPassing(this, junc);
-					JunctionController.Instance.ReleaseJunction(junc, this);
+					SwitchController.Instance.CancelTrainPassing(this, junc);
+					SwitchController.Instance.ReleaseSwitch(junc, this);
 				}
 			}
 		}
@@ -12097,7 +12097,7 @@ namespace AITraffic.Driver
 
 			Coupler locoC, wagonC, tailFree;
 			TrainCar tailW;
-			if (!TryExtractHeadEndLocoSet(_trainCar, _runAroundLocoSet, _runAroundParkedCars, out locoC, out wagonC, out tailW, out tailFree))
+			if (!TryExtractHeadEndTractionSet(_trainCar, _runAroundLocoSet, _runAroundParkedCars, out locoC, out wagonC, out tailW, out tailFree))
 			{
 				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 				{
@@ -12110,7 +12110,7 @@ namespace AITraffic.Driver
 			_parkedStateLatched = false;
 			IsPermanentlyStalled = false;
 			HillStage = HillLaunchStage.None;
-			IsHillStarting = false;
+			IsHillLaunching = false;
 			_isRollbackDetected = false;
 
 			_runAroundPlan = plan;
@@ -12151,7 +12151,7 @@ namespace AITraffic.Driver
 			_parkedStateLatched = false;
 			IsPermanentlyStalled = false;
 			HillStage = HillLaunchStage.None;
-			IsHillStarting = false;
+			IsHillLaunching = false;
 			_isRollbackDetected = false;
 
 			_reverseShovePlan = plan;
@@ -12166,7 +12166,7 @@ namespace AITraffic.Driver
 			_desiredReverser = -_reverseShoveInitialPullingReverser;
 			_commandedReverser = _desiredReverser;
 			_ambientLockedReverser = _reverseShoveInitialPullingReverser;
-			_isShuntingMode = true;
+			_isOnSightShuntingMode = true;
 			_isSelfBlockedShunting = false;
 			CurrentPath = plan.ForwardDeparturePath ?? CurrentPath;
 			if (plan.ForwardDeparturePath != null)
@@ -12175,7 +12175,7 @@ namespace AITraffic.Driver
 			}
 			if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 			{
-				Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Starting Slow Shunting Reverse Shove on '{0}' (dist={1:F0}m, endsInRunAround={2}).",
+				Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Starting On-Sight Shunting Reverse Shove on '{0}' (dist={1:F0}m, endsInRunAround={2}).",
 					LocoId, plan.ShoveDistance, plan.EndsInRunAround));
 			}
 		}
@@ -12207,9 +12207,9 @@ namespace AITraffic.Driver
 				}
 			}
 			ClearTurnaroundState();
-			if (JunctionController.Instance != null)
+			if (SwitchController.Instance != null)
 			{
-				JunctionController.Instance.ReleaseAllLocksFor(this);
+				SwitchController.Instance.ReleaseAllLocksFor(this);
 			}
 			return hadUncoupledParkedCut;
 		}
@@ -12270,7 +12270,7 @@ namespace AITraffic.Driver
 			_speedProfileUpdateCooldown = 0f;
 		}
 
-		// CRITICAL INVARIANT [WRK-09, WRK-13]: Never suppress manual destination arrival detection during PlayerCoPilotStandby
+		// CRITICAL INVARIANT [WRK-09, WRK-13]: Never suppress manual destination arrival detection during CoPilotStandby
 		private void CheckCoPilotTurnaroundDestinationArrival()
 		{
 			if (!IsTerminusDestination || HasArrivedAtDestination || (_runAroundUncoupled && !IsLocoSetCoupledToTargetWagon())) return;
@@ -12426,7 +12426,7 @@ namespace AITraffic.Driver
 				{
 					Junction j;
 					byte br;
-					if (SignalRegistry.TryGetJunctionBetweenTracks(path.Tracks[i], path.Tracks[i + 1], out j, out br) && j == junc)
+					if (SignalRegistry.TryGetSwitchBetweenTracks(path.Tracks[i], path.Tracks[i + 1], out j, out br) && j == junc)
 					{
 						return path.Tracks[i];
 					}
@@ -12443,7 +12443,7 @@ namespace AITraffic.Driver
 				{
 					Junction j;
 					byte br;
-					if (SignalRegistry.TryGetJunctionBetweenTracks(path.Tracks[i], path.Tracks[i + 1], out j, out br) && j == junc)
+					if (SignalRegistry.TryGetSwitchBetweenTracks(path.Tracks[i], path.Tracks[i + 1], out j, out br) && j == junc)
 					{
 						for (int k = i + 1; k < path.Tracks.Count; k++)
 						{
@@ -12568,7 +12568,7 @@ namespace AITraffic.Driver
 		{
 			if (_trainCar == null) return (_desiredReverser != 0f) ? _desiredReverser : 1f;
 
-			// On curved sidings beyond 12m, align using local spline tangent toward target wagon span (prevents 180-deg chord flip)
+			// On curved Yard Tracks beyond 12m, align using local spline tangent toward target wagon span (prevents 180-deg chord flip)
 			if (couplerDist > 12f && _runAroundPlan != null && _runAroundPlan.ConsistRearTrack != null)
 			{
 				RailTrack rearTrk = _runAroundPlan.ConsistRearTrack;
@@ -12656,7 +12656,7 @@ namespace AITraffic.Driver
 		{
 			switchDenied = false;
 			nearestUnalignedDist = float.PositiveInfinity;
-			if (subPath == null || subPath.Tracks == null || subPath.Tracks.Count < 2 || _trainCar == null || JunctionController.Instance == null)
+			if (subPath == null || subPath.Tracks == null || subPath.Tracks.Count < 2 || _trainCar == null || SwitchController.Instance == null)
 				return;
 
 			TrainCar leadingCar, trailingCar;
@@ -12689,7 +12689,7 @@ namespace AITraffic.Driver
 			{
 				Junction junc;
 				byte reqBr;
-				if (!SignalRegistry.TryGetJunctionBetweenTracks(subPath.Tracks[i], subPath.Tracks[i + 1], out junc, out reqBr) || junc == null)
+				if (!SignalRegistry.TryGetSwitchBetweenTracks(subPath.Tracks[i], subPath.Tracks[i + 1], out junc, out reqBr) || junc == null)
 					continue;
 
 				float dist = Vector3.Distance(leadingRefPos, junc.position);
@@ -12708,7 +12708,7 @@ namespace AITraffic.Driver
 
 				if (junc.selectedBranch == reqBr)
 				{
-					bool locked = JunctionController.Instance.TryLockJunction(junc, this, 45f);
+					bool locked = SwitchController.Instance.TryLockSwitch(junc, this, 45f);
 					if (!locked)
 					{
 						switchDenied = true;
@@ -12718,7 +12718,7 @@ namespace AITraffic.Driver
 					{
 						// CRITICAL INVARIANT [AIE-04, JNC-01, WRK-13]: Monitor physical trailing bogie with 20m turnaround margin
 						// (strictly > 7m blade zone, prevents 45-60m monitor lock trap on 22m turnaround stops).
-						JunctionController.Instance.RegisterTrainPassing(this, junc, trailingBogie, subPath.Tracks[i + 1], 45f, 20f);
+						SwitchController.Instance.RegisterTrainPassing(this, junc, trailingBogie, subPath.Tracks[i + 1], 45f, 20f);
 					}
 					continue;
 				}
@@ -12731,12 +12731,12 @@ namespace AITraffic.Driver
 					continue;
 				}
 
-				if (JunctionController.Instance.RequestJunctionAlignment(junc, reqBr, this, true)
-					&& JunctionController.Instance.TryLockJunction(junc, this, 45f))
+				if (SwitchController.Instance.RequestSwitchAlignment(junc, reqBr, this, true)
+					&& SwitchController.Instance.TryLockSwitch(junc, this, 45f))
 				{
 					if (dist < 45f && trailingBogie != null)
 					{
-						JunctionController.Instance.RegisterTrainPassing(this, junc, trailingBogie, subPath.Tracks[i + 1], 45f, 20f);
+						SwitchController.Instance.RegisterTrainPassing(this, junc, trailingBogie, subPath.Tracks[i + 1], 45f, 20f);
 					}
 				}
 				else
@@ -13023,9 +13023,9 @@ namespace AITraffic.Driver
 				if (_runAroundBlockedTimer >= 30f && _workerBlockedAlertCooldown <= 0f && !_hasPendingWorkerBlockedAlert)
 				{
 					_precalculatedWorkerBypassPath = null;
-					_hasPrecalculatedWorkerTrailingSiding = false;
-					_precalculatedWorkerSidingSwitch = null;
-					_precalculatedWorkerSidingTrack = null;
+					_hasPrecalculatedWorkerPassingLoop = false;
+					_precalculatedWorkerLoopSwitch = null;
+					_precalculatedWorkerLoopTrack = null;
 					_hasPendingWorkerBlockedAlert = true;
 					_workerBlockedReason = reason;
 					ReleaseYieldableTurnaroundLocks();
@@ -13037,9 +13037,9 @@ namespace AITraffic.Driver
 				if (_reverseShoveBlockedTimer >= 30f && _workerBlockedAlertCooldown <= 0f && !_hasPendingWorkerBlockedAlert)
 				{
 					_precalculatedWorkerBypassPath = null;
-					_hasPrecalculatedWorkerTrailingSiding = false;
-					_precalculatedWorkerSidingSwitch = null;
-					_precalculatedWorkerSidingTrack = null;
+					_hasPrecalculatedWorkerPassingLoop = false;
+					_precalculatedWorkerLoopSwitch = null;
+					_precalculatedWorkerLoopTrack = null;
 					_hasPendingWorkerBlockedAlert = true;
 					_workerBlockedReason = reason;
 					ReleaseYieldableTurnaroundLocks();
@@ -13051,7 +13051,7 @@ namespace AITraffic.Driver
 		{
 			if (junc == null) return true;
 			TrainCar occCar;
-			if (JunctionController.IsJunctionPhysicallyOccupied(junc, out occCar, _trainCar.trainset, RunAroundParkedTrainset))
+			if (SwitchController.IsSwitchPhysicallyOccupied(junc, out occCar, _trainCar.trainset, RunAroundParkedTrainset))
 			{
 				return false;
 			}
@@ -13196,12 +13196,12 @@ namespace AITraffic.Driver
 					float deadEndDist = endsInDeadEnd ? pocketEndDist : float.PositiveInfinity;
 					bool blocked = (switchDenied && unalignedDist <= 20f) || (hasObs && obsDist <= 25f);
 
-					if (IsAnyLocoSetCarPastJunctionInPath(_runAroundPlan.AdvancePath, _runAroundPlan.FrontJunction, _runAroundPlan.FrontPocketTrack))
+					if (IsAnyLocoSetCarPastJunctionInPath(_runAroundPlan.AdvancePath, _runAroundPlan.FrontSwitch, _runAroundPlan.FrontPocketTrack))
 					{
 						_runAroundPassedFrontThroat = true;
 					}
-					RailTrack trackBeforeFrontJunc = FindTrackBeforeJunctionInPath(_runAroundPlan.AdvancePath, _runAroundPlan.FrontJunction, _runAroundPlan.ConsistFrontTrack);
-					bool clearedThroat = _runAroundPassedFrontThroat && HasLocoSetClearedJunction(_runAroundPlan.FrontJunction, 22f, trackBeforeFrontJunc);
+					RailTrack trackBeforeFrontJunc = FindTrackBeforeJunctionInPath(_runAroundPlan.AdvancePath, _runAroundPlan.FrontSwitch, _runAroundPlan.ConsistFrontTrack);
+					bool clearedThroat = _runAroundPassedFrontThroat && HasLocoSetClearedJunction(_runAroundPlan.FrontSwitch, 22f, trackBeforeFrontJunc);
 
 					bool alertBlocked = false;
 					string alertReason = null;
@@ -13217,9 +13217,9 @@ namespace AITraffic.Driver
 								alertBlocked = true;
 								alertReason = "Run-around front pocket too short to clear throat";
 							}
-							else if (_runAroundPlan.FrontJunction != null && JunctionController.Instance != null
-								&& (!JunctionController.Instance.RequestJunctionAlignment(_runAroundPlan.FrontJunction, _runAroundPlan.FrontLoopBranch, this, true)
-									|| !JunctionController.Instance.TryLockJunction(_runAroundPlan.FrontJunction, this, 45f)))
+							else if (_runAroundPlan.FrontSwitch != null && SwitchController.Instance != null
+								&& (!SwitchController.Instance.RequestSwitchAlignment(_runAroundPlan.FrontSwitch, _runAroundPlan.FrontLoopBranch, this, true)
+									|| !SwitchController.Instance.TryLockSwitch(_runAroundPlan.FrontSwitch, this, 45f)))
 							{
 								alertBlocked = true;
 								alertReason = "Run-around front throat switch locked/occupied";
@@ -13276,15 +13276,15 @@ namespace AITraffic.Driver
 					float deadEndDist = endsInDeadEnd ? pocketEndDist : float.PositiveInfinity;
 					bool blocked = (switchDenied && unalignedDist <= 20f) || (hasObs && obsDist <= 25f);
 
-					if (IsAnyLocoSetCarPastJunctionInPath(_runAroundPlan.LoopPath, _runAroundPlan.RearJunction, _runAroundPlan.RearPocketTrack))
+					if (IsAnyLocoSetCarPastJunctionInPath(_runAroundPlan.LoopPath, _runAroundPlan.RearSwitch, _runAroundPlan.RearPocketTrack))
 					{
 						_runAroundPassedRearThroat = true;
 					}
 					RailTrack fallbackPrevLoop = (_runAroundPlan.LoopPath != null && _runAroundPlan.LoopPath.Tracks != null && _runAroundPlan.LoopPath.Tracks.Count >= 2)
 						? _runAroundPlan.LoopPath.Tracks[_runAroundPlan.LoopPath.Tracks.Count - 2]
 						: null;
-					RailTrack trackBeforeRearJunc = FindTrackBeforeJunctionInPath(_runAroundPlan.LoopPath, _runAroundPlan.RearJunction, fallbackPrevLoop);
-					bool clearedRearSwitch = _runAroundPassedRearThroat && HasLocoSetClearedJunction(_runAroundPlan.RearJunction, 22f, trackBeforeRearJunc);
+					RailTrack trackBeforeRearJunc = FindTrackBeforeJunctionInPath(_runAroundPlan.LoopPath, _runAroundPlan.RearSwitch, fallbackPrevLoop);
+					bool clearedRearSwitch = _runAroundPassedRearThroat && HasLocoSetClearedJunction(_runAroundPlan.RearSwitch, 22f, trackBeforeRearJunc);
 
 					bool alertBlocked = false;
 					string alertReason = null;
@@ -13300,9 +13300,9 @@ namespace AITraffic.Driver
 								alertBlocked = true;
 								alertReason = "Run-around rear pocket too short to clear switch";
 							}
-							else if (_runAroundPlan.RearJunction != null && JunctionController.Instance != null
-								&& (!JunctionController.Instance.RequestJunctionAlignment(_runAroundPlan.RearJunction, _runAroundPlan.RearConsistBranch, this, true)
-									|| !JunctionController.Instance.TryLockJunction(_runAroundPlan.RearJunction, this, 45f)))
+							else if (_runAroundPlan.RearSwitch != null && SwitchController.Instance != null
+								&& (!SwitchController.Instance.RequestSwitchAlignment(_runAroundPlan.RearSwitch, _runAroundPlan.RearConsistBranch, this, true)
+									|| !SwitchController.Instance.TryLockSwitch(_runAroundPlan.RearSwitch, this, 45f)))
 							{
 								alertBlocked = true;
 								alertReason = "Run-around rear throat switch locked/occupied";
@@ -13446,7 +13446,7 @@ namespace AITraffic.Driver
 						if (switchDenied && unalignedDist <= 20f)
 						{
 							ApplyTurnaroundDriveControl(rev, 0f, dt, false);
-							RaiseTurnaroundBlockedAlertIfNeeded(dt, CurrentSpeedKmh < 0.5f, "Switchback turnout unaligned/locked during coupling approach");
+							RaiseTurnaroundBlockedAlertIfNeeded(dt, CurrentSpeedKmh < 0.5f, "Switchback switch unaligned/locked during coupling approach");
 							break;
 						}
 					}
@@ -13609,13 +13609,13 @@ namespace AITraffic.Driver
 
 					SetLockedPullingReverser(newPullingReverser);
 					// CRITICAL INVARIANT [AIE-03, WRK-13]: Hold train air brakes into EngineState.Idle so normal hill-start
-					// equilibrium launch engages cleanly without rolling backwards on graded sidings.
+					// equilibrium launch engages cleanly without rolling backwards on graded tracks.
 					_commandedThrottle = 0f;
 					_rampThrottle = 0f;
 					_commandedTrainBrake = 1f;
 					_currentTrainBrake = 1f;
 					_commandedIndependentBrake = (ConsistCarCount <= 1 && CurrentSpeedKmh < 0.2f) ? 1f : 0f;
-					_isShuntingMode = true;
+					_isOnSightShuntingMode = true;
 					_isSelfBlockedShunting = false;
 					State = EngineState.Idle;
 
@@ -13624,7 +13624,7 @@ namespace AITraffic.Driver
 
 					if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 					{
-						Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Run-Around '{0}' complete! Departing forward in Slow Shunting Mode toward '{1}'.",
+						Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Run-Around '{0}' complete! Departing forward in On-Sight Shunting Mode toward '{1}'.",
 							LocoId, DestinationStationName));
 					}
 					break;
@@ -13639,7 +13639,7 @@ namespace AITraffic.Driver
 			{
 				TrainCar occCar;
 				// CRITICAL INVARIANT [JNC-03, AIE-12]: Pass _trainCar.trainset so approaching/departing self in 7..35m frog zone doesn't false-block
-				if (JunctionController.IsJunctionPhysicallyOccupied(junc, out occCar, _trainCar.trainset))
+				if (SwitchController.IsSwitchPhysicallyOccupied(junc, out occCar, _trainCar.trainset))
 				{
 					return false;
 				}
@@ -13677,12 +13677,12 @@ namespace AITraffic.Driver
 		}
 
 		/// <summary>
-		/// Verifies no car in the consist has a bogie within 10.0m of FrontJunction/RearJunction or straddling them.
+		/// Verifies no car in the consist has a bogie within 10.0m of FrontSwitch/RearSwitch or straddling them.
 		/// </summary>
 		public static bool AreConsistBogiesClearOfRunAroundSwitches(List<TrainCar> consist, RunAroundPlan plan)
 		{
 			if (consist == null || plan == null) return true;
-			Junction[] checks = new Junction[] { plan.FrontJunction, plan.RearJunction };
+			Junction[] checks = new Junction[] { plan.FrontSwitch, plan.RearSwitch };
 			for (int j = 0; j < checks.Length; j++)
 			{
 				var junc = checks[j];
@@ -13696,8 +13696,8 @@ namespace AITraffic.Driver
 					if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, junc.position) < 10.0f)
 						return false;
 					if (c.FrontBogie != null && c.RearBogie != null && c.FrontBogie.track != c.RearBogie.track
-						&& JunctionController.IsTrackPartOfJunction(junc, c.FrontBogie.track)
-						&& JunctionController.IsTrackPartOfJunction(junc, c.RearBogie.track))
+						&& SwitchController.IsTrackPartOfSwitch(junc, c.FrontBogie.track)
+						&& SwitchController.IsTrackPartOfSwitch(junc, c.RearBogie.track))
 						return false;
 				}
 			}
@@ -13746,15 +13746,15 @@ namespace AITraffic.Driver
 					float deadEndDist = endsInDeadEnd ? pathEndDist : float.PositiveInfinity;
 					bool blocked = (switchDenied && unalignedDist <= 25f) || (hasObs && obsDist <= 25f);
 
-					// Option B (ReverseShoveToLoop): enforce stop margin before far PostShoveRunAround.RearJunction so consist doesn't foul < 10m
+					// Option B (ReverseShoveToLoop): enforce stop margin before far PostShoveRunAround.RearSwitch so consist doesn't foul < 10m
 					float farRearJuncMargin = float.PositiveInfinity;
-					if (_reverseShovePlan.EndsInRunAround && _reverseShovePlan.PostShoveRunAround != null && _reverseShovePlan.PostShoveRunAround.RearJunction != null)
+					if (_reverseShovePlan.EndsInRunAround && _reverseShovePlan.PostShoveRunAround != null && _reverseShovePlan.PostShoveRunAround.RearSwitch != null)
 					{
 						TrainCar leadC, trailC;
 						Bogie leadB, trailB;
 						ResolveTurnaroundLeadingAndTrailingCars(shoveRev, out leadC, out leadB, out trailC, out trailB);
 						Vector3 leadPos = (leadB != null) ? leadB.transform.position : leadC.transform.position;
-						float distToFarJunc = Vector3.Distance(leadPos, _reverseShovePlan.PostShoveRunAround.RearJunction.position);
+						float distToFarJunc = Vector3.Distance(leadPos, _reverseShovePlan.PostShoveRunAround.RearSwitch.position);
 						farRearJuncMargin = Mathf.Max(0f, distToFarJunc - 14f);
 					}
 
@@ -13813,7 +13813,7 @@ namespace AITraffic.Driver
 					}
 					else
 					{
-						// Strict <= 15 km/h Slow Shunting Reverse Shove cap with smooth deceleration ramps
+						// Strict <= 15 km/h On-Sight Shunting Reverse Shove cap with smooth deceleration ramps
 						float targetSpd = _reverseShoveReachedStem ? 7f : 15f;
 						float stopMargin = Mathf.Min(
 							switchDenied ? Mathf.Max(0f, unalignedDist - 15f) : float.PositiveInfinity,
@@ -13859,10 +13859,10 @@ namespace AITraffic.Driver
 						break;
 					}
 
-					if (_reverseShovePlan.TurnaroundSwitch != null && JunctionController.Instance != null)
+					if (_reverseShovePlan.TurnaroundSwitch != null && SwitchController.Instance != null)
 					{
-						if (!JunctionController.Instance.RequestJunctionAlignment(_reverseShovePlan.TurnaroundSwitch, _reverseShovePlan.ForwardBranch, this, true)
-							|| !JunctionController.Instance.TryLockJunction(_reverseShovePlan.TurnaroundSwitch, this, 45f))
+						if (!SwitchController.Instance.RequestSwitchAlignment(_reverseShovePlan.TurnaroundSwitch, _reverseShovePlan.ForwardBranch, this, true)
+							|| !SwitchController.Instance.TryLockSwitch(_reverseShovePlan.TurnaroundSwitch, this, 45f))
 						{
 							RaiseTurnaroundBlockedAlertIfNeeded(dt, true, "Turnaround switch locked or occupied");
 							break;
@@ -13893,7 +13893,7 @@ namespace AITraffic.Driver
 					_commandedTrainBrake = 1f;
 					_currentTrainBrake = 1f;
 					_commandedIndependentBrake = (ConsistCarCount <= 1 && CurrentSpeedKmh < 0.2f) ? 1f : 0f;
-					_isShuntingMode = true;
+					_isOnSightShuntingMode = true;
 					_isSelfBlockedShunting = false;
 					State = EngineState.Idle;
 
@@ -13902,7 +13902,7 @@ namespace AITraffic.Driver
 
 					if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 					{
-						Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Reverse Shove '{0}' complete! Pulling forward in Slow Shunting Mode toward '{1}'.",
+						Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Reverse Shove '{0}' complete! Pulling forward in On-Sight Shunting Mode toward '{1}'.",
 							LocoId, DestinationStationName));
 					}
 					break;
@@ -13916,7 +13916,7 @@ namespace AITraffic.Driver
 
 		/// <summary>
 		/// Initiates an autonomous rear-cut consist set-out of <paramref name="cutCount"/> trailing cars
-		/// on the arrived intermediate siding. Validates head-end traction topology via coupler-chain walk.
+		/// on the arrived intermediate Yard Track. Validates head-end traction topology via coupler-chain walk.
 		/// </summary>
 		public bool InitiateConsistSetOut(int cutCount, RailTrack destTrack)
 		{
@@ -13937,7 +13937,7 @@ namespace AITraffic.Driver
 			Coupler firstWagonCoupler;
 			TrainCar tailWagon;
 			Coupler tailFreeCoupler;
-			if (!TryExtractHeadEndLocoSet(_trainCar, locoSet, orderedWagons, out locoUncoupleCoupler, out firstWagonCoupler, out tailWagon, out tailFreeCoupler))
+			if (!TryExtractHeadEndTractionSet(_trainCar, locoSet, orderedWagons, out locoUncoupleCoupler, out firstWagonCoupler, out tailWagon, out tailFreeCoupler))
 			{
 				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
 				{
@@ -14021,7 +14021,7 @@ namespace AITraffic.Driver
 			_setOutKeepCoupler = keepCoupler;
 			_setOutDropCoupler = dropCoupler;
 
-			// CRITICAL INVARIANT [AIE-22, AIE-23, WRK-14]: Unlatch terminal park so UpdatePlayerCoPilotHandover & ExecuteControlOutputs run,
+			// CRITICAL INVARIANT [AIE-22, AIE-23, WRK-14]: Unlatch terminal park so UpdatePlayerTakeover & ExecuteControlOutputs run,
 			// hold service+independent brakes (never clamping independent brake while moving per [AIE-03]), and arm the 3.0s Co-Pilot grace window.
 			_parkedStateLatched = false;
 			if (_dm3Controller != null && _dm3Controller.IsDM3)
@@ -14050,9 +14050,9 @@ namespace AITraffic.Driver
 			}
 			BeginWorkerCoPilotSession();
 
-			if (JunctionController.Instance != null)
+			if (SwitchController.Instance != null)
 			{
-				JunctionController.Instance.ReleaseAllLocksFor(this);
+				SwitchController.Instance.ReleaseAllLocksFor(this);
 			}
 
 			if (Main.ModEntry != null && Main.ModEntry.Logger != null)
@@ -14064,11 +14064,11 @@ namespace AITraffic.Driver
 		}
 
 		/// <summary>
-		/// Precision siding clearance check: verifies every dropped car bogie rests on the set-out track
-		/// and clears both the siding entry switch (7m blade + 35m frog zone) and exit switch blades.
+		/// Precision Yard Track clearance check: verifies every dropped car bogie rests on the set-out track
+		/// and clears both the Yard Track entry switch (7m blade + 35m frog zone) and exit switch blades.
 		/// </summary>
-		// CRITICAL INVARIANT [WRK-14]: Never uncouple a trailing cut while any dropped car overhangs the approach track or fouls the siding entry/exit switch.
-		private bool AreSetOutCarsClearOfSidingSwitches(out string blockReason)
+		// CRITICAL INVARIANT [WRK-14]: Never uncouple a trailing cut while any dropped car overhangs the approach track or fouls the Yard Track entry/exit switch.
+		private bool AreSetOutCarsClearOfTrackSwitches(out string blockReason)
 		{
 			blockReason = string.Empty;
 			if (_setOutDroppedCars.Count == 0)
@@ -14097,11 +14097,11 @@ namespace AITraffic.Driver
 				if (entryJunction != null)
 				{
 					TrainCar occCar;
-					if (JunctionController.IsJunctionPhysicallyOccupied(entryJunction, out occCar, null)
+					if (SwitchController.IsSwitchPhysicallyOccupied(entryJunction, out occCar, null)
 						&& occCar != null
 						&& (_setOutDroppedCars.Contains(occCar) || (_trainCar != null && _trainCar.trainset != null && occCar.trainset == _trainCar.trainset)))
 					{
-						blockReason = "Set-out cut fouls siding entry switch — nudge forward in Co-Pilot";
+						blockReason = "Set-out cut fouls Yard Track entry switch — nudge forward in Co-Pilot";
 						return false;
 					}
 					Vector3 entryPos = entryJunction.position;
@@ -14112,7 +14112,7 @@ namespace AITraffic.Driver
 						if ((car.FrontBogie != null && Vector3.Distance(car.FrontBogie.transform.position, entryPos) < 10.0f)
 							|| (car.RearBogie != null && Vector3.Distance(car.RearBogie.transform.position, entryPos) < 10.0f))
 						{
-							blockReason = "Set-out cut fouls siding entry switch — nudge forward in Co-Pilot";
+							blockReason = "Set-out cut fouls Yard Track entry switch — nudge forward in Co-Pilot";
 							return false;
 						}
 					}
@@ -14128,7 +14128,7 @@ namespace AITraffic.Driver
 						if ((car.FrontBogie != null && Vector3.Distance(car.FrontBogie.transform.position, exitPos) < 10.0f)
 							|| (car.RearBogie != null && Vector3.Distance(car.RearBogie.transform.position, exitPos) < 10.0f))
 						{
-							blockReason = "Set-out cut fouls siding exit switch";
+							blockReason = "Set-out cut fouls Yard Track exit switch";
 							return false;
 						}
 					}
@@ -14188,9 +14188,9 @@ namespace AITraffic.Driver
 						break;
 					}
 
-					// Precision siding clearance check: refuse to uncouple while dropped cut fouls siding switch
+					// Precision Yard Track clearance check: refuse to uncouple while dropped cut fouls Yard Track switch
 					string clearanceReason;
-					if (!AreSetOutCarsClearOfSidingSwitches(out clearanceReason))
+					if (!AreSetOutCarsClearOfTrackSwitches(out clearanceReason))
 					{
 						_setOutStageTimer = 0f;
 						if (!_setOutClearanceBlockedNotified && _workerBlockedAlertCooldown <= 0f)
@@ -14199,7 +14199,7 @@ namespace AITraffic.Driver
 							_hasPendingWorkerBlockedAlert = true;
 							_workerBlockedReason = clearanceReason;
 							_precalculatedWorkerBypassPath = null;
-							_hasPrecalculatedWorkerTrailingSiding = false;
+							_hasPrecalculatedWorkerPassingLoop = false;
 							if (WorkerManager.Instance != null)
 							{
 								WorkerManager.Instance.NotifyWorkerSetOutClearanceBlocked(this, clearanceReason);
@@ -14249,7 +14249,7 @@ namespace AITraffic.Driver
 							_hasPendingWorkerBlockedAlert = true;
 							_workerBlockedReason = "Set-out uncoupling failed";
 							_precalculatedWorkerBypassPath = null;
-							_hasPrecalculatedWorkerTrailingSiding = false;
+							_hasPrecalculatedWorkerPassingLoop = false;
 							if (WorkerManager.Instance != null)
 							{
 								WorkerManager.Instance.NotifyWorkerSetOutClearanceBlocked(this, _workerBlockedReason);
@@ -14381,9 +14381,9 @@ namespace AITraffic.Driver
 				ApplyHandbrakesToCars(_setOutDroppedCars, 0f);
 			}
 			ClearSetOutState();
-			if (JunctionController.Instance != null)
+			if (SwitchController.Instance != null)
 			{
-				JunctionController.Instance.ReleaseAllLocksFor(this);
+				SwitchController.Instance.ReleaseAllLocksFor(this);
 			}
 			return hadUncoupledCut;
 		}
@@ -14404,9 +14404,9 @@ namespace AITraffic.Driver
 			_setOutDropCoupler = null;
 		}
 
-		public static bool TryGetJunctionBetweenTracks(RailTrack trackA, RailTrack trackB, out Junction junction, out byte requiredBranch)
+		public static bool TryGetSwitchBetweenTracks(RailTrack trackA, RailTrack trackB, out Junction junction, out byte requiredBranch)
 		{
-			return SignalRegistry.TryGetJunctionBetweenTracks(trackA, trackB, out junction, out requiredBranch);
+			return SignalRegistry.TryGetSwitchBetweenTracks(trackA, trackB, out junction, out requiredBranch);
 		}
 	}
 }

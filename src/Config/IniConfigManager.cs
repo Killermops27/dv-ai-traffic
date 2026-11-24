@@ -39,7 +39,7 @@ namespace AITraffic.Config
         public float SlipCutFactor = 0.6f;
         public float MaxGradeClimbSpeedKmh = 40.0f;
         public float MaxGradeDescendSpeedKmh = 30.0f;
-        public float HillStartBrakeHoldSeconds = 3.0f;
+        public float HillLaunchBrakeHoldSeconds = 3.0f;
     }
 
     /// <summary>
@@ -49,17 +49,17 @@ namespace AITraffic.Config
     {
         public float DeadlockTimeoutSeconds = 300.0f;
         public float SwitchBladeZoneMeters = 7.0f;
-        public float SidingClearanceBufferMeters = 25.0f;
+        public float TrackClearanceBufferMeters = 25.0f;
         public float StationWakeUpRadius = 1200.0f;
         public float StationOuterRadius = 1600.0f;
     }
 
     /// <summary>
-    /// Configuration settings for AI worker hiring fees and billing rates.
+    /// Configuration settings for Worker Train Dispatch Fees, billing rates, and Co-Pilot Standby hotkey.
     /// </summary>
     public class EconomyConfig
     {
-        public double DriverBaseFee = 300.0;
+        public double DispatchBaseFee = 300.0;
         public double PerMeterRate = 0.06;
         public double PerTonRate = 0.35;
         public string CoPilotResumeHotkey = "Ctrl+A";
@@ -82,7 +82,7 @@ namespace AITraffic.Config
     }
 
     /// <summary>
-    /// Configuration settings for consist lighting and End-of-Train (EOT) markers.
+    /// Configuration settings for Consist lighting and EOT Markers.
     /// </summary>
     public class LightingConfig
     {
@@ -304,7 +304,15 @@ namespace AITraffic.Config
             Physics.SlipCutFactor = GetFloat(sec, "SlipCutFactor", Physics.SlipCutFactor);
             Physics.MaxGradeClimbSpeedKmh = GetFloat(sec, "MaxGradeClimbSpeedKmh", Physics.MaxGradeClimbSpeedKmh);
             Physics.MaxGradeDescendSpeedKmh = GetFloat(sec, "MaxGradeDescendSpeedKmh", Physics.MaxGradeDescendSpeedKmh);
-            Physics.HillStartBrakeHoldSeconds = GetFloat(sec, "HillStartBrakeHoldSeconds", Physics.HillStartBrakeHoldSeconds);
+            Dictionary<string, string> physicsKeys;
+            if (_rawSections.TryGetValue(sec, out physicsKeys) && physicsKeys.ContainsKey("HillLaunchBrakeHoldSeconds"))
+            {
+                Physics.HillLaunchBrakeHoldSeconds = GetFloat(sec, "HillLaunchBrakeHoldSeconds", Physics.HillLaunchBrakeHoldSeconds);
+            }
+            else
+            {
+                Physics.HillLaunchBrakeHoldSeconds = GetFloat(sec, "HillStartBrakeHoldSeconds", Physics.HillLaunchBrakeHoldSeconds);
+            }
         }
 
         private void MapDispatcherSection()
@@ -312,7 +320,15 @@ namespace AITraffic.Config
             const string sec = "Dispatcher";
             Dispatcher.DeadlockTimeoutSeconds = GetFloat(sec, "DeadlockTimeoutSeconds", Dispatcher.DeadlockTimeoutSeconds);
             Dispatcher.SwitchBladeZoneMeters = GetFloat(sec, "SwitchBladeZoneMeters", Dispatcher.SwitchBladeZoneMeters);
-            Dispatcher.SidingClearanceBufferMeters = GetFloat(sec, "SidingClearanceBufferMeters", Dispatcher.SidingClearanceBufferMeters);
+            Dictionary<string, string> dispatcherKeys;
+            if (_rawSections.TryGetValue(sec, out dispatcherKeys) && dispatcherKeys.ContainsKey("TrackClearanceBufferMeters"))
+            {
+                Dispatcher.TrackClearanceBufferMeters = GetFloat(sec, "TrackClearanceBufferMeters", Dispatcher.TrackClearanceBufferMeters);
+            }
+            else
+            {
+                Dispatcher.TrackClearanceBufferMeters = GetFloat(sec, "SidingClearanceBufferMeters", Dispatcher.TrackClearanceBufferMeters);
+            }
             Dispatcher.StationWakeUpRadius = GetFloat(sec, "StationWakeUpRadius", Dispatcher.StationWakeUpRadius);
             Dispatcher.StationOuterRadius = GetFloat(sec, "StationOuterRadius", Dispatcher.StationOuterRadius);
         }
@@ -320,7 +336,15 @@ namespace AITraffic.Config
         private void MapEconomySection()
         {
             const string sec = "Economy";
-            Economy.DriverBaseFee = GetDouble(sec, "DriverBaseFee", Economy.DriverBaseFee);
+            Dictionary<string, string> economyKeys;
+            if (_rawSections.TryGetValue(sec, out economyKeys) && economyKeys.ContainsKey("DispatchBaseFee"))
+            {
+                Economy.DispatchBaseFee = GetDouble(sec, "DispatchBaseFee", Economy.DispatchBaseFee);
+            }
+            else
+            {
+                Economy.DispatchBaseFee = GetDouble(sec, "DriverBaseFee", Economy.DispatchBaseFee);
+            }
             Economy.PerMeterRate = GetDouble(sec, "PerMeterRate", Economy.PerMeterRate);
             Economy.PerTonRate = GetDouble(sec, "PerTonRate", Economy.PerTonRate);
             Economy.CoPilotResumeHotkey = GetString(sec, "CoPilotResumeHotkey", Economy.CoPilotResumeHotkey);
@@ -522,63 +546,63 @@ namespace AITraffic.Config
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "ThrottleKi = {0:F4}", Physics.ThrottleKi));
             sb.AppendLine("; Derivative gain for throttle PID controller (default: 0.04)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "ThrottleKd = {0:F4}", Physics.ThrottleKd));
-            sb.AppendLine("; Proportional gain for train brake PID controller (default: 0.14)");
+            sb.AppendLine("; Proportional gain for Train Brake PID controller (default: 0.14)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "BrakeKp = {0:F4}", Physics.BrakeKp));
-            sb.AppendLine("; Integral gain for train brake PID controller (default: 0.02)");
+            sb.AppendLine("; Integral gain for Train Brake PID controller (default: 0.02)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "BrakeKi = {0:F4}", Physics.BrakeKi));
-            sb.AppendLine("; Derivative gain for train brake PID controller (default: 0.05)");
+            sb.AppendLine("; Derivative gain for Train Brake PID controller (default: 0.05)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "BrakeKd = {0:F4}", Physics.BrakeKd));
             sb.AppendLine("; Service braking curve deceleration multiplier (default: 1.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "DecelerationMultiplier = {0:F2}", Physics.DecelerationMultiplier));
             sb.AppendLine("; Service deceleration multiplier applied during rain/wet track conditions (default: 0.60)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "WetDecelerationMultiplier = {0:F2}", Physics.WetDecelerationMultiplier));
-            sb.AppendLine("; Active Wheel Slide Protection (WSP / anti-skid brake venting and auto-sanding) (default: true)");
+            sb.AppendLine("; Active Wheel Slide Protection (WSP) (anti-skid brake venting and auto-sanding) (default: true)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "EnableWheelSlideProtection = {0}", Physics.EnableWheelSlideProtection ? "true" : "false"));
-            sb.AppendLine("; Maximum service train brake pipe reduction in wet weather without sand (default: 0.55)");
+            sb.AppendLine("; Maximum service Train Brake pipe reduction in wet weather without sand (default: 0.55)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "MaxWetServiceBrakeDemand = {0:F2}", Physics.MaxWetServiceBrakeDemand));
-            sb.AppendLine("; Minimum traction authority floor during active wheel slip (0.20 to 0.80, default: 0.60)");
+            sb.AppendLine("; Minimum traction authority floor during active Wheel Slip (0.20 to 0.80, default: 0.60)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "SlipCutFactor = {0:F2}", Physics.SlipCutFactor));
             sb.AppendLine("; Maximum allowed speed when climbing steep uphill grades in km/h (default: 40.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "MaxGradeClimbSpeedKmh = {0:F1}", Physics.MaxGradeClimbSpeedKmh));
             sb.AppendLine("; Maximum allowed speed when descending steep downhill grades in km/h (default: 30.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "MaxGradeDescendSpeedKmh = {0:F1}", Physics.MaxGradeDescendSpeedKmh));
-            sb.AppendLine("; Independent/train brake holding duration in seconds during hill starts (default: 3.0)");
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "HillStartBrakeHoldSeconds = {0:F1}", Physics.HillStartBrakeHoldSeconds));
+            sb.AppendLine("; Independent Brake / Train Brake holding duration in seconds during a Hill Launch (default: 3.0)");
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "HillLaunchBrakeHoldSeconds = {0:F1}", Physics.HillLaunchBrakeHoldSeconds));
             sb.AppendLine();
 
             // [Dispatcher]
             sb.AppendLine("[Dispatcher]");
-            sb.AppendLine("; Inactivity timeout before stuck/deadlocked AI train emergency despawn in seconds (default: 300.0)");
+            sb.AppendLine("; Inactivity timeout before Ambient Train Deadlock Despawn in seconds (Worker Trains exempt; default: 300.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "DeadlockTimeoutSeconds = {0:F1}", Dispatcher.DeadlockTimeoutSeconds));
-            sb.AppendLine("; Switch blade safety margin in meters around movable switch points (default: 7.0)");
+            sb.AppendLine("; Switch Blade Zone safety margin in meters around movable switch points (default: 7.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "SwitchBladeZoneMeters = {0:F1}", Dispatcher.SwitchBladeZoneMeters));
-            sb.AppendLine("; Clearance buffer in meters required beyond consist length for siding reservation (default: 25.0)");
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "SidingClearanceBufferMeters = {0:F1}", Dispatcher.SidingClearanceBufferMeters));
-            sb.AppendLine("; Station procedural job generation wake-up inner radius in meters (default: 1200.0)");
+            sb.AppendLine("; Clearance buffer in meters required beyond Consist length for Yard Track / Passing Loop reservation (default: 25.0)");
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "TrackClearanceBufferMeters = {0:F1}", Dispatcher.TrackClearanceBufferMeters));
+            sb.AppendLine("; Station Wake-Up inner radius for procedural Job generation in meters (default: 1200.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "StationWakeUpRadius = {0:F1}", Dispatcher.StationWakeUpRadius));
-            sb.AppendLine("; Station outer hysteresis radius for job protection and clean reset in meters (default: 1600.0)");
+            sb.AppendLine("; Station outer hysteresis radius for Job protection and clean reset in meters (default: 1600.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "StationOuterRadius = {0:F1}", Dispatcher.StationOuterRadius));
             sb.AppendLine();
 
             // [Economy]
             sb.AppendLine("[Economy]");
-            sb.AppendLine("; Flat base fee for hiring an AI driver in dollars (default: 300.00)");
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "DriverBaseFee = {0:F2}", Economy.DriverBaseFee));
+            sb.AppendLine("; Flat base Dispatch Fee for dispatching a Worker Train in dollars (default: 300.00)");
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "DispatchBaseFee = {0:F2}", Economy.DispatchBaseFee));
             sb.AppendLine("; Distance rate per route meter in dollars ($0.06/m = $60/km, default: 0.06)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "PerMeterRate = {0:F4}", Economy.PerMeterRate));
-            sb.AppendLine("; Mass surcharge per ton of consist weight in dollars ($0.35/ton = $35/100t, default: 0.35)");
+            sb.AppendLine("; Mass surcharge per ton of Consist weight in dollars ($0.35/ton = $35/100t, default: 0.35)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "PerTonRate = {0:F4}", Economy.PerTonRate));
-            sb.AppendLine("; Hotkey to re-engage AI Co-Pilot after taking manual control in cab (default: Ctrl+A)");
+            sb.AppendLine("; Hotkey to resume from Co-Pilot Standby after Player Takeover in cab (default: Ctrl+A)");
             sb.AppendLine(string.Format("CoPilotResumeHotkey = {0}", !string.IsNullOrEmpty(Economy.CoPilotResumeHotkey) ? Economy.CoPilotResumeHotkey : "Ctrl+A"));
             sb.AppendLine();
 
             // [Consists]
             sb.AppendLine("[Consists]");
-            sb.AppendLine("; Minimum number of cars for freight consists (default: 3)");
+            sb.AppendLine("; Minimum number of cars for Ambient Train freight Consists (default: 3)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "MinCars = {0}", Consists.MinCars));
-            sb.AppendLine("; Maximum number of cars for freight consists (default: 20)");
+            sb.AppendLine("; Maximum number of cars for Ambient Train freight Consists (default: 20)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "MaxCars = {0}", Consists.MaxCars));
-            sb.AppendLine("; Relative engine spawning selection weights (0.0 to 1.0)");
+            sb.AppendLine("; Relative locomotive spawning selection weights (0.0 to 1.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "WeightDE2 = {0:F2}", Consists.WeightDE2));
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "WeightDH4 = {0:F2}", Consists.WeightDH4));
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "WeightDE6 = {0:F2}", Consists.WeightDE6));
@@ -591,11 +615,11 @@ namespace AITraffic.Config
             sb.AppendLine("[Lighting]");
             sb.AppendLine("; Headlight operating mode: Automatic, AlwaysHigh, AlwaysLow, Off (default: Automatic)");
             sb.AppendLine(string.Format("Mode = {0}", Lighting.Mode));
-            sb.AppendLine("; Attach End-of-Train (EOT) marker lantern to rear freight cars and caboose (default: true)");
+            sb.AppendLine("; Attach EOT Marker flashing lantern to rear freight cars and caboose (default: true)");
             sb.AppendLine(string.Format("EOTMarker = {0}", Lighting.EOTMarker ? "true" : "false"));
-            sb.AppendLine("; EOT marker flash mode: true for ~1 Hz flashing, false for steady red light (default: true)");
+            sb.AppendLine("; EOT Marker flash mode: true for ~1 Hz flashing, false for steady red light (default: true)");
             sb.AppendLine(string.Format("EOTMarkerFlashing = {0}", Lighting.EOTMarkerFlashing ? "true" : "false"));
-            sb.AppendLine("; EOT flash frequency in Hertz (default: 1.0)");
+            sb.AppendLine("; EOT Marker flash frequency in Hertz (default: 1.0)");
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "EOTFlashRateHz = {0:F1}", Lighting.EOTFlashRateHz));
             sb.AppendLine("; Enable locomotive cab interior backlights and dome light at night (default: true)");
             sb.AppendLine(string.Format("CabLightingAtNight = {0}", Lighting.CabLightingAtNight ? "true" : "false"));

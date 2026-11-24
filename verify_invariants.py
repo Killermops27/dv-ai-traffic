@@ -74,21 +74,21 @@ MANDATORY_INVARIANTS = [
     {
         "tag": "JNC-01",
         "description": "Active Rear Bogie Clearance Monitoring Before Switch Release",
-        "expected_files": ["Navigation/JunctionController.cs"],
+        "expected_files": ["Navigation/SwitchController.cs"],
         "min_count": 1,
         "graveyard_ref": "GRAVEYARD.md Section 2 [JNC-01]"
     },
     {
         "tag": "JNC-04",
         "description": "Preserving Player Shunting Agency & Re-Entrancy Switch Lock Bypass",
-        "expected_files": ["Navigation/JunctionController.cs", "Compat/PlayerSwitchLockPatches.cs"],
+        "expected_files": ["Navigation/SwitchController.cs", "Compat/PlayerSwitchLockPatches.cs"],
         "min_count": 1,
         "graveyard_ref": "GRAVEYARD.md Section 2 [JNC-04]"
     },
     {
         "tag": "JNC-06",
         "description": "Station Throat Dwell Timeout Lock Release",
-        "expected_files": ["Navigation/JunctionController.cs"],
+        "expected_files": ["Navigation/SwitchController.cs"],
         "min_count": 1,
         "graveyard_ref": "GRAVEYARD.md Section 2 [JNC-06]"
     },
@@ -207,14 +207,14 @@ MANDATORY_INVARIANTS = [
     {
         "tag": "JNC-07",
         "description": "Clearance Monitor Entry Latch (HasEnteredSwitch) & Safe Discard",
-        "expected_files": ["Navigation/JunctionController.cs"],
+        "expected_files": ["Navigation/SwitchController.cs"],
         "min_count": 1,
         "graveyard_ref": "GRAVEYARD.md Section 2 [JNC-07]"
     },
     {
         "tag": "WRK-04",
         "description": "Completed Worker Consists Player Agency & Ghost Lock Teardown",
-        "expected_files": ["Navigation/JunctionController.cs", "Driver/AIEngineer.cs"],
+        "expected_files": ["Navigation/SwitchController.cs", "Driver/AIEngineer.cs"],
         "min_count": 2,
         "graveyard_ref": "GRAVEYARD.md Section 6 [WRK-04]"
     },
@@ -277,7 +277,7 @@ MANDATORY_INVARIANTS = [
     {
         "tag": "JNC-08",
         "description": "Non-Mutating Hover Preview vs. Actuation Yield in Player Switch Patches",
-        "expected_files": ["Compat/PlayerSwitchLockPatches.cs", "Navigation/JunctionController.cs"],
+        "expected_files": ["Compat/PlayerSwitchLockPatches.cs", "Navigation/SwitchController.cs"],
         "min_count": 4,
         "graveyard_ref": "GRAVEYARD.md Section 2 [JNC-08]"
     },
@@ -305,7 +305,7 @@ MANDATORY_INVARIANTS = [
     {
         "tag": "WRK-07",
         "description": "Pre-Teardown Pro-Rated Cancellation Refund & Multi-Leg Intermediate Engine Preservation",
-        "expected_files": ["Workers/AtoBHaulTask.cs", "Workers/WorkerManager.cs", "Driver/AIEngineer.cs"],
+        "expected_files": ["Workers/HaulTask.cs", "Workers/WorkerManager.cs", "Driver/AIEngineer.cs"],
         "min_count": 3,
         "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-07]"
     },
@@ -318,7 +318,7 @@ MANDATORY_INVARIANTS = [
     },
     {
         "tag": "WRK-09",
-        "description": "In-Cab Co-Pilot Touch-to-Yield (PlayerCoPilotStandby), Servo Suppression, Configurable Hotkey & Physical Resource Stall Capping",
+        "description": "In-Cab Co-Pilot Touch-to-Yield (CoPilotStandby), Servo Suppression, Configurable Hotkey & Physical Resource Stall Capping",
         "expected_files": ["Driver/AIEngineer.cs", "Config/IniConfigManager.cs"],
         "min_count": 5,
         "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-09]"
@@ -363,10 +363,10 @@ MANDATORY_INVARIANTS = [
         "description": "Autonomous Locomotive Run-Around & Bounded Slow Shunting Reverse Shove Protocol",
         "expected_files": [
             "Navigation/Pathfinder.cs",
-            "Navigation/JunctionController.cs",
+            "Navigation/SwitchController.cs",
             "Compat/ModCompatManager.cs",
             "Driver/AIEngineer.cs",
-            "Workers/AtoBHaulTask.cs",
+            "Workers/HaulTask.cs",
             "Workers/WorkerManager.cs",
             "Workers/Radio/WorkerRadioStates.cs"
         ],
@@ -388,7 +388,7 @@ MANDATORY_INVARIANTS = [
         "tag": "WRK-14",
         "description": "Intermediate Consist Set-Outs: Double-Ended Sidings, Precision Clearance Hold, Pneumatic Isolation & Immediate Detached-Cut Teardown",
         "expected_files": [
-            "Workers/AtoBHaulTask.cs",
+            "Workers/HaulTask.cs",
             "Driver/AILocomotiveLighting.cs",
             "Driver/AIEngineer.cs",
             "Workers/WorkerManager.cs",
@@ -401,8 +401,8 @@ MANDATORY_INVARIANTS = [
         "tag": "WRK-15",
         "description": "Diegetic Station Paperwork, Storage-Save Exclusion, Radio Sheet Activation & In-Flight Track Change",
         "expected_files": [
-            "Workers/Paperwork/WorkerItinerarySheet.cs",
-            "Workers/Paperwork/StationDispatchDeskManager.cs",
+            "Workers/Paperwork/ItinerarySheet.cs",
+            "Workers/Paperwork/DispatchConsoleManager.cs",
             "Workers/WorkerManager.cs",
             "Driver/AIEngineer.cs",
             "Workers/Radio/WorkerRadioStates.cs",
@@ -456,7 +456,7 @@ ANTI_PATTERNS = [
         "message": (
             "Suspect ghost car deletion heuristic 'playerSpawnedCar && preventDebtDisplay' detected (FLT-02).\n"
             "   This heuristic erroneously classifies museum demonstrator locomotives at City South as AI ghosts\n"
-            "   and deletes them. Use explicit AITrafficCarMarker or ModCompatManager.IsAmbientAITrain instead."
+            "   and deletes them. Use explicit AITrafficCarMarker or ModCompatManager.IsAmbientTrain instead."
         ),
         "graveyard_ref": "GRAVEYARD.md Section 5 [FLT-02]"
     },
@@ -898,9 +898,9 @@ def verify_v028_hotfix_guards(src_dir: Path) -> Tuple[bool, List[str]]:
             ai_eng_content = f.read()
 
         # AIE-09: UpdatePathAndJunctions guarded during off-route reverse
-        if "if (_offRouteReverseStage == OffRouteReverseStage.None)" not in ai_eng_content:
+        if "if (_offRouteRecoveryStage == OffRouteRecoveryStage.None)" not in ai_eng_content:
             err = (
-                f"{red('[FAIL]')} Missing '_offRouteReverseStage == OffRouteReverseStage.None' guard around UpdatePathAndJunctions in Driver/AIEngineer.cs\n"
+                f"{red('[FAIL]')} Missing '_offRouteRecoveryStage == OffRouteRecoveryStage.None' guard around UpdatePathAndJunctions in Driver/AIEngineer.cs\n"
                 f"       Reference: GRAVEYARD.md Section 1 [AIE-09]"
             )
             errors.append(err)
@@ -972,19 +972,19 @@ def verify_aie13_rgr08_guards(src_dir: Path) -> Tuple[bool, List[str]]:
         else:
             print(f"  {green('[PASS]')} Critical invariant [AIE-13] anchors verified in Driver/AIEngineer.cs")
 
-        if "_reverseProtocolStage != SingleTrackReverseStage.None" not in ai_eng_content:
-            err = f"{red('[FAIL]')} Missing '_reverseProtocolStage != SingleTrackReverseStage.None' guard in UpdateSingleTrackCorridorProtection in Driver/AIEngineer.cs"
+        if "_yieldReverseStage != YieldReverseStage.None" not in ai_eng_content:
+            err = f"{red('[FAIL]')} Missing '_yieldReverseStage != YieldReverseStage.None' guard in UpdateSingleTrackCorridorProtection in Driver/AIEngineer.cs"
             errors.append(err)
             print(f"  {err}")
         else:
             print(f"  {green('[PASS]')} Active reverse protocol corridor hold guard verified in Driver/AIEngineer.cs")
 
         if "accumulatedDist > 10000.0f" not in ai_eng_content:
-            err = f"{red('[FAIL]')} Missing 10,000m scan limit in FindNearestTrailingSiding in Driver/AIEngineer.cs"
+            err = f"{red('[FAIL]')} Missing 10,000m scan limit in FindNearestTrailingPassingLoop in Driver/AIEngineer.cs"
             errors.append(err)
             print(f"  {err}")
         else:
-            print(f"  {green('[PASS]')} 10,000m trailing siding traversal horizon verified in Driver/AIEngineer.cs")
+            print(f"  {green('[PASS]')} 10,000m trailing passing loop traversal horizon verified in Driver/AIEngineer.cs")
 
         if "DoesJunctionConnectTrack" not in ai_eng_content:
             err = f"{red('[FAIL]')} Missing DoesJunctionConnectTrack method in Driver/AIEngineer.cs"
@@ -994,18 +994,18 @@ def verify_aie13_rgr08_guards(src_dir: Path) -> Tuple[bool, List[str]]:
             print(f"  {green('[PASS]')} DoesJunctionConnectTrack forward-junction exclusion verified in Driver/AIEngineer.cs")
 
         if "CurrentSpeedKmh < 1.0f" not in ai_eng_content:
-            err = f"{red('[FAIL]')} Missing stall-only reverse timer in ReversingToSiding in Driver/AIEngineer.cs"
+            err = f"{red('[FAIL]')} Missing stall-only reverse timer in ReversingToPassingLoop in Driver/AIEngineer.cs"
             errors.append(err)
             print(f"  {err}")
         else:
             print(f"  {green('[PASS]')} Stall-only reverse timeout condition verified in Driver/AIEngineer.cs")
 
-        if "IsJunctionPhysicallyOccupied(_trailingSidingSwitch, out occCar, reqTrainset)" not in ai_eng_content or "signalClearanceMet" not in ai_eng_content:
-            err = f"{red('[FAIL]')} Missing requesterTrainset differentiation or signalClearanceMet in DuckingIntoSiding [AIE-12/JNC-03] in Driver/AIEngineer.cs"
+        if "IsSwitchPhysicallyOccupied(_trailingLoopSwitch, out occCar, reqTrainset)" not in ai_eng_content or "signalClearanceMet" not in ai_eng_content:
+            err = f"{red('[FAIL]')} Missing requesterTrainset differentiation or signalClearanceMet in DuckingIntoPassingLoop [AIE-12/JNC-03] in Driver/AIEngineer.cs"
             errors.append(err)
             print(f"  {err}")
         else:
-            print(f"  {green('[PASS]')} Siding reverse requesterTrainset & governing signal clearance [AIE-12/JNC-03] verified in Driver/AIEngineer.cs")
+            print(f"  {green('[PASS]')} Passing loop reverse requesterTrainset & governing signal clearance [AIE-12/JNC-03] verified in Driver/AIEngineer.cs")
 
     return len(errors) == 0, errors
 
@@ -1057,9 +1057,9 @@ def verify_aie14_guards(src_dir: Path) -> Tuple[bool, List[str]]:
 def verify_flt06_guards(src_dir: Path) -> Tuple[bool, List[str]]:
     """
     [FLT-06] Verifies:
-    1. CarDebtController_SetDebtTracker_Patch in AIDebtPatches.cs checks TrainSpawner.IsSpawningAmbientConsist.
+    1. CarDebtController_SetDebtTracker_Patch in AIDebtPatches.cs checks TrainSpawner.IsSpawningAmbientTrain.
     2. LocoDebtController_StageLocoDebtOnLocoDestroy_Patch in AIDebtPatches.cs falls back to existing.ID and GetDebtData().
-    3. ModCompatManager.IsAmbientAITrainId does not call s_knownNonAiCarIds.Add.
+    3. ModCompatManager.IsAmbientTrainId does not call s_knownNonAiCarIds.Add.
     4. TrainDespawner.SafeDeleteCars calls ModCompatManager.UntagCars after DeleteTrainCars.
     """
     print(bold("\n--- 9. Career Debt & Despawn Untagging Checks [FLT-06] ---"))
@@ -1070,14 +1070,14 @@ def verify_flt06_guards(src_dir: Path) -> Tuple[bool, List[str]]:
         with open(ai_debt_path, "r", encoding="utf-8", errors="replace") as f:
             debt_content = f.read()
 
-        # 1. CarDebtController_SetDebtTracker_Patch checks TrainSpawner.IsSpawningAmbientConsist
-        if "TrainSpawner.IsSpawningAmbientConsist" not in debt_content or \
+        # 1. CarDebtController_SetDebtTracker_Patch checks TrainSpawner.IsSpawningAmbientTrain
+        if "TrainSpawner.IsSpawningAmbientTrain" not in debt_content or \
            "CarDebtController_SetDebtTracker_Patch" not in debt_content:
-            err = f"{red('[FAIL]')} Missing TrainSpawner.IsSpawningAmbientConsist check in Compat/AIDebtPatches.cs [FLT-06]"
+            err = f"{red('[FAIL]')} Missing TrainSpawner.IsSpawningAmbientTrain check in Compat/AIDebtPatches.cs [FLT-06]"
             errors.append(err)
             print(f"  {err}")
         else:
-            print(f"  {green('[PASS]')} CarDebtController_SetDebtTracker_Patch checks IsSpawningAmbientConsist [FLT-06]")
+            print(f"  {green('[PASS]')} CarDebtController_SetDebtTracker_Patch checks IsSpawningAmbientTrain [FLT-06]")
 
         # 2. LocoDebtController_StageLocoDebtOnLocoDestroy_Patch falls back to existing.ID and GetDebtData()
         if "existingCarId = existing.ID;" not in debt_content or \
@@ -1093,20 +1093,20 @@ def verify_flt06_guards(src_dir: Path) -> Tuple[bool, List[str]]:
         with open(mod_compat_path, "r", encoding="utf-8", errors="replace") as f:
             compat_content = f.read()
 
-        # 3. ModCompatManager.IsAmbientAITrainId does not call s_knownNonAiCarIds.Add
-        method_match = re.search(r'public\s+static\s+bool\s+IsAmbientAITrainId\s*\([^)]*\)\s*\{', compat_content)
+        # 3. ModCompatManager.IsAmbientTrainId does not call s_knownNonAiCarIds.Add
+        method_match = re.search(r'public\s+static\s+bool\s+IsAmbientTrainId\s*\([^)]*\)\s*\{', compat_content)
         if method_match:
             start_idx = method_match.end()
             end_match = re.search(r'\n\s*public\s+', compat_content[start_idx:])
             method_body = compat_content[start_idx : start_idx + end_match.start()] if end_match else compat_content[start_idx:start_idx+2000]
             if "s_knownNonAiCarIds.Add" in method_body:
-                err = f"{red('[FAIL]')} s_knownNonAiCarIds.Add call detected inside ModCompatManager.IsAmbientAITrainId! [FLT-06]"
+                err = f"{red('[FAIL]')} s_knownNonAiCarIds.Add call detected inside ModCompatManager.IsAmbientTrainId! [FLT-06]"
                 errors.append(err)
                 print(f"  {err}")
             else:
-                print(f"  {green('[PASS]')} Zero s_knownNonAiCarIds negative-cache poisoning in IsAmbientAITrainId [FLT-06]")
+                print(f"  {green('[PASS]')} Zero s_knownNonAiCarIds negative-cache poisoning in IsAmbientTrainId [FLT-06]")
         else:
-            err = f"{red('[FAIL]')} Could not locate IsAmbientAITrainId in Compat/ModCompatManager.cs [FLT-06]"
+            err = f"{red('[FAIL]')} Could not locate IsAmbientTrainId in Compat/ModCompatManager.cs [FLT-06]"
             errors.append(err)
             print(f"  {err}")
 
@@ -1292,13 +1292,13 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
             else:
                 print(f"  {green('[PASS]')} {rel_path} does not contain forbidden '{token}' [{tag}]")
 
-    # JNC-07: JunctionController.cs
-    check_file("Navigation/JunctionController.cs",
+    # JNC-07: SwitchController.cs
+    check_file("Navigation/SwitchController.cs",
                ["HasEnteredSwitch", "[JNC-07]", "pastClearanceMargin && info.HasEnteredSwitch"],
                [], "JNC-07")
 
-    # WRK-04: JunctionController.cs & AIEngineer.cs
-    check_file("Navigation/JunctionController.cs",
+    # WRK-04: SwitchController.cs & AIEngineer.cs
+    check_file("Navigation/SwitchController.cs",
                ["[WRK-04]", "IsTrainCarInActiveWorkerTask(occupyingCar)"],
                ["IsTrainCarInAnyWorkerTask(occupyingCar)"], "WRK-04")
     check_file("Driver/AIEngineer.cs",
@@ -1313,13 +1313,13 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
     # FLT-12: ModCompatManager.cs, AIDebtPatches.cs, TrafficManager.cs
     check_file("Compat/ModCompatManager.cs",
                ["[FLT-12]"],
-               ["TrainSpawner.IsSpawningAmbientConsist || AITraffic.Fleet.TrainSpawner.IsCarSpawning"], "FLT-12")
+               ["TrainSpawner.IsSpawningAmbientTrain || AITraffic.Fleet.TrainSpawner.IsCarSpawning"], "FLT-12")
     check_file("Compat/AIDebtPatches.cs",
                ["[FLT-12]"],
                ["stagedLocos.RemoveAt(i)", "deletedOther.joblessCarsDebtData.Clear()", "stagedOther.joblessCarsDebtData.Clear()"], "FLT-12")
     check_file("Core/TrafficManager.cs",
                ["[FLT-12]"],
-               ["ModCompatManager.IsAmbientAITrainId(carId)) ||"], "FLT-12")
+               ["ModCompatManager.IsAmbientTrainId(carId)) ||"], "FLT-12")
 
     # FLT-13: AILocomotiveLighting.cs
     check_file("Driver/AILocomotiveLighting.cs",
@@ -1347,9 +1347,9 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                ["[WRK-06]", "MaxArrivalRouteChecks = 6", "originTrack.inJunction, originTrack.outJunction"],
                [], "WRK-06")
 
-    # WRK-07: AtoBHaulTask.cs, WorkerManager.cs, AIEngineer.cs
-    check_file("Workers/AtoBHaulTask.cs",
-               ["[WRK-07]", "public class ItineraryLeg", "WaitingAtIntermediate", "HasRemainingLegs"],
+    # WRK-07: HaulTask.cs, WorkerManager.cs, AIEngineer.cs
+    check_file("Workers/HaulTask.cs",
+               ["[WRK-07]", "public class ItineraryLeg", "WaypointDwell", "HasRemainingLegs"],
                [], "WRK-07")
     check_file("Workers/WorkerManager.cs",
                ["[WRK-07]", "CalculateCancellationRefund(task)", "Inventory.Instance.AddMoney(refund)", "ShouldKeepEngineRunningOnArrival", "TryAdvanceToNextItineraryLeg"],
@@ -1360,7 +1360,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
 
     # WRK-09: AIEngineer.cs, IniConfigManager.cs, WorkerRadioStates.cs
     check_file("Driver/AIEngineer.cs",
-               ["[WRK-09]", "PlayerCoPilotStandby", "ResumeAIDriving", "UpdatePlayerCoPilotHandover", "UpdateResourceConsumptionStallCapping", "Mathf.SmoothStep"],
+               ["[WRK-09]", "CoPilotStandby", "ResumeAIDriving", "UpdatePlayerTakeover", "UpdateResourceConsumptionStallCapping", "Mathf.SmoothStep"],
                [], "WRK-09")
     check_file("Config/IniConfigManager.cs",
                ["[WRK-09]", "CoPilotResumeHotkey", "IsCoPilotResumeHotkeyDown"],
@@ -1463,7 +1463,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "public const float MinReverseShoveSavingsMeters",
                 "public static bool ShouldPreferReverseShoveOverForward(",
                 "public HashSet<RailTrack> RequesterTracksSnapshot",
-                "TryGetRequiredBranchForJunction",
+                "TryGetRequiredBranchForSwitch",
                 "FrontPocketTrack",
                 "RearPocketTrack",
                 "if (!Main.IsBackgroundThread)"],
@@ -1473,11 +1473,11 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                ["eng.IsTurnaroundActive"],
                [], "WRK-13")
 
-    check_file("Navigation/JunctionController.cs",
+    check_file("Navigation/SwitchController.cs",
                ["Trainset secondaryAllowedTrainset = null",
                 "eng.RunAroundParkedTrainset",
                 "float? customClearanceMeters = null",
-                "if (eng.IsTurnaroundActive && !eng.ShouldProtectJunctionLock(junction))"],
+                "if (eng.IsTurnaroundActive && !eng.ShouldProtectSwitchLock(junction))"],
                [], "WRK-13")
 
     check_file("Compat/ModCompatManager.cs",
@@ -1501,7 +1501,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "public bool AbortTurnaroundForCancel()"],
                [], "WRK-13")
 
-    check_file("Workers/AtoBHaulTask.cs",
+    check_file("Workers/HaulTask.cs",
                ["public System.Threading.Tasks.Task<TurnaroundPlan> AdvanceTurnaroundTask",
                 "AdvanceTurnaroundTask = null;",
                 "internal void UpdateConsistList("],
@@ -1511,7 +1511,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                ["public bool FindWorkerRouteWithTurnaround(",
                 "public System.Threading.Tasks.Task<TurnaroundPlan> BeginAsyncWorkerTurnaroundSearch(",
                 "ResolveConsistOuterTracks(",
-                "BuildFouledJunctionsForConsist(",
+                "BuildFouledSwitchesForConsist(",
                 "IsPrecomputedTurnaroundPlanValid(",
                 "ShouldPreferReverseShoveOverForward(",
                 "precomputedAutoTrack",
@@ -1531,13 +1531,13 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
 
     # RGR-13: Transient Active AI Pass-Through on Single-Track Corridors & Station Throats
     check_file("Driver/AIEngineer.cs",
-               ["public bool IsWaitingOutsideStationThroat"],
+               ["public bool IsApproachStaging"],
                [], "RGR-13")
     check_file("Navigation/RailGraph.cs",
                ["IsHealthyTransientAIEngineer(",
                 "BuildTransientMovingAISnapshots(",
                 "eng.HasConsistDerailed",
-                "eng.IsWaitingOutsideStationThroat",
+                "eng.IsApproachStaging",
                 "eng.StationaryTimer > 90.0f"],
                [], "RGR-13")
     check_file("Navigation/Pathfinder.cs",
@@ -1552,7 +1552,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                [], "RGR-13")
 
     # WRK-14: Package 6 Intermediate Consist Set-Outs
-    check_file("Workers/AtoBHaulTask.cs",
+    check_file("Workers/HaulTask.cs",
                ["public int SetOutCutCount",
                 "public bool SetOutCompleted",
                 "public List<TrainCar> DroppedCars",
@@ -1568,7 +1568,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                ["public enum SetOutStage",
                 "public bool IsSetOutActive",
                 "public bool InitiateConsistSetOut(",
-                "AreSetOutCarsClearOfSidingSwitches(",
+                "AreSetOutCarsClearOfTrackSwitches(",
                 "UpdateConsistSetOutProtocol(",
                 "public bool AbortSetOutForCancel()",
                 "if (State == EngineState.TerminusStop || IsSetOutActive)"],
@@ -1627,14 +1627,14 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "remEng.ShutdownEngine();"],
                [], "FLT-15")
 
-    # WRK-15: Package 7A Diegetic Station Paperwork & Dispatch Desk Planner
-    check_file("Workers/Paperwork/WorkerItinerarySheet.cs",
+    # WRK-15: Package 7A Diegetic Station Paperwork & Dispatch Console Planner
+    check_file("Workers/Paperwork/ItinerarySheet.cs",
                ["excludeFromStorageSerialization",
                 "ClearAllForWorldUnload()",
                 "NotifyTaskFinished(",
                 "transform.SetParent(loco.transform, true)"],
                [], "WRK-15")
-    check_file("Workers/Paperwork/StationDispatchDeskManager.cs",
+    check_file("Workers/Paperwork/DispatchConsoleManager.cs",
                ["InitializeForWorld()",
                 "ResetForWorldUnload()",
                 "AutoFillFromCoupledJobs()",
@@ -1643,7 +1643,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                [], "WRK-15")
     check_file("Workers/WorkerManager.cs",
                ["public bool ActivateItinerarySheet(",
-                "WorkerItinerarySheet.NotifyTaskFinished(",
+                "ItinerarySheet.NotifyTaskFinished(",
                 "CanChangeDestinationTrack(",
                 "BeginAsyncInFlightTrackChangeSearch(",
                 "ApplyInFlightDestinationTrackChange("],
@@ -1657,14 +1657,14 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "WorkerRadioChangeDestTrackState"],
                [], "WRK-15")
     check_file("Core/TrafficManager.cs",
-               ["StationDispatchDeskManager.Instance.Update(deltaTime);",
-                "StationDispatchDeskManager.Instance.DrawGUI();",
-                "StationDispatchDeskManager.ResetForWorldUnload();",
-                "WorkerItinerarySheet.ClearAllForWorldUnload();"],
+               ["DispatchConsoleManager.Instance.Update(deltaTime);",
+                "DispatchConsoleManager.Instance.DrawGUI();",
+                "DispatchConsoleManager.ResetForWorldUnload();",
+                "ItinerarySheet.ClearAllForWorldUnload();"],
                [], "WRK-15")
     check_file("Main.cs",
-               ["StationDispatchDeskManager.InitializeForWorld();",
-                "StationDispatchDeskManager.ResetForWorldUnload();"],
+               ["DispatchConsoleManager.InitializeForWorld();",
+                "DispatchConsoleManager.ResetForWorldUnload();"],
                [], "WRK-15")
 
     # Slice 1 routing & FLT-11 civilian yard regression guards

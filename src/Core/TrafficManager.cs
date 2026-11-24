@@ -139,9 +139,9 @@ namespace AITraffic.Core
                 AIEngineer.ClearSignalWakeupCooldowns();
                 // CRITICAL INVARIANT [WRK-01]: Reset Comms Radio registration latch on scene unload.
                 AITraffic.Workers.Radio.WorkerRadioMode.Reset();
-                // CRITICAL INVARIANT [WRK-15]: Release planner locks, desk pads, and non-serialized itinerary sheets on world unload.
-                AITraffic.Workers.Paperwork.StationDispatchDeskManager.ResetForWorldUnload();
-                AITraffic.Workers.Paperwork.WorkerItinerarySheet.ClearAllForWorldUnload();
+                // CRITICAL INVARIANT [WRK-15]: Release planner locks, 3D Dispatch Consoles, and non-serialized Itinerary Sheets on world unload.
+                AITraffic.Workers.Paperwork.DispatchConsoleManager.ResetForWorldUnload();
+                AITraffic.Workers.Paperwork.ItinerarySheet.ClearAllForWorldUnload();
                 // CRITICAL INVARIANT [SIG-IDX-1]: Drop destroyed RailTrack/DVSignal references on world unload without arming a rescan.
                 AITraffic.Navigation.SignalRegistry.ResetForWorldLoad(armRescan: false);
 
@@ -173,8 +173,8 @@ namespace AITraffic.Core
             }
             catch {}
 
-            AITraffic.Workers.Paperwork.StationDispatchDeskManager.ResetForWorldUnload();
-            AITraffic.Workers.Paperwork.WorkerItinerarySheet.ClearAllForWorldUnload();
+            AITraffic.Workers.Paperwork.DispatchConsoleManager.ResetForWorldUnload();
+            AITraffic.Workers.Paperwork.ItinerarySheet.ClearAllForWorldUnload();
             DespawnAllAITrains();
             ModCompatManager.ShutdownThirdPartyNetworkListeners();
 
@@ -258,8 +258,8 @@ namespace AITraffic.Core
             // Check floating origin shift
             CheckFloatingOriginShift();
 
-            // CRITICAL INVARIANT [WRK-15]: Keep station dispatch desk pads & planner async/input loop alive even when ambient Density == Off.
-            AITraffic.Workers.Paperwork.StationDispatchDeskManager.Instance.Update(deltaTime);
+            // CRITICAL INVARIANT [WRK-15]: Keep 3D Dispatch Consoles & planner async/input loop alive even when ambient Density == Off.
+            AITraffic.Workers.Paperwork.DispatchConsoleManager.Instance.Update(deltaTime);
 
             if (_settings != null && _settings.Density == TrafficDensity.Off)
             {
@@ -289,7 +289,7 @@ namespace AITraffic.Core
                 CheckOrphanedAICars();
             }
 
-            // 3. Update player-employed AI worker tasks
+            // 3. Update player-employed Worker Train Haul Tasks
 #if DEBUG
             long __wdWorkerStart = AITraffic.Diagnostics.HitchWatchdog.GetTimestamp();
             long __wdWorkerMem = AITraffic.Diagnostics.HitchWatchdog.GetCurrentMemory();
@@ -348,7 +348,7 @@ namespace AITraffic.Core
         public List<AIEngineer> StalledAmbientEngineers { get { return _stalledAmbientEngineers; } }
 
         /// <summary>
-        /// Registers an ambient AI train that has permanently stalled on a grade.
+        /// Registers an Ambient Train that has entered Permanent Stall on a grade.
         /// </summary>
         public void RegisterStalledAmbientEngineer(AIEngineer engineer)
         {
@@ -359,7 +359,7 @@ namespace AITraffic.Core
         }
 
         /// <summary>
-        /// Unregisters a stalled ambient AI train upon clearing or despawn.
+        /// Unregisters a stalled Ambient Train upon clearing or despawn.
         /// </summary>
         public void UnregisterStalledAmbientEngineer(AIEngineer engineer)
         {
@@ -370,7 +370,7 @@ namespace AITraffic.Core
         }
 
         /// <summary>
-        /// Despawns the oldest permanently stalled ambient AI train from the world.
+        /// Despawns the oldest Permanent Stall Ambient Train from the world.
         /// </summary>
         public void DespawnFirstStalledAmbientTrain()
         {
@@ -384,7 +384,7 @@ namespace AITraffic.Core
                     DespawnAITrain(eng);
                     if (AITraffic.Workers.WorkerManager.Instance != null)
                     {
-                        AITraffic.Workers.WorkerManager.Instance.ShowToast(string.Format("Stalled AI Train '{0}' cleared from track.", id), "[AI Traffic]");
+                        AITraffic.Workers.WorkerManager.Instance.ShowToast(string.Format("Stalled Ambient Train '{0}' cleared from track.", id), "[AI Traffic]");
                     }
                     break;
                 }
@@ -664,7 +664,7 @@ namespace AITraffic.Core
                     continue;
                 }
 
-                // AI Worker trains are player property/consists and must NEVER be despawned!
+                // Worker Trains are player property/consists (Despawn Immunity) and must NEVER be despawned!
                 if (engineer.IsWorkerDriven)
                 {
                     continue;
@@ -704,11 +704,11 @@ namespace AITraffic.Core
                     continue;
                 }
 
-                // 2. Emergency Recovery: Stuck / Deadlocked Ambient Train Despawning
-                // If an ambient train is stationary for >= emergency timeout (default 5 min / 300s),
-                // emergency delete it with NO regard for distance to player or camera view frustum.
+                // 2. Deadlock Despawn: Stuck / Deadlocked Ambient Train Despawning
+                // If an Ambient Train is stationary for >= deadlock timeout (default 5 min / 300s),
+                // force-delete it with NO regard for distance to player or camera view frustum.
                 // The only exceptions:
-                // - AI worker trains (checked above)
+                // - Worker Trains (checked above)
                 // - Terminus trains arrived at destination track (checked above)
                 // - Trains where the player is currently aboard / riding in any car
                 bool emergencyDespawnEnabled = _settings == null || _settings.EmergencyDespawnStuckTrains;
@@ -741,7 +741,7 @@ namespace AITraffic.Core
                     {
                         if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                         {
-                            Main.ModEntry.Logger.Warning(string.Format("[TrafficManager] Emergency despawning stuck AI train '{0}' (stationary for {1:F0}s >= timeout {2:F0}s, player distance: {3:F0}m).",
+                            Main.ModEntry.Logger.Warning(string.Format("[TrafficManager] Deadlock Despawn: clearing stuck Ambient Train '{0}' (stationary for {1:F0}s >= timeout {2:F0}s, player distance: {3:F0}m).",
                                 ModCompatManager.GetCarId(engineer.TrainCar), engineer.StationaryTimer, emergencyTimeoutSeconds, distToPlayer));
                         }
 
@@ -813,7 +813,7 @@ namespace AITraffic.Core
         }
 
         /// <summary>
-        /// Scans for orphaned ambient AI cars (e.g. cars separated in derailments or crashes where the lead
+        /// Scans for orphaned Ambient Train cars (e.g. cars separated in derailments or crashes where the lead
         /// locomotive or engineer was destroyed) and cleans them up outside player range.
         /// </summary>
         private void CheckOrphanedAICars()
@@ -821,8 +821,8 @@ namespace AITraffic.Core
             if (CarSpawner.Instance == null || CarSpawner.Instance.AllCars == null)
                 return;
 
-            // Never run orphan cleanup while an ambient consist is actively being spawned or coupled
-            if (AITraffic.Fleet.TrainSpawner.IsSpawningAmbientConsist)
+            // Never run orphan cleanup while an Ambient Train is actively being spawned or coupled
+            if (AITraffic.Fleet.TrainSpawner.IsSpawningAmbientTrain)
                 return;
 
             float configuredDespawnDist = _settings != null ? _settings.DespawnDistance : TrainDespawner.DefaultSafeDespawnDistance;
@@ -847,7 +847,7 @@ namespace AITraffic.Core
                 if (!car.playerSpawnedCar || car.logicCar == null)
                     continue;
 
-                // Never touch player worker trains
+                // Never touch player Worker Trains
                 if (ModCompatManager.IsWorkerTrain(car) || WorkerManager.IsTrainCarInAnyWorkerTask(car))
                     continue;
 
@@ -860,11 +860,11 @@ namespace AITraffic.Core
                 if (marker != null && Time.time - marker.SpawnTime < 60f)
                     continue;
 
-                // Check if this car is an ambient AI car
+                // Check if this car is an Ambient Train car
                 // CRITICAL INVARIANT [FLT-12]: Judge live car strictly by its own physical/registered AI state in O(1).
-                // Never call IsAmbientAITrainId(carId) inside an AllCars loop (triggers nested O(N^2) AllCars scans).
+                // Never call IsAmbientTrainId(carId) inside an AllCars loop (triggers nested O(N^2) AllCars scans).
                 bool isAiCar = marker != null ||
-                               ModCompatManager.IsAmbientAITrain(car);
+                               ModCompatManager.IsAmbientTrain(car);
 
                 if (!isAiCar) continue;
 
@@ -981,8 +981,8 @@ namespace AITraffic.Core
         }
 
         /// <summary>
-        /// Purges and deletes all ambient AI trains and orphaned AI cars from the world.
-        /// Strictly preserves player rolling stock, jobs, and worker-driven trains.
+        /// Purges and deletes all Ambient Trains and orphaned AI cars from the world.
+        /// Strictly preserves player rolling stock, Jobs, and Worker Trains.
         /// </summary>
         /// <returns>The total number of cars deleted.</returns>
         public int PurgeAllWorldAICars(bool forceAll = false)
@@ -991,7 +991,7 @@ namespace AITraffic.Core
             try
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Log("[TrafficManager] Purging all ambient AI trains and orphaned AI cars from world...");
+                    Main.ModEntry.Logger.Log("[TrafficManager] Purging all Ambient Trains and orphaned AI cars from world...");
 
                 // 1. Despawn all active engineers and their registered consists
                 for (int i = _activeEngineers.Count - 1; i >= 0; i--)
@@ -999,7 +999,7 @@ namespace AITraffic.Core
                     var engineer = _activeEngineers[i];
                     if (engineer == null) continue;
 
-                    // Skip player worker trains unless forceAll is requested
+                    // Skip player Worker Trains unless forceAll is requested
                     if (engineer.IsWorkerDriven && !forceAll) continue;
 
                     if (engineer.TrainCar != null) PruneStationLocationCache(engineer.TrainCar);
@@ -1022,7 +1022,7 @@ namespace AITraffic.Core
                         var car = allCars[i];
                         if (car == null) continue;
 
-                        // Never purge player trains or worker trains
+                        // Never purge player trains or Worker Trains
                         if (!forceAll)
                         {
                             if (ModCompatManager.IsWorkerTrain(car) || WorkerManager.IsTrainCarInAnyWorkerTask(car))
@@ -1035,7 +1035,7 @@ namespace AITraffic.Core
                         // CRITICAL INVARIANT [FLT-12]: Live cars are never classified for deletion by (recycled) ID strings.
                         string carId = ModCompatManager.GetCarId(car);
                         bool isAi = (car.gameObject != null && car.gameObject.GetComponent<AITrafficCarMarker>() != null) ||
-                                    ModCompatManager.IsAmbientAITrain(car) ||
+                                    ModCompatManager.IsAmbientTrain(car) ||
                                     car.GetComponent<AIEngineer>() != null ||
                                     TrainSpawner.IsCarSpawning(car) ||
                                     (!string.IsNullOrEmpty(carId) && TrainSpawner.IsCarSpawning(carId));
@@ -1065,8 +1065,8 @@ namespace AITraffic.Core
                             {
                                 eng.EmergencyBrake();
                                 eng.ReleaseAllSignalReservations();
-                                if (AITraffic.Navigation.JunctionController.Instance != null)
-                                    AITraffic.Navigation.JunctionController.Instance.ReleaseAllLocksFor(eng);
+                                if (AITraffic.Navigation.SwitchController.Instance != null)
+                                    AITraffic.Navigation.SwitchController.Instance.ReleaseAllLocksFor(eng);
                                 if (AITraffic.Navigation.RailGraph.Instance != null)
                                     AITraffic.Navigation.RailGraph.Instance.ReleaseAllReservationsFor(eng);
                                 UnityEngine.Object.Destroy(eng);
@@ -1125,11 +1125,11 @@ namespace AITraffic.Core
                     if (playerCar != null && (car == playerCar || (car.trainset != null && car.trainset.cars != null && car.trainset.cars.Contains(playerCar))))
                         continue;
 
-                    // Strictly protect any car involved in a player worker task
+                    // Strictly protect any car involved in a Worker Train Haul Task
                     if (ModCompatManager.IsWorkerTrain(car) || WorkerManager.IsTrainCarInAnyWorkerTask(car))
                         continue;
 
-                    // Strictly protect cars with an active or pending station job
+                    // Strictly protect cars with an active or pending station Job
                     if (HasActiveOrPendingJob(car))
                         continue;
 
@@ -1137,8 +1137,8 @@ namespace AITraffic.Core
                     // Strictly require AITrafficCarMarker or ambient registration. Never target playerSpawnedCar heuristic so museum demonstrators are never deleted.
                     string cId = ModCompatManager.GetCarId(car);
                     bool isAiGhost = (car.gameObject != null && car.gameObject.GetComponent<AITrafficCarMarker>() != null) ||
-                                     ModCompatManager.IsAmbientAITrain(car) ||
-                                     (!string.IsNullOrEmpty(cId) && ModCompatManager.IsAmbientAITrainId(cId));
+                                     ModCompatManager.IsAmbientTrain(car) ||
+                                     (!string.IsNullOrEmpty(cId) && ModCompatManager.IsAmbientTrainId(cId));
 
                     // Target cars that are physically derailed and identified as AI ghost cars
                     if (car.derailed && isAiGhost)
@@ -1457,7 +1457,7 @@ namespace AITraffic.Core
                 }
             }
 
-            // Hotkey 'K' to despawn stalled ambient AI train
+            // Hotkey 'K' to despawn stalled Ambient Train
             if (Input.GetKeyDown(KeyCode.K) && _stalledAmbientEngineers.Count > 0)
             {
                 DespawnFirstStalledAmbientTrain();
@@ -2005,7 +2005,7 @@ namespace AITraffic.Core
         {
             // Draw floating toast notifications for worker hiring and arrival (always shown even if ambient traffic is Off)
             AITraffic.Workers.WorkerManager.Instance.DrawToastGUI();
-            AITraffic.Workers.Paperwork.StationDispatchDeskManager.Instance.DrawGUI();
+            AITraffic.Workers.Paperwork.DispatchConsoleManager.Instance.DrawGUI();
 
             if (_settings != null && _settings.Density == TrafficDensity.Off && !_settings.DebugVisuals)
                 return;
@@ -2158,7 +2158,7 @@ namespace AITraffic.Core
                             eng.CurrentSpeedProfile.TrackLimitKmh);
 
                         string locoColorHex = ColorUtility.ToHtmlStringRGB(TrainPathColors[i % TrainPathColors.Length]);
-                        string encounterTag = eng.IsEncounterTrain ? " <color=#00FFFF><b>[Encounter]</b></color>" : "";
+                        string encounterTag = eng.IsPassingEncounter ? " <color=#00FFFF><b>[Encounter]</b></color>" : "";
 
                         GUILayout.BeginHorizontal();
                         GUILayout.Label(string.Format("<color=#{0}>■</color> <b>{1}</b>{6} [{2}]  Speed: <b>{3:F1}</b> / {4:F1} km/h{5}", locoColorHex, locoId, state, speed, targetSpeed, reasonStr, encounterTag));
@@ -2213,20 +2213,20 @@ namespace AITraffic.Core
                         string slideStr = eng.IsWheelSliding ? (eng.IsLocoWheelSliding ? " | <color=#FF3333><b>[SLIDE: Loco]</b></color>" : " | <color=#FFA500><b>[SLIDE: Consist]</b></color>") : "";
                         string rollbackStr = eng.IsRollbackDetected ? " | <color=#FF0000><b>[ROLLBACK CLAMP]</b></color>" : "";
                         string hillStr = "";
-                        if (eng.HillStage == AIEngineer.HillLaunchStage.Stage1_Clean)
+                        if (eng.HillStage == AIEngineer.HillLaunchStage.CleanStart)
                             hillStr = string.Format(" | <color=#FFD700><b>[HILL: Clean (Eq:{0:F0}%)]</b></color>", eng.HillEquilibriumThrottle * 100f);
-                        else if (eng.HillStage == AIEngineer.HillLaunchStage.Stage2_Sanded)
+                        else if (eng.HillStage == AIEngineer.HillLaunchStage.SandedRetry)
                             hillStr = string.Format(" | <color=#FFA500><b>[HILL: Sanded (Eq:{0:F0}%)]</b></color>", eng.HillEquilibriumThrottle * 100f);
-                        else if (eng.HillStage == AIEngineer.HillLaunchStage.RollbackDescent)
-                            hillStr = " | <color=#FF6600><b>[HILL: Rollback Descent]</b></color>";
+                        else if (eng.HillStage == AIEngineer.HillLaunchStage.GradeRetreat)
+                            hillStr = " | <color=#FF6600><b>[HILL: Grade Retreat]</b></color>";
                         else if (eng.HillStage == AIEngineer.HillLaunchStage.MomentumRunUp)
                             hillStr = " | <color=#00FFFF><b>[HILL: Momentum Run-Up]</b></color>";
-                        else if (eng.HillStage == AIEngineer.HillLaunchStage.PermanentlyStalled)
-                            hillStr = " | <color=#FF0000><b>[PERMANENTLY STALLED]</b></color>";
-                        else if (eng.IsHillStarting)
-                            hillStr = " | <color=#FFD700><b>[HILL START]</b></color>";
+                        else if (eng.HillStage == AIEngineer.HillLaunchStage.PermanentStall)
+                            hillStr = " | <color=#FF0000><b>[PERMANENT STALL]</b></color>";
+                        else if (eng.IsHillLaunching)
+                            hillStr = " | <color=#FFD700><b>[HILL LAUNCH]</b></color>";
 
-                        if (!string.IsNullOrEmpty(thermalStr) || !string.IsNullOrEmpty(ampsStr) || eng.IsWheelSlipping || eng.IsWheelSliding || eng.IsRollbackDetected || eng.IsHillStarting || eng.HillStage != AIEngineer.HillLaunchStage.None)
+                        if (!string.IsNullOrEmpty(thermalStr) || !string.IsNullOrEmpty(ampsStr) || eng.IsWheelSlipping || eng.IsWheelSliding || eng.IsRollbackDetected || eng.IsHillLaunching || eng.HillStage != AIEngineer.HillLaunchStage.None)
                         {
                             string telemetry = string.Format("   Powertrain: {0}{1}{2}{3}{4}{5}{6}",
                                 thermalStr,
@@ -2280,7 +2280,7 @@ namespace AITraffic.Core
                                         for (int s = 0; s < blk.Switches.Count; s++)
                                         {
                                             var sw = blk.Switches[s];
-                                            string jName = sw.Junction != null ? sw.Junction.name : "Turnout";
+                                            string jName = sw.Junction != null ? sw.Junction.name : "Switch";
                                             string jStatus = sw.IsAligned 
                                                 ? string.Format("<color=#00FF88>Branch {0} (Aligned ✓)</color>", sw.RequiredBranch)
                                                 : string.Format("<color=#FFA500>Branch {0} (Current: {1})</color>", sw.RequiredBranch, sw.CurrentBranch);
@@ -2313,9 +2313,9 @@ namespace AITraffic.Core
                                 GUILayout.Label(string.Format("{0}<b>{1}</b> ({2:F0}m, {3:F0} km/h)", prefix, tName, tLen, tSpeed));
                             }
 
-                            if (eng.CurrentPath.OrderedJunctionSwitches != null && eng.CurrentPath.OrderedJunctionSwitches.Count > 0)
+                            if (eng.CurrentPath.OrderedSwitches != null && eng.CurrentPath.OrderedSwitches.Count > 0)
                             {
-                                GUILayout.Label(string.Format("  <color=#87CEEB>Upcoming Switches:</color> {0} turnouts in route", eng.CurrentPath.OrderedJunctionSwitches.Count));
+                                GUILayout.Label(string.Format("  <color=#87CEEB>Upcoming Switches:</color> {0} switches in route", eng.CurrentPath.OrderedSwitches.Count));
                             }
 
                             if (eng.CurrentPath.Tracks.Count > endIdx)
@@ -2364,7 +2364,7 @@ namespace AITraffic.Core
                             float guiY = Screen.height - screenPos.y;
                             string destShort = !string.IsNullOrEmpty(eng.DestinationStationName) ? eng.DestinationStationName : "Open Line";
                             string locoColorHex = ColorUtility.ToHtmlStringRGB(TrainPathColors[i % TrainPathColors.Length]);
-                            string encounterBadge = eng.IsEncounterTrain ? " <color=#00FFFF>[Encounter]</color>" : "";
+                            string encounterBadge = eng.IsPassingEncounter ? " <color=#00FFFF>[Encounter]</color>" : "";
                             string tag = string.Format("<color=#{0}><b>[AI: {1}]</b></color>{5}\n<color=white>{2:F0} km/h ({3})</color>\n<color=#98FB98>➜ {4}</color>",
                                 locoColorHex, ModCompatManager.GetCarId(eng.TrainCar), eng.CurrentSpeedKmh, eng.State, destShort, encounterBadge);
                             GUI.Label(new Rect(screenPos.x - 120f, guiY - 30f, 240f, 60f), tag, _nameTagStyle);

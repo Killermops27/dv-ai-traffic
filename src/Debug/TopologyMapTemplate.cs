@@ -315,8 +315,8 @@ namespace AITraffic.Diagnostics
     <div id=""tab-layers"" class=""tab-content"">
       <label class=""layer-item""><input type=""checkbox"" id=""layerBase"" checked onchange=""toggleLayer('tracks-base', this.checked)""><div class=""color-dot"" style=""background:#334155""></div>Base Rail Network</label>
       <label class=""layer-item""><input type=""checkbox"" id=""layerSpawn"" checked onchange=""toggleLayer('tracks-spawn', this.checked)""><div class=""color-dot"" style=""background:var(--pass)""></div>Candidate Departures / Spawns</label>
-      <label class=""layer-item""><input type=""checkbox"" id=""layerFreight"" checked onchange=""toggleLayer('tracks-freight', this.checked)""><div class=""color-dot"" style=""background:var(--cyan)""></div>Freight Inbound [I] Sidings</label>
-      <label class=""layer-item""><input type=""checkbox"" id=""layerStorage"" checked onchange=""toggleLayer('tracks-storage', this.checked)""><div class=""color-dot"" style=""background:var(--blue)""></div>Yard Storage [S] Sidings</label>
+      <label class=""layer-item""><input type=""checkbox"" id=""layerFreight"" checked onchange=""toggleLayer('tracks-freight', this.checked)""><div class=""color-dot"" style=""background:var(--cyan)""></div>Freight Inbound [I] Yard Tracks</label>
+      <label class=""layer-item""><input type=""checkbox"" id=""layerStorage"" checked onchange=""toggleLayer('tracks-storage', this.checked)""><div class=""color-dot"" style=""background:var(--blue)""></div>Yard Storage [S] Tracks</label>
       <label class=""layer-item""><input type=""checkbox"" id=""layerPax"" checked onchange=""toggleLayer('tracks-pax', this.checked)""><div class=""color-dot"" style=""background:var(--purple)""></div>Passenger Platforms [P]</label>
       <label class=""layer-item""><input type=""checkbox"" id=""layerLoop"" checked onchange=""toggleLayer('tracks-loop', this.checked)""><div class=""color-dot"" style=""background:var(--gold)""></div>Passing Loops / Mainlines</label>
       <label class=""layer-item""><input type=""checkbox"" id=""layerSteep"" checked onchange=""toggleLayer('tracks-steep', this.checked)""><div class=""color-dot"" style=""background:#f97316""></div>Steep Incline (>0.40%)</label>
@@ -612,12 +612,12 @@ function traceCustomRoute() {
       <div>Destination Track: ${match.destTrack}</div>`;
   } else {
     clearHighlights();
-    // Highlight origin candidate spawns in green and dest sidings in cyan
+    // Highlight origin candidate spawns in green and dest Yard Tracks in cyan
     let origTracks = DATA.tracks.filter(t => t.station === orig && t.isSpawn).map(t => t.id);
     let destTracks = DATA.tracks.filter(t => t.station === dest && (t.isFreightIn || t.isPax)).map(t => t.id);
     highlightRouteTracks(origTracks.concat(destTracks));
     resultDiv.innerHTML = `<div style=""color:var(--gold);"">No direct predefined corridor in schedule.</div>
-      <div>Highlighted <b>${origTracks.length}</b> candidate spawns at [${orig}] and <b>${destTracks.length}</b> arrival sidings at [${dest}].</div>`;
+      <div>Highlighted <b>${origTracks.length}</b> candidate spawns at [${orig}] and <b>${destTracks.length}</b> arrival Yard Tracks at [${dest}].</div>`;
   }
 }
 

@@ -9,8 +9,8 @@ using AITraffic.Workers;
 namespace AITraffic.Fleet
 {
     /// <summary>
-    /// Handles safe despawning, resource cleanup, and save untagging for AI train consists.
-    /// Ensures trains are only cleaned up outside player view and beyond safety distances.
+    /// Handles safe despawning, resource cleanup, and save untagging for Ambient Train consists.
+    /// Ensures consists are only cleaned up outside player view and beyond safety distances.
     /// </summary>
     public static class TrainDespawner
     {
@@ -19,7 +19,7 @@ namespace AITraffic.Fleet
         public const float DefaultTerminusFrustumDistance = 750f;
 
         /// <summary>
-        /// Checks whether a given AI trainset can be safely despawned without visible pop-in/pop-out
+        /// Checks whether a given Trainset / Consist can be safely despawned without visible pop-in/pop-out
         /// or disrupting the player.
         /// </summary>
         public static bool CanDespawnSafely(Trainset trainset, float minDistance = DefaultTerminusSafeDespawnDistance, float frustumDistance = DefaultTerminusFrustumDistance)
@@ -30,7 +30,7 @@ namespace AITraffic.Fleet
         }
 
         /// <summary>
-        /// Checks whether all cars belonging to an AI train (including any separated/derailed consist cars)
+        /// Checks whether all cars belonging to an AI Consist (including any separated/derailed Consist cars)
         /// can be safely despawned without visible pop-in/pop-out or disrupting the player.
         /// </summary>
         private static readonly List<TrainCar> s_despawnCarsScratch = new List<TrainCar>(32);
@@ -80,7 +80,7 @@ namespace AITraffic.Fleet
             if (cars == null || cars.Count == 0)
                 return true;
 
-            // 0. Worker trains or player consists must NEVER be despawned!
+            // 0. Worker Trains or player Consists must NEVER be despawned!
             for (int i = 0; i < cars.Count; i++)
             {
                 var car = cars[i];
@@ -104,7 +104,7 @@ namespace AITraffic.Fleet
                 return false;
             }
 
-            // Also check proximity to any car (e.g. player standing on walkway/roof or immediately next to train)
+            // Also check proximity to any car (e.g. player standing on walkway/roof or immediately next to Consist)
             for (int i = 0; i < cars.Count; i++)
             {
                 var car = cars[i];
@@ -162,9 +162,9 @@ namespace AITraffic.Fleet
         }
 
         /// <summary>
-        /// Despawns and deletes the specified AI trainset from the game world.
+        /// Despawns and deletes the specified Ambient Train Consist from the game world.
         /// </summary>
-        /// <param name="trainset">The trainset to delete.</param>
+        /// <param name="trainset">The Trainset to delete.</param>
         /// <param name="forceInstant">Whether to bypass pool return and force immediate destruction.</param>
         /// <returns>True if despawned successfully.</returns>
         public static bool DespawnTrain(Trainset trainset, bool forceInstant = true)
@@ -179,7 +179,7 @@ namespace AITraffic.Fleet
                 return false;
             }
 
-            // Safety guard: NEVER despawn a player consist or worker train!
+            // Safety guard: NEVER despawn a player Consist or Worker Train!
             for (int i = 0; i < trainset.cars.Count; i++)
             {
                 var car = trainset.cars[i];
@@ -187,7 +187,7 @@ namespace AITraffic.Fleet
                 if (ModCompatManager.IsWorkerTrain(car) || WorkerManager.IsTrainCarInAnyWorkerTask(car))
                 {
                     if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                        Main.ModEntry.Logger.Warning(string.Format("[TrainDespawner] Aborting despawn of trainset: car '{0}' is part of an AI worker task or player consist!", ModCompatManager.GetCarId(car)));
+                        Main.ModEntry.Logger.Warning(string.Format("[TrainDespawner] Aborting despawn of Trainset: car '{0}' is part of a Worker Train Haul Task or player Consist!", ModCompatManager.GetCarId(car)));
                     return false;
                 }
             }
@@ -197,7 +197,7 @@ namespace AITraffic.Fleet
                 int carCount = trainset.cars.Count;
                 string leadId = trainset.firstCar != null ? ModCompatManager.GetCarId(trainset.firstCar) : "Unknown";
 
-                // 1. Remove AIEngineer components, release locks/reservations, and stop sounds/coroutines
+                // 1. Remove AIEngineer components, release Switch Locks/reservations, and stop sounds/coroutines
                 for (int i = 0; i < trainset.cars.Count; i++)
                 {
                     var car = trainset.cars[i];
@@ -212,9 +212,9 @@ namespace AITraffic.Fleet
                         {
                             AITraffic.Core.TrafficManager.Instance.UnregisterEngineer(engineer);
                         }
-                        if (AITraffic.Navigation.JunctionController.Instance != null)
+                        if (AITraffic.Navigation.SwitchController.Instance != null)
                         {
-                            AITraffic.Navigation.JunctionController.Instance.ReleaseAllLocksFor(engineer);
+                            AITraffic.Navigation.SwitchController.Instance.ReleaseAllLocksFor(engineer);
                         }
                         if (AITraffic.Navigation.RailGraph.Instance != null)
                         {
@@ -223,7 +223,7 @@ namespace AITraffic.Fleet
                         UnityEngine.Object.Destroy(engineer);
                     }
 
-                    AITraffic.Navigation.JunctionController.Instance.ReleaseAllLocksFor(car);
+                    AITraffic.Navigation.SwitchController.Instance.ReleaseAllLocksFor(car);
                     if (AITraffic.Navigation.RailGraph.Instance != null)
                     {
                         AITraffic.Navigation.RailGraph.Instance.ReleaseAllReservationsFor(car);
@@ -237,7 +237,7 @@ namespace AITraffic.Fleet
                 ModCompatManager.UntagTrain(trainset);
 
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Log(string.Format("[TrainDespawner] Despawned AI trainset (Lead: {0}, Cars: {1}).", leadId, carCount));
+                    Main.ModEntry.Logger.Log(string.Format("[TrainDespawner] Despawned Ambient Train Consist (Lead: {0}, Cars: {1}).", leadId, carCount));
 
                 return true;
             }
@@ -250,7 +250,7 @@ namespace AITraffic.Fleet
         }
 
         /// <summary>
-        /// Despawns an AI train and ALL of its registered consist cars (including any cars
+        /// Despawns an Ambient Train and ALL of its registered Consist cars (including any cars
         /// separated or derailed during a collision) from the game world.
         /// </summary>
         private const int TimeSlicedDespawnCarsPerFrame = 2;
@@ -269,7 +269,7 @@ namespace AITraffic.Fleet
 
             try
             {
-                // 1. Gather all cars belonging to this engineer (loco, current trainset, and registered consist cars)
+                // 1. Gather all cars belonging to this engineer (Lead Locomotive, current Trainset, and registered Consist cars)
                 List<TrainCar> carsToDelete = new List<TrainCar>();
                 if (engineer.RegisteredConsistCars != null && engineer.RegisteredConsistCars.Count > 0)
                 {
@@ -301,7 +301,7 @@ namespace AITraffic.Fleet
                 if (carsToDelete.Count == 0)
                     return false;
 
-                // Safety guard: NEVER despawn a player consist or worker train!
+                // Safety guard: NEVER despawn a player Consist or Worker Train!
                 for (int i = 0; i < carsToDelete.Count; i++)
                 {
                     var car = carsToDelete[i];
@@ -309,7 +309,7 @@ namespace AITraffic.Fleet
                     if (ModCompatManager.IsWorkerTrain(car) || WorkerManager.IsTrainCarInAnyWorkerTask(car))
                     {
                         if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                            Main.ModEntry.Logger.Warning(string.Format("[TrainDespawner] Aborting despawn of train: car '{0}' is part of an AI worker task or player consist!", ModCompatManager.GetCarId(car)));
+                            Main.ModEntry.Logger.Warning(string.Format("[TrainDespawner] Aborting despawn of Consist: car '{0}' is part of a Worker Train Haul Task or player Consist!", ModCompatManager.GetCarId(car)));
                         return false;
                     }
                 }
@@ -317,7 +317,7 @@ namespace AITraffic.Fleet
                 string leadId = engineer.TrainCar != null ? ModCompatManager.GetCarId(engineer.TrainCar) : "Unknown";
                 int carCount = carsToDelete.Count;
 
-                // 2. Immediately shut down AIEngineer and release all signal/junction/corridor reservations upfront
+                // 2. Immediately shut down AIEngineer and release all Signal Reservations / Switch Locks / corridor reservations upfront
                 HashSet<Trainset> affectedTrainsets = new HashSet<Trainset>();
                 for (int i = 0; i < carsToDelete.Count; i++)
                 {
@@ -338,9 +338,9 @@ namespace AITraffic.Fleet
                         {
                             AITraffic.Core.TrafficManager.Instance.UnregisterEngineer(eng);
                         }
-                        if (AITraffic.Navigation.JunctionController.Instance != null)
+                        if (AITraffic.Navigation.SwitchController.Instance != null)
                         {
-                            AITraffic.Navigation.JunctionController.Instance.ReleaseAllLocksFor(eng);
+                            AITraffic.Navigation.SwitchController.Instance.ReleaseAllLocksFor(eng);
                         }
                         if (AITraffic.Navigation.RailGraph.Instance != null)
                         {
@@ -349,9 +349,9 @@ namespace AITraffic.Fleet
                         UnityEngine.Object.Destroy(eng);
                     }
 
-                    if (AITraffic.Navigation.JunctionController.Instance != null)
+                    if (AITraffic.Navigation.SwitchController.Instance != null)
                     {
-                        AITraffic.Navigation.JunctionController.Instance.ReleaseAllLocksFor(car);
+                        AITraffic.Navigation.SwitchController.Instance.ReleaseAllLocksFor(car);
                     }
                     if (AITraffic.Navigation.RailGraph.Instance != null)
                     {
@@ -386,7 +386,7 @@ namespace AITraffic.Fleet
                     }
 
                     if (Main.IsDebugLoggingEnabled)
-                        Main.LogDebug(string.Format("[TrainDespawner] Despawned entire AI consist (Lead: {0}, Total Cars: {1}).", leadId, carCount));
+                        Main.LogDebug(string.Format("[TrainDespawner] Despawned entire Ambient Train Consist (Lead: {0}, Total Cars: {1}).", leadId, carCount));
                 }
 
                 return true;
@@ -450,7 +450,7 @@ namespace AITraffic.Fleet
             }
 
             if (Main.IsDebugLoggingEnabled)
-                Main.LogDebug(string.Format("[TrainDespawner] Time-sliced despawn completed for AI consist (Lead: {0}, Total Cars: {1}).", leadId, carCount));
+                Main.LogDebug(string.Format("[TrainDespawner] Time-sliced despawn completed for Ambient Train Consist (Lead: {0}, Total Cars: {1}).", leadId, carCount));
         }
 
         /// <summary>
@@ -543,7 +543,7 @@ namespace AITraffic.Fleet
         }
 
         /// <summary>
-        /// Checks whether an AI train is actively traveling towards the player, or has an upcoming route
+        /// Checks whether an AI Consist is actively traveling towards the player, or has an upcoming route
         /// segment / destination that brings it into the player's vicinity.
         /// </summary>
         public static bool IsTrainHeadingTowardsPlayer(AIEngineer engineer, Vector3 playerPos)
@@ -554,7 +554,7 @@ namespace AITraffic.Fleet
             Vector3 trainPos = engineer.TrainCar.transform.position;
             float currentDistToPlayer = Vector3.Distance(trainPos, playerPos);
 
-            // 1. If the train is within 1000m of the player, it is in immediate player proximity
+            // 1. If the Consist is within 1000m of the player, it is in immediate player proximity
             if (currentDistToPlayer <= 1000f)
             {
                 return true;
@@ -573,7 +573,7 @@ namespace AITraffic.Fleet
                 return true;
             }
 
-            // 3. Check if destination station / track is closer to the player than the train's current position
+            // 3. Check if destination station / track is closer to the player than the Consist's current position
             if (engineer.CurrentPath != null && engineer.CurrentPath.Tracks != null && engineer.CurrentPath.Tracks.Count > 0)
             {
                 var tracks = engineer.CurrentPath.Tracks;

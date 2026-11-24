@@ -11,8 +11,8 @@ using AITraffic.Driver;
 namespace AITraffic.Compat
 {
     /// <summary>
-    /// Harmony patches providing damage and explosion immunity for AI-controlled trains
-    /// while leaving player locomotives and trains 100% realistic.
+    /// Harmony patches providing Damage Immunity and explosion suppression for Ambient Trains
+    /// and active Worker Trains while leaving player locomotives and Consists 100% realistic.
     /// </summary>
     public static class AIDamageImmunityPatches
     {
@@ -20,8 +20,8 @@ namespace AITraffic.Compat
         private static readonly object _simLock = new object();
 
         /// <summary>
-        /// Registers all LocoSim components belonging to an AI-operated locomotive so drivetrain
-        /// failure simulation (breaker trips, traction motor burnouts) is suppressed while under AI control.
+        /// Registers all LocoSim components belonging to an Ambient Train or Worker Train locomotive so drivetrain
+        /// failure simulation (breaker trips, traction motor burnouts) is suppressed under Damage Immunity.
         /// </summary>
         public static void RegisterAISimComponents(TrainCar car)
         {
@@ -44,7 +44,7 @@ namespace AITraffic.Compat
 
         /// <summary>
         /// Unregisters all LocoSim components belonging to a locomotive when AI control ends
-        /// (e.g. when a hired worker finishes a haul and hands the locomotive back to the player).
+        /// (e.g. when a Worker Train completes a Haul Task at Terminus Handover).
         /// </summary>
         public static void UnregisterAISimComponents(TrainCar car)
         {
@@ -75,7 +75,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents TractionGenerator overcurrent from tripping the main/TM power breaker on AI-operated locomotives.
+        /// Prevents TractionGenerator overcurrent from tripping the main/TM power breaker on Ambient Train and active Worker Train locomotives.
         /// </summary>
         [HarmonyPatch(typeof(TractionGenerator), "SimulateDamage", new Type[] { typeof(float) })]
         public static class TractionGenerator_SimulateDamage_Patch
@@ -97,7 +97,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents TractionMotorSet overheating/overspeed from tripping the TM power breaker or burning out traction motors on AI-operated locomotives.
+        /// Prevents TractionMotorSet overheating/overspeed from tripping the TM power breaker or burning out traction motors on Ambient Train and active Worker Train locomotives.
         /// </summary>
         [HarmonyPatch(typeof(TractionMotorSet), "SimulateDamage", new Type[] { typeof(float) })]
         public static class TractionMotorSet_SimulateDamage_Patch
@@ -119,7 +119,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents traction motor wheel blowouts on AI-operated locomotives.
+        /// Prevents traction motor wheel blowouts on Ambient Train and active Worker Train locomotives.
         /// </summary>
         [HarmonyPatch(typeof(PoweredWheelsManager), "KillOnePoweredWheel")]
         public static class PoweredWheelsManager_KillOnePoweredWheel_Patch
@@ -142,7 +142,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents full traction motor wheelset blowouts on AI-operated locomotives.
+        /// Prevents full traction motor wheelset blowouts on Ambient Train and active Worker Train locomotives.
         /// </summary>
         [HarmonyPatch(typeof(PoweredWheelsManager), "KillAllPoweredWheels")]
         public static class PoweredWheelsManager_KillAllPoweredWheels_Patch
@@ -165,7 +165,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents structural and collision damage to AI-controlled train cars.
+        /// Prevents structural and collision damage to rolling stock in Ambient Train and active Worker Train Consists.
         /// </summary>
         [HarmonyPatch(typeof(CarDamageModel), "DamageCar", new Type[] { typeof(float), typeof(bool) })]
         public static class CarDamageModel_DamageCar_Patch
@@ -178,7 +178,7 @@ namespace AITraffic.Compat
                 {
                     if (TrafficManager.IsAITrain(__instance.trainCar))
                     {
-                        return false; // Suppress damage for AI train
+                        return false; // Suppress damage for Ambient Train or active Worker Train Consist
                     }
                 }
 
@@ -187,7 +187,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents explosion destruction on AI-controlled rolling stock.
+        /// Prevents explosion destruction on rolling stock in Ambient Train and active Worker Train Consists.
         /// </summary>
         [HarmonyPatch(typeof(TrainCarExplosion), "CreateExplosion")]
         public static class TrainCarExplosion_CreateExplosion_Patch
@@ -212,7 +212,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents stress buildup derailments on AI-controlled rolling stock.
+        /// Prevents stress buildup derailments on rolling stock in Ambient Train and active Worker Train Consists.
         /// </summary>
         [HarmonyPatch(typeof(TrainStress), "Derail")]
         public static class TrainStress_Derail_Patch
@@ -250,7 +250,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents individual bogie derailment on AI-controlled rolling stock.
+        /// Prevents individual bogie derailment on rolling stock in Ambient Train and active Worker Train Consists.
         /// </summary>
         [HarmonyPatch(typeof(Bogie), "Derail")]
         public static class Bogie_Derail_Patch
@@ -272,7 +272,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents full car derailment on AI-controlled rolling stock.
+        /// Prevents full car derailment on rolling stock in Ambient Train and active Worker Train Consists.
         /// </summary>
         [HarmonyPatch(typeof(TrainCar), "DerailAllBogies")]
         public static class TrainCar_DerailAllBogies_Patch

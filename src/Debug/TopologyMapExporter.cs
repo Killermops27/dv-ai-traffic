@@ -16,7 +16,7 @@ using Newtonsoft.Json;
 namespace AITraffic.Diagnostics
 {
     /// <summary>
-    /// Debug-only exporter that inspects the rail network, classifies candidate spawns & sidings,
+    /// Debug-only exporter that inspects the rail network, classifies candidate spawns, Yard Tracks & Passing Loops,
     /// performs batch corridor navigability verification, and exports a standalone interactive
     /// HTML5/SVG vector map directly to the user's Desktop.
     /// Excluded entirely from Release builds via #if DEBUG.
@@ -429,7 +429,7 @@ namespace AITraffic.Diagnostics
                     }
                 }
 
-                // 7. Gather Active AI Trains
+                // 7. Gather active Ambient Trains and Worker Trains
                 var trainDtos = new List<TrainDto>();
                 if (TrafficManager.Instance != null && TrafficManager.Instance.ActiveEngineers != null)
                 {
@@ -461,7 +461,7 @@ namespace AITraffic.Diagnostics
                         trainDtos.Add(new TrainDto
                         {
                             carId = eng.TrainCar.ID ?? "Loco",
-                            consist = eng.IsWorkerDriven ? "Player Worker" : "Ambient AI",
+                            consist = eng.IsWorkerDriven ? "Worker Train" : "Ambient Train",
                             speed = (float)Math.Round(Mathf.Abs(eng.CurrentSpeedKmh), 1),
                             heading = (float)Math.Round(headingDeg, 1),
                             orig = eng.OriginStationName ?? "",

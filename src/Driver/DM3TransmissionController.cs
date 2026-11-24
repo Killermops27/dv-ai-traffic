@@ -254,7 +254,7 @@ namespace AITraffic.Driver
             }
 
             // Active hill-launch escalation or wheel slip holds heavy-load sequential shifting ([AIE-21]).
-            if (_engineer.IsHillStarting || _engineer.HillStage != AIEngineer.HillLaunchStage.None || _engineer.IsWheelSlipping)
+            if (_engineer.IsHillLaunching || _engineer.HillStage != AIEngineer.HillLaunchStage.None || _engineer.IsWheelSlipping)
             {
                 return 1.0f;
             }
@@ -331,7 +331,7 @@ namespace AITraffic.Driver
                 bool liveHighRpm = _portEngineRpm != null
                     && _portEngineRpm.Value >= HighRpmSafetyUpshift
                     && speedKmh >= curDef.MaxSpeedKmh * 0.72f
-                    && (_engineer == null || (!_engineer.IsHillStarting && _engineer.HillStage == AIEngineer.HillLaunchStage.None));
+                    && (_engineer == null || (!_engineer.IsHillLaunching && _engineer.HillStage == AIEngineer.HillLaunchStage.None));
 
                 if (speedKmh >= upshiftKmh || liveHighRpm)
                 {

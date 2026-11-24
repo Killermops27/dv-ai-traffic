@@ -20,8 +20,8 @@ namespace AITraffic.Workers.Radio
     public class WorkerRadioScanState : AStateBehaviour
     {
         private readonly TrainCar _hoveredLoco;
-        private readonly AtoBHaulTask _hoveredTask;
-        private readonly WorkerItinerarySheet _hoveredSheet;
+        private readonly HaulTask _hoveredTask;
+        private readonly ItinerarySheet _hoveredSheet;
         private readonly int _raycastMask;
 
         public WorkerRadioScanState()
@@ -29,12 +29,12 @@ namespace AITraffic.Workers.Radio
         {
         }
 
-        public WorkerRadioScanState(TrainCar hoveredLoco, AtoBHaulTask hoveredTask)
+        public WorkerRadioScanState(TrainCar hoveredLoco, HaulTask hoveredTask)
             : this(hoveredLoco, hoveredTask, null)
         {
         }
 
-        private WorkerRadioScanState(TrainCar hoveredLoco, AtoBHaulTask hoveredTask, WorkerItinerarySheet hoveredSheet)
+        private WorkerRadioScanState(TrainCar hoveredLoco, HaulTask hoveredTask, ItinerarySheet hoveredSheet)
             : base(BuildState(hoveredLoco, hoveredTask, hoveredSheet))
         {
             _hoveredLoco = hoveredLoco;
@@ -48,12 +48,12 @@ namespace AITraffic.Workers.Radio
             }
         }
 
-        private static CommsRadioState BuildState(TrainCar loco, AtoBHaulTask task, WorkerItinerarySheet sheet)
+        private static CommsRadioState BuildState(TrainCar loco, HaulTask task, ItinerarySheet sheet)
         {
             int activeCount = (WorkerManager.Instance != null && WorkerManager.Instance.ActiveTasks != null)
                 ? WorkerManager.Instance.ActiveTasks.Count
                 : 0;
-            AtoBHaulTask alertTask = (WorkerManager.Instance != null) ? WorkerManager.Instance.GetFirstAlertingTask() : null;
+            HaulTask alertTask = (WorkerManager.Instance != null) ? WorkerManager.Instance.GetFirstAlertingTask() : null;
 
             if (sheet != null && sheet.Status == ItinerarySheetStatus.Draft && sheet.Data != null && task == null)
             {
@@ -91,7 +91,7 @@ namespace AITraffic.Workers.Radio
                 {
                     return new CommsRadioState(
                         "AI WORKER",
-                        string.Format("Active Trains: {0}\nPoint at train to hire\nor press Trigger/Scroll\nfor Active Fleet.", activeCount),
+                        string.Format("Active Trains: {0}\nPoint to dispatch, or\npress Trigger/Scroll\nfor Active Fleet.", activeCount),
                         "ACTIVE TRAINS",
                         LCDArrowState.Right,
                         LEDState.On,
@@ -101,7 +101,7 @@ namespace AITraffic.Workers.Radio
 
                 return new CommsRadioState(
                     "AI WORKER",
-                    "Point at train or\nprinted itinerary sheet\nto hire an AI driver.",
+                    "Point at train or\nprinted Itinerary Sheet\nto dispatch AI worker.",
                     "",
                     LCDArrowState.Off,
                     LEDState.Off,
@@ -145,8 +145,8 @@ namespace AITraffic.Workers.Radio
         public override AStateBehaviour OnUpdate(CommsRadioUtility utility)
         {
             TrainCar detectedLoco = null;
-            WorkerItinerarySheet directHitSheet = null;
-            WorkerItinerarySheet resolvedSheet = null;
+            ItinerarySheet directHitSheet = null;
+            ItinerarySheet resolvedSheet = null;
 
             if (utility != null && utility.SignalOrigin != null)
             {
@@ -154,7 +154,7 @@ namespace AITraffic.Workers.Radio
                 RaycastHit sheetHit;
                 if (Physics.Raycast(utility.SignalOrigin.position, utility.SignalOrigin.forward, out sheetHit, 10f, ~0, QueryTriggerInteraction.Ignore))
                 {
-                    var hitSheet = sheetHit.collider != null ? sheetHit.collider.GetComponentInParent<WorkerItinerarySheet>() : null;
+                    var hitSheet = sheetHit.collider != null ? sheetHit.collider.GetComponentInParent<ItinerarySheet>() : null;
                     if (hitSheet != null && hitSheet.Status == ItinerarySheetStatus.Draft && hitSheet.Data != null)
                     {
                         directHitSheet = hitSheet;
@@ -203,7 +203,7 @@ namespace AITraffic.Workers.Radio
                 detectedLoco = PlayerManager.Car;
             }
 
-            AtoBHaulTask newTask = (detectedLoco != null && WorkerManager.Instance != null)
+            HaulTask newTask = (detectedLoco != null && WorkerManager.Instance != null)
                 ? WorkerManager.Instance.GetActiveTask(detectedLoco)
                 : null;
 
@@ -211,18 +211,18 @@ namespace AITraffic.Workers.Radio
             {
                 if (detectedLoco != null && newTask == null)
                 {
-                    resolvedSheet = WorkerItinerarySheet.FindHeldOrPocketDraftSheet(detectedLoco)
-                        ?? WorkerItinerarySheet.FindDraftSheetForLocomotive(detectedLoco);
+                    resolvedSheet = ItinerarySheet.FindHeldOrPocketDraftSheet(detectedLoco)
+                        ?? ItinerarySheet.FindDraftSheetForLocomotive(detectedLoco);
                 }
                 else if (detectedLoco == null)
                 {
                     int activeCount = (WorkerManager.Instance != null && WorkerManager.Instance.ActiveTasks != null)
                         ? WorkerManager.Instance.ActiveTasks.Count
                         : 0;
-                    AtoBHaulTask alertTask = (WorkerManager.Instance != null) ? WorkerManager.Instance.GetFirstAlertingTask() : null;
+                    HaulTask alertTask = (WorkerManager.Instance != null) ? WorkerManager.Instance.GetFirstAlertingTask() : null;
                     if (alertTask == null && activeCount == 0)
                     {
-                        resolvedSheet = WorkerItinerarySheet.FindHeldOrPocketDraftSheet(null);
+                        resolvedSheet = ItinerarySheet.FindHeldOrPocketDraftSheet(null);
                     }
                 }
             }
@@ -267,7 +267,7 @@ namespace AITraffic.Workers.Radio
 
                 if (_hoveredLoco == null)
                 {
-                    AtoBHaulTask alertTask = (WorkerManager.Instance != null) ? WorkerManager.Instance.GetFirstAlertingTask() : null;
+                    HaulTask alertTask = (WorkerManager.Instance != null) ? WorkerManager.Instance.GetFirstAlertingTask() : null;
                     if (alertTask != null)
                     {
                         if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
@@ -306,7 +306,7 @@ namespace AITraffic.Workers.Radio
     }
 
     /// <summary>
-    /// Diegetic Comms Radio confirmation state for activating a printed Draft WorkerItinerarySheet
+    /// Diegetic Comms Radio confirmation state for activating a printed Draft ItinerarySheet
     /// (with manual A-to-B bypass when a locomotive is selected).
     /// </summary>
     // CRITICAL INVARIANT [WRK-15]: Radio sheet dispatch activates strictly via WorkerManager.ActivateItinerarySheet so billing,
@@ -320,18 +320,18 @@ namespace AITraffic.Workers.Radio
             Back
         }
 
-        private readonly WorkerItinerarySheet _sheet;
+        private readonly ItinerarySheet _sheet;
         private readonly TrainCar _fallbackLoco;
         private readonly List<SheetAction> _actions;
         private readonly int _selectedIndex;
         private readonly string _errorText;
 
-        public WorkerRadioActivateSheetState(WorkerItinerarySheet sheet, TrainCar fallbackLoco, int selectedIndex = 0, string errorText = null)
+        public WorkerRadioActivateSheetState(ItinerarySheet sheet, TrainCar fallbackLoco, int selectedIndex = 0, string errorText = null)
             : this(sheet, fallbackLoco, BuildActions(sheet, fallbackLoco, errorText), selectedIndex, errorText)
         {
         }
 
-        private WorkerRadioActivateSheetState(WorkerItinerarySheet sheet, TrainCar fallbackLoco, List<SheetAction> actions, int rawIndex, string errorText)
+        private WorkerRadioActivateSheetState(ItinerarySheet sheet, TrainCar fallbackLoco, List<SheetAction> actions, int rawIndex, string errorText)
             : base(BuildState(sheet, actions, NormalizeIndex(rawIndex, actions), errorText))
         {
             _sheet = sheet;
@@ -347,7 +347,7 @@ namespace AITraffic.Workers.Radio
             return ((raw % actions.Count) + actions.Count) % actions.Count;
         }
 
-        private static List<SheetAction> BuildActions(WorkerItinerarySheet sheet, TrainCar fallbackLoco, string errorText)
+        private static List<SheetAction> BuildActions(ItinerarySheet sheet, TrainCar fallbackLoco, string errorText)
         {
             var list = new List<SheetAction>();
             if (!string.IsNullOrEmpty(errorText) || sheet == null || sheet.Status != ItinerarySheetStatus.Draft || sheet.Data == null)
@@ -365,7 +365,7 @@ namespace AITraffic.Workers.Radio
             return list;
         }
 
-        private static string FormatSheetRouteSummary(WorkerItinerarySheetData data)
+        private static string FormatSheetRouteSummary(ItinerarySheetData data)
         {
             if (data == null || data.Legs == null || data.Legs.Count == 0) return "No stops";
             var parts = new List<string>(data.Legs.Count);
@@ -382,7 +382,7 @@ namespace AITraffic.Workers.Radio
             return joined;
         }
 
-        private static CommsRadioState BuildState(WorkerItinerarySheet sheet, List<SheetAction> actions, int idx, string errorText)
+        private static CommsRadioState BuildState(ItinerarySheet sheet, List<SheetAction> actions, int idx, string errorText)
         {
             if (!string.IsNullOrEmpty(errorText))
             {
@@ -408,7 +408,7 @@ namespace AITraffic.Workers.Radio
                 );
             }
 
-            WorkerItinerarySheetData data = sheet.Data;
+            ItinerarySheetData data = sheet.Data;
             string sheetId = !string.IsNullOrEmpty(data.SheetId) ? data.SheetId : "DRAFT";
             string locoId = !string.IsNullOrEmpty(data.LocoId) ? data.LocoId : "Loco";
             SheetAction act = actions[idx];
@@ -648,7 +648,7 @@ namespace AITraffic.Workers.Radio
     }
 
     /// <summary>
-    /// Third configuration step: player scrolls to select the arrival track (Auto Siding vs Specific Siding).
+    /// Third configuration step: player scrolls to select the arrival track (Auto Clear Siding vs Specific Track).
     /// </summary>
     public class WorkerRadioSelectTrackState : AStateBehaviour
     {
@@ -838,7 +838,7 @@ namespace AITraffic.Workers.Radio
             }
 
             float routeDist = routePath.TotalDistance;
-            double fee = WorkerManager.Instance.CalculateHiringFee(routeDist, totalMass);
+            double fee = WorkerManager.Instance.CalculateDispatchFee(routeDist, totalMass);
             double playerMoney = Inventory.Instance != null ? Inventory.Instance.PlayerMoney : 0.0;
 
             if (playerMoney < fee)
@@ -853,7 +853,7 @@ namespace AITraffic.Workers.Radio
             string previewTag = WorkerManager.GetTurnaroundPreviewLabel(plan);
             string maneuverLine = !string.IsNullOrEmpty(previewTag) ? string.Format("\nPlan: {0}", previewTag) : string.Empty;
             res.State = new CommsRadioState(
-                "DISPATCH DRIVER?",
+                "DISPATCH WORKER?",
                 string.Format("<b>{0} -> {1}</b>\nTrack: {2}{3}\nFee: ${4:N0} ({5:F1}km)\n[Scroll: Cancel/Back]",
                     ModCompatManager.GetCarId(loco), stationName, destTrack.name, maneuverLine, fee, routeDist / 1000f),
                 "CONFIRM & PAY",
@@ -1005,7 +1005,7 @@ namespace AITraffic.Workers.Radio
             if (destTrack == null)
             {
                 res.IsValid = false;
-                res.State = CreateErrorState(string.Format("No clear siding found\n(need len >= {0:F0}m)", totalLen + 25f));
+                res.State = CreateErrorState(string.Format("No clear track found\n(need len >= {0:F0}m)", totalLen + 25f));
                 return res;
             }
 
@@ -1152,14 +1152,14 @@ namespace AITraffic.Workers.Radio
                     return new WorkerRadioScanState();
                 }
 
-                string hireStatus;
+                string dispatchStatus;
                 // CRITICAL INVARIANT [WRK-10, WRK-13]: Preserve [AUTO] provenance by passing specificDestTrack: _specificTrack
                 // and supplying _resolvedTrack via precomputedAutoTrack when _specificTrack == null.
-                bool success = WorkerManager.Instance.HireDriverForAtoB(
+                bool success = WorkerManager.Instance.DispatchWorkerForHaul(
                     _loco,
                     _station,
                     _specificTrack,
-                    out hireStatus,
+                    out dispatchStatus,
                     _resolvedPlan,
                     _specificTrack == null ? _resolvedTrack : null);
                 if (success)
@@ -1192,22 +1192,22 @@ namespace AITraffic.Workers.Radio
     {
         private readonly int _selectedIndex;
         private readonly int _totalEntries;
-        private readonly AtoBHaulTask _selectedTask;
+        private readonly HaulTask _selectedTask;
         private float _refreshTimer;
 
         public WorkerRadioActiveListState(int selectedIndex)
             : this(selectedIndex, (WorkerManager.Instance != null && WorkerManager.Instance.ActiveTasks != null)
                 ? WorkerManager.Instance.ActiveTasks
-                : new List<AtoBHaulTask>())
+                : new List<HaulTask>())
         {
         }
 
-        private WorkerRadioActiveListState(int rawIndex, List<AtoBHaulTask> tasks)
+        private WorkerRadioActiveListState(int rawIndex, List<HaulTask> tasks)
             : this(tasks, tasks.Count + 1, ((rawIndex % (tasks.Count + 1) + (tasks.Count + 1)) % (tasks.Count + 1)))
         {
         }
 
-        private WorkerRadioActiveListState(List<AtoBHaulTask> tasks, int totalEntries, int normalizedIndex)
+        private WorkerRadioActiveListState(List<HaulTask> tasks, int totalEntries, int normalizedIndex)
             : base(BuildState(tasks, totalEntries, normalizedIndex))
         {
             _selectedIndex = normalizedIndex;
@@ -1216,13 +1216,13 @@ namespace AITraffic.Workers.Radio
             _refreshTimer = 0.5f;
         }
 
-        private static CommsRadioState BuildState(List<AtoBHaulTask> tasks, int totalEntries, int idx)
+        private static CommsRadioState BuildState(List<HaulTask> tasks, int totalEntries, int idx)
         {
             if (idx == tasks.Count || tasks.Count == 0)
             {
                 return new CommsRadioState(
                     string.Format("ACTIVE FLEET ({0})", tasks.Count),
-                    "[+ Scan / New Haul]\nReturn to laser scan\nto hire a new worker\nor inspect cars.",
+                    "[+ Scan / New Haul]\nReturn to laser scan\nto dispatch a worker\nor inspect cars.",
                     "SCAN MODE",
                     LCDArrowState.Right,
                     LEDState.Off,
@@ -1230,7 +1230,7 @@ namespace AITraffic.Workers.Radio
                 );
             }
 
-            AtoBHaulTask selectedTask = tasks[idx];
+            HaulTask selectedTask = tasks[idx];
             string locoId = (selectedTask != null && selectedTask.LeadLocomotive != null)
                 ? ModCompatManager.GetCarId(selectedTask.LeadLocomotive)
                 : "Consist";
@@ -1244,7 +1244,7 @@ namespace AITraffic.Workers.Radio
             if (selectedTask != null)
             {
                 if (selectedTask.HasPendingBlockedAlert) stateTag = "ALERT!";
-                else if (selectedTask.Engineer != null && selectedTask.Engineer.State == EngineState.PlayerCoPilotStandby) stateTag = "CO-PILOT";
+                else if (selectedTask.Engineer != null && selectedTask.Engineer.State == EngineState.CoPilotStandby) stateTag = "CO-PILOT";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsEmergencyStopped) stateTag = "E-STOP";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsRunAroundActive) stateTag = "RUN-AROUND";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsReverseShoveActive) stateTag = "SHOVING";
@@ -1252,8 +1252,8 @@ namespace AITraffic.Workers.Radio
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsSetOutActive) stateTag = "SET-OUT";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsHoldingAtLoop) stateTag = "HOLD-LOOP";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsWorkerApproachStaging) stateTag = "STAGING";
-                else if (selectedTask.IsInfiniteIntermediateHold) stateTag = "HOLD-WPT";
-                else if (selectedTask.Status == HaulTaskStatus.WaitingAtIntermediate) stateTag = "DWELL";
+                else if (selectedTask.IsManualWaypointHold) stateTag = "HOLD-WPT";
+                else if (selectedTask.Status == HaulTaskStatus.WaypointDwell) stateTag = "DWELL";
                 else if (selectedTask.CurrentSpeedKmh < 0.5f) stateTag = "WAIT";
             }
 
@@ -1321,11 +1321,11 @@ namespace AITraffic.Workers.Radio
     /// </summary>
     public class WorkerRadioTrainDetailState : AStateBehaviour
     {
-        private readonly AtoBHaulTask _task;
+        private readonly HaulTask _task;
         private readonly int _returnListIndex;
         private float _refreshTimer;
 
-        public WorkerRadioTrainDetailState(AtoBHaulTask task, int returnListIndex)
+        public WorkerRadioTrainDetailState(HaulTask task, int returnListIndex)
             : base(BuildState(task))
         {
             _task = task;
@@ -1333,7 +1333,7 @@ namespace AITraffic.Workers.Radio
             _refreshTimer = 0.5f;
         }
 
-        private static CommsRadioState BuildState(AtoBHaulTask task)
+        private static CommsRadioState BuildState(HaulTask task)
         {
             if (task == null || task.LeadLocomotive == null)
             {
@@ -1370,12 +1370,12 @@ namespace AITraffic.Workers.Radio
             string stateInfo = task.Engineer != null ? task.Engineer.State.ToString() : task.Status.ToString();
             if (task.Engineer != null && task.Engineer.IsSetOutActive) stateInfo = task.Engineer.SetOutStatusText;
             else if (task.HasPendingBlockedAlert) stateInfo = "BLOCKED >30s";
-            else if (task.Engineer != null && task.Engineer.State == EngineState.PlayerCoPilotStandby) stateInfo = "CO-PILOT STANDBY";
+            else if (task.Engineer != null && task.Engineer.State == EngineState.CoPilotStandby) stateInfo = "CO-PILOT STANDBY";
             else if (task.Engineer != null && task.Engineer.IsEmergencyStopped) stateInfo = "E-STOP (MAX BRK)";
             else if (task.Engineer != null && task.Engineer.IsTurnaroundActive) stateInfo = task.Engineer.TurnaroundStatusText;
             else if (task.Engineer != null && task.Engineer.IsHoldingAtLoop) stateInfo = "HOLD AT LOOP";
             else if (task.Engineer != null && task.Engineer.IsWorkerApproachStaging) stateInfo = "STAGING (TRACK OCCUPIED)";
-            else if (task.IsInfiniteIntermediateHold) stateInfo = "HOLD AT WAYPOINT";
+            else if (task.IsManualWaypointHold) stateInfo = "HOLD AT WAYPOINT";
 
             int dropCount = task.CurrentLegSetOutCount;
             string detailTitle = task.IsMultiLeg
@@ -1434,7 +1434,7 @@ namespace AITraffic.Workers.Radio
 
     /// <summary>
     /// Remote command menu for an active worker train:
-    /// Resume Run, Hold at Next Loop, Emergency Stop, Blocked Menu (if blocked), Abort & Hand Over, Back.
+    /// Resume Run, Hold at Next Loop, Emergency Stop, Blocked Menu (if blocked), Cancel Task, Back.
     /// </summary>
     public class WorkerRadioInFlightCommandsState : AStateBehaviour
     {
@@ -1445,26 +1445,26 @@ namespace AITraffic.Workers.Radio
             HoldAtNextLoop,
             EmergencyStop,
             BlockedMenu,
-            AbortAndHandOver,
+            CancelTask,
             Back
         }
 
-        private readonly AtoBHaulTask _task;
+        private readonly HaulTask _task;
         private readonly int _selectedIndex;
         private readonly int _returnListIndex;
         private readonly List<CommandOption> _options;
 
-        public WorkerRadioInFlightCommandsState(AtoBHaulTask task, int selectedIndex, int returnListIndex)
+        public WorkerRadioInFlightCommandsState(HaulTask task, int selectedIndex, int returnListIndex)
             : this(task, selectedIndex, returnListIndex, GetCommandOptions(task))
         {
         }
 
-        private WorkerRadioInFlightCommandsState(AtoBHaulTask task, int rawIndex, int returnListIndex, List<CommandOption> options)
+        private WorkerRadioInFlightCommandsState(HaulTask task, int rawIndex, int returnListIndex, List<CommandOption> options)
             : this(task, (options.Count > 0) ? ((rawIndex % options.Count + options.Count) % options.Count) : 0, returnListIndex, options, true)
         {
         }
 
-        private WorkerRadioInFlightCommandsState(AtoBHaulTask task, int selectedIndex, int returnListIndex, List<CommandOption> options, bool dummy)
+        private WorkerRadioInFlightCommandsState(HaulTask task, int selectedIndex, int returnListIndex, List<CommandOption> options, bool dummy)
             : base(BuildState(task, selectedIndex, options))
         {
             _task = task;
@@ -1473,7 +1473,7 @@ namespace AITraffic.Workers.Radio
             _options = options;
         }
 
-        private static List<CommandOption> GetCommandOptions(AtoBHaulTask task)
+        private static List<CommandOption> GetCommandOptions(HaulTask task)
         {
             var options = new List<CommandOption>();
             if (task == null || task.LeadLocomotive == null)
@@ -1482,10 +1482,10 @@ namespace AITraffic.Workers.Radio
                 return options;
             }
 
-            bool isCoPilotStandby = task.Engineer != null && task.Engineer.State == EngineState.PlayerCoPilotStandby;
+            bool isCoPilotStandby = task.Engineer != null && task.Engineer.State == EngineState.CoPilotStandby;
             bool isSetOutActive = task.Engineer != null && task.Engineer.IsSetOutActive;
             bool needsResume = isCoPilotStandby
-                || task.Status == HaulTaskStatus.WaitingAtIntermediate
+                || task.Status == HaulTaskStatus.WaypointDwell
                 || (task.Engineer != null && (task.Engineer.IsEmergencyStopped || task.Engineer.IsHoldingAtLoop || task.Engineer.HoldAtNextLoopRequested));
 
             if (needsResume)
@@ -1511,12 +1511,12 @@ namespace AITraffic.Workers.Radio
             {
                 options.Add(CommandOption.ResumeRun);
             }
-            options.Add(CommandOption.AbortAndHandOver);
+            options.Add(CommandOption.CancelTask);
             options.Add(CommandOption.Back);
             return options;
         }
 
-        private static CommsRadioState BuildState(AtoBHaulTask task, int idx, List<CommandOption> options)
+        private static CommsRadioState BuildState(HaulTask task, int idx, List<CommandOption> options)
         {
             if (task == null || task.LeadLocomotive == null || options == null || options.Count == 0)
             {
@@ -1533,7 +1533,7 @@ namespace AITraffic.Workers.Radio
             switch (cmd)
             {
                 case CommandOption.ResumeRun:
-                    if (task.Engineer != null && task.Engineer.State == EngineState.PlayerCoPilotStandby)
+                    if (task.Engineer != null && task.Engineer.State == EngineState.CoPilotStandby)
                     {
                         body = "Resume AI Driving:\nSmoothly blend cab levers\nover 2.0s and return\ncontrol to AI Co-Pilot.";
                         actionLabel = "RESUME AI DRIVING";
@@ -1563,12 +1563,12 @@ namespace AITraffic.Workers.Radio
                     }
                     else
                     {
-                        body = "Change Dest. Track:\nSelect an alternate clear\narrival siding en route.";
+                        body = "Change Dest. Track:\nSelect an alternate clear\nYard Track en route.";
                     }
                     actionLabel = "CHANGE TRACK";
                     break;
                 case CommandOption.HoldAtNextLoop:
-                    body = "Hold at Next Loop:\nPull clear into the next\npassing siding/loop on\nroute and hold.";
+                    body = "Hold at Next Loop:\nPull clear into the next\nPassing Loop on route\nand hold.";
                     actionLabel = "HOLD AT LOOP";
                     break;
                 case CommandOption.EmergencyStop:
@@ -1576,13 +1576,13 @@ namespace AITraffic.Workers.Radio
                     actionLabel = "E-STOP";
                     break;
                 case CommandOption.BlockedMenu:
-                    body = "Blocked-Track Orders:\nReview pre-calculated\nbypass, siding backup,\nor wait timers.";
+                    body = "Blocked-Track Orders:\nReview pre-calculated\nbypass, Yield Reverse,\nor wait timers.";
                     actionLabel = "BLOCKED MENU";
                     break;
-                case CommandOption.AbortAndHandOver:
+                case CommandOption.CancelTask:
                     double refund = WorkerManager.Instance != null ? WorkerManager.Instance.CalculateCancellationRefund(task) : 0.0;
-                    body = string.Format("Abort & Hand Over:\nDismiss AI driver and\nreturn manual control.\nEst. Refund: ${0:F0}", refund);
-                    actionLabel = "ABORT HAUL";
+                    body = string.Format("Cancel Task:\nDismiss AI worker and\nreturn manual control.\nEst. Refund: ${0:F0}", refund);
+                    actionLabel = "CANCEL TASK";
                     break;
                 default:
                     body = "Return to train\ntelemetry overview.";
@@ -1632,7 +1632,7 @@ namespace AITraffic.Workers.Radio
                     case CommandOption.BlockedMenu:
                         if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
                         return new WorkerRadioBlockedMenuState(_task, 0, _returnListIndex);
-                    case CommandOption.AbortAndHandOver:
+                    case CommandOption.CancelTask:
                         WorkerManager.Instance.CancelTask(_task);
                         if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Cancel, utility.SignalOrigin);
                         return new WorkerRadioActiveListState(0);
@@ -1647,7 +1647,7 @@ namespace AITraffic.Workers.Radio
 
     /// <summary>
     /// Goal 4 in-flight arrival track selector and non-blocking async rerouter
-    /// for an active worker haul (`EnRoute` or `WaitingAtIntermediate`).
+    /// for an active worker haul (`EnRoute` or `WaypointDwell`).
     /// </summary>
     // CRITICAL INVARIANT [WRK-15]: In-flight track changes enforce [WRK-14] double-ended set-out safety,
     // [RGR-06] StrictlyAvoidOccupied, and non-blocking Pathfinder.FindPathAsync in OnUpdate.
@@ -1660,7 +1660,7 @@ namespace AITraffic.Workers.Radio
             public bool IsBack;
         }
 
-        private readonly AtoBHaulTask _task;
+        private readonly HaulTask _task;
         private readonly int _returnListIndex;
         private readonly StationController _station;
         private readonly RailTrack _currentLegTrack;
@@ -1675,12 +1675,12 @@ namespace AITraffic.Workers.Radio
         private readonly int _autoCandidateIdx;
         private readonly string _errorMessage;
 
-        public WorkerRadioChangeDestTrackState(AtoBHaulTask task, int returnListIndex)
+        public WorkerRadioChangeDestTrackState(HaulTask task, int returnListIndex)
             : this(task, returnListIndex, CreateInitialData(task))
         {
         }
 
-        private WorkerRadioChangeDestTrackState(AtoBHaulTask task, int returnListIndex, StateData data)
+        private WorkerRadioChangeDestTrackState(HaulTask task, int returnListIndex, StateData data)
             : base(data.LcdState)
         {
             _task = task;
@@ -1716,7 +1716,7 @@ namespace AITraffic.Workers.Radio
             public CommsRadioState LcdState;
         }
 
-        private static StateData CreateInitialData(AtoBHaulTask task)
+        private static StateData CreateInitialData(HaulTask task)
         {
             var data = new StateData { Choices = new List<TrackChoice>() };
             ItineraryLeg targetLeg;
@@ -1769,7 +1769,7 @@ namespace AITraffic.Workers.Radio
             );
         }
 
-        private static CommsRadioState BuildPlanningLcd(AtoBHaulTask task, RailTrack destTrack, int candNum, int candTotal)
+        private static CommsRadioState BuildPlanningLcd(HaulTask task, RailTrack destTrack, int candNum, int candTotal)
         {
             string locoId = (task != null && task.LeadLocomotive != null) ? ModCompatManager.GetCarId(task.LeadLocomotive) : "Loco";
             string candNote = (candTotal > 1) ? string.Format(" ({0}/{1})", candNum, candTotal) : string.Empty;
@@ -1797,7 +1797,7 @@ namespace AITraffic.Workers.Radio
 
             if (c.IsAuto)
             {
-                string note = data.RequiresDoubleEnded ? "Double-ended siding req." : "Any free receiving track.";
+                string note = data.RequiresDoubleEnded ? "Double-ended track req." : "Any free receiving track.";
                 return new CommsRadioState(
                     title,
                     string.Format("Track: <b>[Auto Clear Siding]</b>\n{0}\n[Scroll +/- | Trigger: Set]", note),
@@ -1905,7 +1905,7 @@ namespace AITraffic.Workers.Radio
             var failData = SnapshotData();
             failData.PendingPathTask = null;
             failData.ErrorMessage = _pendingIsAuto
-                ? "No clear reachable\nauto siding found!"
+                ? "No clear reachable\nauto track found!"
                 : string.Format("No clear route to\n'{0}'!", _pendingTargetTrack != null ? _pendingTargetTrack.name : "track");
             failData.LcdState = BuildErrorLcd(failData.ErrorMessage);
             return new WorkerRadioChangeDestTrackState(_task, _returnListIndex, failData);
@@ -2050,7 +2050,7 @@ namespace AITraffic.Workers.Radio
 
                     if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Warning, utility.SignalOrigin);
                     var errData = SnapshotData();
-                    errData.ErrorMessage = "No clear arrival\nsidings found!";
+                    errData.ErrorMessage = "No clear arrival\nYard Tracks found!";
                     errData.LcdState = BuildErrorLcd(errData.ErrorMessage);
                     return new WorkerRadioChangeDestTrackState(_task, _returnListIndex, errData);
                 }
@@ -2062,8 +2062,8 @@ namespace AITraffic.Workers.Radio
 
     /// <summary>
     /// Blocked-Track Escalation Menu (Goal 9):
-    /// Presents pre-calculated bypass/siding options alongside multiple "Wait for X time" timers
-    /// (Wait 1 Min, Wait 3 Min, Wait 5 Min) and Hand Over Control.
+    /// Presents pre-calculated bypass/Yield Reverse options alongside multiple "Wait for X time" timers
+    /// (Wait 1 Min, Wait 3 Min, Wait 5 Min) and Cancel Task.
     /// </summary>
     public class WorkerRadioBlockedMenuState : AStateBehaviour
     {
@@ -2073,27 +2073,27 @@ namespace AITraffic.Workers.Radio
             Wait3Min,
             Wait5Min,
             RerouteBypass,
-            BackupIntoSiding,
-            HandOverControl,
+            YieldReverse,
+            CancelTask,
             Back
         }
 
-        private readonly AtoBHaulTask _task;
+        private readonly HaulTask _task;
         private readonly int _selectedIndex;
         private readonly int _returnListIndex;
         private readonly List<BlockedAction> _actions;
 
-        public WorkerRadioBlockedMenuState(AtoBHaulTask task, int selectedIndex, int returnListIndex)
+        public WorkerRadioBlockedMenuState(HaulTask task, int selectedIndex, int returnListIndex)
             : this(task, selectedIndex, returnListIndex, GetBlockedActions(task))
         {
         }
 
-        private WorkerRadioBlockedMenuState(AtoBHaulTask task, int rawIndex, int returnListIndex, List<BlockedAction> actions)
+        private WorkerRadioBlockedMenuState(HaulTask task, int rawIndex, int returnListIndex, List<BlockedAction> actions)
             : this(task, (actions.Count > 0) ? ((rawIndex % actions.Count + actions.Count) % actions.Count) : 0, returnListIndex, actions, true)
         {
         }
 
-        private WorkerRadioBlockedMenuState(AtoBHaulTask task, int selectedIndex, int returnListIndex, List<BlockedAction> actions, bool dummy)
+        private WorkerRadioBlockedMenuState(HaulTask task, int selectedIndex, int returnListIndex, List<BlockedAction> actions, bool dummy)
             : base(BuildState(task, selectedIndex, actions))
         {
             _task = task;
@@ -2102,7 +2102,7 @@ namespace AITraffic.Workers.Radio
             _actions = actions;
         }
 
-        private static List<BlockedAction> GetBlockedActions(AtoBHaulTask task)
+        private static List<BlockedAction> GetBlockedActions(HaulTask task)
         {
             var actions = new List<BlockedAction>();
             if (task == null || task.LeadLocomotive == null || task.Engineer == null)
@@ -2115,19 +2115,19 @@ namespace AITraffic.Workers.Radio
             {
                 actions.Add(BlockedAction.RerouteBypass);
             }
-            if (!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerTrailingSiding && !task.Engineer.IsSetOutActive)
+            if (!task.Engineer.IsTurnaroundActive && task.Engineer.HasPrecalculatedWorkerPassingLoop && !task.Engineer.IsSetOutActive)
             {
-                actions.Add(BlockedAction.BackupIntoSiding);
+                actions.Add(BlockedAction.YieldReverse);
             }
             actions.Add(BlockedAction.Wait1Min);
             actions.Add(BlockedAction.Wait3Min);
             actions.Add(BlockedAction.Wait5Min);
-            actions.Add(BlockedAction.HandOverControl);
+            actions.Add(BlockedAction.CancelTask);
             actions.Add(BlockedAction.Back);
             return actions;
         }
 
-        private static CommsRadioState BuildState(AtoBHaulTask task, int idx, List<BlockedAction> actions)
+        private static CommsRadioState BuildState(HaulTask task, int idx, List<BlockedAction> actions)
         {
             if (task == null || task.LeadLocomotive == null || task.Engineer == null || actions == null || actions.Count == 0)
             {
@@ -2151,9 +2151,9 @@ namespace AITraffic.Workers.Radio
                         reason, task.Engineer.PrecalculatedWorkerBypassIsShunting ? "shunting" : "mainline");
                     buttonText = "REROUTE BYPASS";
                     break;
-                case BlockedAction.BackupIntoSiding:
-                    body = string.Format("{0}\nOption: Reverse into\nclear trailing siding\nto yield right-of-way.", reason);
-                    buttonText = "BACKUP TO SIDING";
+                case BlockedAction.YieldReverse:
+                    body = string.Format("{0}\nOption: Reverse into\nclear Passing Loop\nto yield right-of-way.", reason);
+                    buttonText = "YIELD REVERSE";
                     break;
                 case BlockedAction.Wait1Min:
                     body = string.Format("{0}\nOption: Hold position\nfor 1 minute (60s)\nbefore re-checking.", reason);
@@ -2167,10 +2167,10 @@ namespace AITraffic.Workers.Radio
                     body = string.Format("{0}\nOption: Hold position\nfor 5 minutes (300s)\nbefore re-checking.", reason);
                     buttonText = "WAIT 5 MIN";
                     break;
-                case BlockedAction.HandOverControl:
+                case BlockedAction.CancelTask:
                     double refund = WorkerManager.Instance != null ? WorkerManager.Instance.CalculateCancellationRefund(task) : 0.0;
-                    body = string.Format("{0}\nOption: Dismiss driver &\ntake manual control.\nEst. Refund: ${1:F0}", reason, refund);
-                    buttonText = "HAND OVER";
+                    body = string.Format("{0}\nOption: Cancel Task &\nreturn manual control.\nEst. Refund: ${1:F0}", reason, refund);
+                    buttonText = "CANCEL TASK";
                     break;
                 default:
                     body = "Return to train\ntelemetry screen.";
@@ -2206,8 +2206,8 @@ namespace AITraffic.Workers.Radio
                         WorkerManager.Instance.RerouteBlockedTask(_task);
                         if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
                         return new WorkerRadioTrainDetailState(_task, _returnListIndex);
-                    case BlockedAction.BackupIntoSiding:
-                        WorkerManager.Instance.BackupBlockedTaskToSiding(_task);
+                    case BlockedAction.YieldReverse:
+                        WorkerManager.Instance.YieldReverseBlockedTask(_task);
                         if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
                         return new WorkerRadioTrainDetailState(_task, _returnListIndex);
                     case BlockedAction.Wait1Min:
@@ -2222,7 +2222,7 @@ namespace AITraffic.Workers.Radio
                         WorkerManager.Instance.WaitOnBlockedTask(_task, 300f);
                         if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
                         return new WorkerRadioTrainDetailState(_task, _returnListIndex);
-                    case BlockedAction.HandOverControl:
+                    case BlockedAction.CancelTask:
                         WorkerManager.Instance.CancelTask(_task);
                         if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Cancel, utility.SignalOrigin);
                         return new WorkerRadioActiveListState(0);

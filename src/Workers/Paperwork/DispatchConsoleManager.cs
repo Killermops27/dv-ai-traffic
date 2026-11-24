@@ -16,22 +16,22 @@ using AITraffic.Navigation;
 namespace AITraffic.Workers.Paperwork
 {
     /// <summary>
-    /// Manages 3D Station Desk Dispatch Consoles and elevated Output Trays on every station office desk,
+    /// Manages 3D Dispatch Consoles and elevated Output Trays on every station office desk,
     /// handling 1-click Auto-Fill from Coupled Jobs, non-blocking async route/turnaround/fee preview,
     /// and physical itinerary sheet printing without modal windows or input locks.
     /// </summary>
     // CRITICAL INVARIANT [WRK-15]: Station 3D dispatch consoles never alter vanilla JobValidator or jobBookletSpawnSurface
     // behavior, never run synchronous A* inside OnGUI, and never lock CursorManager, CustomMouseLook, or InputManager.
-    public class StationDispatchDeskManager
+    public class DispatchConsoleManager
     {
-        private static StationDispatchDeskManager s_instance;
-        public static StationDispatchDeskManager Instance
+        private static DispatchConsoleManager s_instance;
+        public static DispatchConsoleManager Instance
         {
             get
             {
                 if (s_instance == null)
                 {
-                    s_instance = new StationDispatchDeskManager();
+                    s_instance = new DispatchConsoleManager();
                 }
                 return s_instance;
             }
@@ -156,7 +156,7 @@ namespace AITraffic.Workers.Paperwork
         private GUIStyle _labelStyle;
         private bool _stylesReady;
 
-        private StationDispatchDeskManager() { }
+        private DispatchConsoleManager() { }
 
         public bool IsPlannerOpen { get { return false; } }
 
@@ -164,17 +164,17 @@ namespace AITraffic.Workers.Paperwork
         {
             if (s_instance == null)
             {
-                s_instance = new StationDispatchDeskManager();
+                s_instance = new DispatchConsoleManager();
             }
             s_instance._deskScanTimer = 0f;
             s_instance._proximityScanTimer = 0f;
-            s_instance.EnsureDeskPadsSpawned();
+            s_instance.EnsureConsolesSpawned();
         }
 
         public static void ResetForWorldUnload()
         {
             if (s_instance == null) return;
-            s_instance.DestroyAllDeskPads();
+            s_instance.DestroyAllConsoles();
             s_instance.ClearAsyncPreview();
             s_instance._activeConsole = null;
             s_instance._openedFromStation = null;
@@ -189,7 +189,7 @@ namespace AITraffic.Workers.Paperwork
             if (_deskScanTimer <= 0f)
             {
                 _deskScanTimer = 5.0f;
-                EnsureDeskPadsSpawned();
+                EnsureConsolesSpawned();
             }
 
             _proximityScanTimer -= deltaTime;
@@ -261,7 +261,7 @@ namespace AITraffic.Workers.Paperwork
         private void DrawCabHoldingPrompt()
         {
             if (PlayerManager.Car == null) return;
-            WorkerItinerarySheet held = WorkerItinerarySheet.FindHeldOrPocketDraftSheet(PlayerManager.Car);
+            ItinerarySheet held = ItinerarySheet.FindHeldOrPocketDraftSheet(PlayerManager.Car);
             if (held == null || !held.IsGrabbedByPlayer || held.Data == null) return;
 
             InitStyles();
@@ -283,7 +283,7 @@ namespace AITraffic.Workers.Paperwork
 
         public void OpenPlannerRemote(TrainCar preferredLoco = null)
         {
-            EnsureDeskPadsSpawned();
+            EnsureConsolesSpawned();
 
             Vector3 refPos = PlayerManager.PlayerTransform != null
                 ? PlayerManager.PlayerTransform.position
@@ -308,7 +308,7 @@ namespace AITraffic.Workers.Paperwork
                 if (WorkerManager.Instance != null)
                 {
                     WorkerManager.Instance.ShowToast(
-                        "No station office 3D Dispatch Terminal is active yet — walk into any station office.",
+                        "No station office 3D Dispatch Console is active yet — walk into any station office.",
                         "[AI Worker Dispatch]", 6f, playWarningSound: true);
                 }
                 return;
@@ -327,7 +327,7 @@ namespace AITraffic.Workers.Paperwork
                 string locoId = preferredLoco != null ? ModCompatManager.GetCarId(preferredLoco) : "locomotive";
                 string yardId = (nearest.Station != null && nearest.Station.stationInfo != null) ? nearest.Station.stationInfo.YardID : "Station";
                 WorkerManager.Instance.ShowToast(
-                    string.Format("Selected {0} on {1} Office 3D Dispatch Terminal — use the desk terminal buttons to plan & print.", locoId, yardId),
+                    string.Format("Selected {0} on {1} Office 3D Dispatch Console — use the console buttons to plan & print.", locoId, yardId),
                     "[AI Worker Dispatch]", 7f);
             }
         }
@@ -687,7 +687,7 @@ namespace AITraffic.Workers.Paperwork
                 snap.WalletMoney = Inventory.Instance != null ? Inventory.Instance.PlayerMoney : 0.0;
             }
 
-            DispatchPaperRenderer.RenderConsoleScreen(console.ScreenTexture, snap);
+            ItinerarySheetRenderer.RenderConsoleScreen(console.ScreenTexture, snap);
 
             if (console.AllValleyButtonMat != null)
             {
@@ -747,7 +747,7 @@ namespace AITraffic.Workers.Paperwork
                 {
                     TrainCar car = allCars[i];
                     if (car == null || !car.IsLoco || !TrainSpawner.IsSupportedAILocomotive(car)) continue;
-                    if (ModCompatManager.IsAmbientAITrain(car)) continue;
+                    if (ModCompatManager.IsAmbientTrain(car)) continue;
                     if (WorkerManager.Instance != null && WorkerManager.Instance.GetActiveTask(car) != null) continue;
                     if (filterByRange && (car.transform.position - anchor).sqrMagnitude > 600f * 600f && car != preferredLoco)
                     {
@@ -791,7 +791,7 @@ namespace AITraffic.Workers.Paperwork
                 var wagons = new List<TrainCar>();
                 Coupler unusedA, unusedB, unusedC;
                 TrainCar unusedTail;
-                if (AIEngineer.TryExtractHeadEndLocoSet(loco, locoSet, wagons, out unusedA, out unusedB, out unusedTail, out unusedC))
+                if (AIEngineer.TryExtractHeadEndTractionSet(loco, locoSet, wagons, out unusedA, out unusedB, out unusedTail, out unusedC))
                 {
                     _cachedTrailingWagonCount = wagons.Count;
                 }
@@ -857,7 +857,7 @@ namespace AITraffic.Workers.Paperwork
             var orderedWagons = new List<TrainCar>();
             Coupler unusedA, unusedB, unusedC;
             TrainCar unusedTail;
-            if (!AIEngineer.TryExtractHeadEndLocoSet(_cachedConsistLoco, locoSet, orderedWagons, out unusedA, out unusedB, out unusedTail, out unusedC)
+            if (!AIEngineer.TryExtractHeadEndTractionSet(_cachedConsistLoco, locoSet, orderedWagons, out unusedA, out unusedB, out unusedTail, out unusedC)
                 || orderedWagons.Count == 0)
             {
                 _plannerNote = "Auto-Fill requires trailing wagons coupled behind a head-end locomotive.";
@@ -1166,7 +1166,7 @@ namespace AITraffic.Workers.Paperwork
                     RailTrack explicitTrk = st.AllStationTracks[leg.TrackIndex];
                     if (isIntermediateSetOut && explicitTrk != null && !WorkerManager.IsDoubleEndedTrack(explicitTrk))
                     {
-                        _previewError = string.Format("Stop {0}: set-out requires a double-ended siding ('{1}' is dead-end).", i + 1, explicitTrk.name);
+                        _previewError = string.Format("Stop {0}: set-out requires a double-ended track ('{1}' is dead-end).", i + 1, explicitTrk.name);
                         return;
                     }
                     if (i == 0 && explicitTrk != null && TrafficScheduler.IsTrackOccupied(explicitTrk))
@@ -1313,7 +1313,7 @@ namespace AITraffic.Workers.Paperwork
                 Junction spurSwitch;
                 RailTrack spurStem;
                 bool spurStemForward;
-                if (WorkerManager.Instance.TryResolveWorkerSpurSwitchback(
+                if (WorkerManager.Instance.TryResolveWorkerSpurEscape(
                         _cachedOriginTrack, _previewLeg0ForwardOnOrigin, _cachedConsistLoco,
                         out spurSwitch, out spurStem, out spurStemForward)
                     && spurStem != null && spurStem.curve != null && spurStem.curve.length >= _previewProjLen + 22f)
@@ -1386,7 +1386,7 @@ namespace AITraffic.Workers.Paperwork
             {
                 Junction vJunc;
                 byte mainBr;
-                if (SignalRegistry.TryGetJunctionBetweenTracks(_previewLeg0SpurStem, spurPath.Tracks[1], out vJunc, out mainBr))
+                if (SignalRegistry.TryGetSwitchBetweenTracks(_previewLeg0SpurStem, spurPath.Tracks[1], out vJunc, out mainBr))
                 {
                     var spurPlan = new TurnaroundPlan
                     {
@@ -1489,7 +1489,7 @@ namespace AITraffic.Workers.Paperwork
 
             PlannerLegEntry leg0 = _legs[0];
             leg0.PreviewDistance = eff.TotalDistance;
-            leg0.PreviewFee = WorkerManager.Instance.CalculateHiringFee(eff.TotalDistance, _previewProjMass);
+            leg0.PreviewFee = WorkerManager.Instance.CalculateDispatchFee(eff.TotalDistance, _previewProjMass);
             leg0.PreviewResolvedTrack = _previewTargetTrack;
 
             _previewTotalDistance = eff.TotalDistance;
@@ -1503,7 +1503,7 @@ namespace AITraffic.Workers.Paperwork
                 return;
             }
 
-            // Subtract Stop 1 set-out (if any) matching HireDriverForItinerary cumulative pricing ([WRK-14])
+            // Subtract Stop 1 set-out (if any) matching DispatchWorkerForItinerary cumulative pricing ([WRK-14])
             ApplyProjectedSetOut(0, leg0.SetOutCutCount);
             _previewLegCursor = 1;
             LaunchNextLegPreviewSearch();
@@ -1516,7 +1516,7 @@ namespace AITraffic.Workers.Paperwork
             var wagons = new List<TrainCar>();
             Coupler unusedA, unusedB, unusedC;
             TrainCar unusedTail;
-            if (!AIEngineer.TryExtractHeadEndLocoSet(_cachedConsistLoco, locoSet, wagons, out unusedA, out unusedB, out unusedTail, out unusedC))
+            if (!AIEngineer.TryExtractHeadEndTractionSet(_cachedConsistLoco, locoSet, wagons, out unusedA, out unusedB, out unusedTail, out unusedC))
             {
                 return;
             }
@@ -1639,7 +1639,7 @@ namespace AITraffic.Workers.Paperwork
         {
             if (!_previewReady || _previewPending || _cachedConsistLoco == null || _legs.Count == 0) return;
 
-            var data = new WorkerItinerarySheetData
+            var data = new ItinerarySheetData
             {
                 SheetId = Guid.NewGuid().ToString("N").Substring(0, 6).ToUpperInvariant(),
                 LeadLocomotive = _cachedConsistLoco,
@@ -1678,7 +1678,7 @@ namespace AITraffic.Workers.Paperwork
             Quaternion spawnRot;
             ResolveSheetSpawnPose(_activeConsole, out spawnPos, out spawnRot);
 
-            WorkerItinerarySheet spawned = WorkerItinerarySheet.Spawn(data, spawnPos, spawnRot, false);
+            ItinerarySheet spawned = ItinerarySheet.Spawn(data, spawnPos, spawnRot, false);
             if (spawned != null)
             {
                 PlayOfficePrinterSound(spawnPos);
@@ -1752,7 +1752,7 @@ namespace AITraffic.Workers.Paperwork
             catch { }
         }
 
-        private void EnsureDeskPadsSpawned()
+        private void EnsureConsolesSpawned()
         {
             if (StationController.allStations == null || s_jobBookletSpawnSurfaceField == null) return;
 
@@ -1996,7 +1996,7 @@ namespace AITraffic.Workers.Paperwork
             screenGo.transform.localRotation = Quaternion.identity;
             screenGo.transform.localScale = Vector3.one;
             MeshFilter screenMf = screenGo.AddComponent<MeshFilter>();
-            screenMf.sharedMesh = DispatchPaperRenderer.GetOrCreateConsoleScreenMesh();
+            screenMf.sharedMesh = ItinerarySheetRenderer.GetOrCreateConsoleScreenMesh();
             MeshRenderer screenMr = screenGo.AddComponent<MeshRenderer>();
             screenMr.material = screenMat;
 
@@ -2100,7 +2100,7 @@ namespace AITraffic.Workers.Paperwork
             Texture2D trayLabelTex;
             if (!_sharedButtonTextures.TryGetValue("__TRAY_LABEL__", out trayLabelTex) || trayLabelTex == null)
             {
-                trayLabelTex = DispatchPaperRenderer.RenderTrayLabelTexture("OUTPUT TRAY");
+                trayLabelTex = ItinerarySheetRenderer.RenderTrayLabelTexture("OUTPUT TRAY");
                 _sharedButtonTextures["__TRAY_LABEL__"] = trayLabelTex;
             }
             Material trayLabelMat = new Material(stdShader)
@@ -2119,7 +2119,7 @@ namespace AITraffic.Workers.Paperwork
             trayPlate.transform.localRotation = Quaternion.Euler(-70f, 0f, 0f);
             trayPlate.transform.localScale = new Vector3(0.18f, 0.003f, 0.032f);
             MeshFilter trayPlateMf = trayPlate.AddComponent<MeshFilter>();
-            trayPlateMf.sharedMesh = DispatchPaperRenderer.GetOrCreateUnitCardMesh();
+            trayPlateMf.sharedMesh = ItinerarySheetRenderer.GetOrCreateUnitCardMesh();
             MeshRenderer trayPlateMr = trayPlate.AddComponent<MeshRenderer>();
             trayPlateMr.material = trayLabelMat;
 
@@ -2183,7 +2183,7 @@ namespace AITraffic.Workers.Paperwork
             Texture2D capTex;
             if (!_sharedButtonTextures.TryGetValue(texKey, out capTex) || capTex == null)
             {
-                capTex = DispatchPaperRenderer.RenderButtonCapTexture(line1, line2, bgCol, borderCol, textCol);
+                capTex = ItinerarySheetRenderer.RenderButtonCapTexture(line1, line2, bgCol, borderCol, textCol);
                 _sharedButtonTextures[texKey] = capTex;
             }
 
@@ -2204,7 +2204,7 @@ namespace AITraffic.Workers.Paperwork
             capVisual.transform.localRotation = Quaternion.identity;
             capVisual.transform.localScale = new Vector3(width, 0.012f, depth);
             MeshFilter mf = capVisual.AddComponent<MeshFilter>();
-            mf.sharedMesh = DispatchPaperRenderer.GetOrCreateUnitCardMesh();
+            mf.sharedMesh = ItinerarySheetRenderer.GetOrCreateUnitCardMesh();
             MeshRenderer mr = capVisual.AddComponent<MeshRenderer>();
             mr.material = capMat;
 
@@ -2228,14 +2228,14 @@ namespace AITraffic.Workers.Paperwork
 
         private sealed class DispatchConsoleButtonTrigger : MonoBehaviour
         {
-            private StationDispatchDeskManager _owner;
+            private DispatchConsoleManager _owner;
             private StationConsoleInstance _console;
             private ConsoleButtonAction _action;
             private ButtonBase _btnBase;
             private Action _usedHandler;
             private bool _hooked;
 
-            public void Initialize(StationDispatchDeskManager owner, StationConsoleInstance console, ConsoleButtonAction action)
+            public void Initialize(DispatchConsoleManager owner, StationConsoleInstance console, ConsoleButtonAction action)
             {
                 _owner = owner;
                 _console = console;
@@ -2279,7 +2279,7 @@ namespace AITraffic.Workers.Paperwork
             }
         }
 
-        private void DestroyAllDeskPads()
+        private void DestroyAllConsoles()
         {
             foreach (var kvp in _spawnedConsoles)
             {

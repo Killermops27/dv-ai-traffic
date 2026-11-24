@@ -8,7 +8,7 @@ using AITraffic;
 namespace AITraffic.Navigation
 {
     /// <summary>
-    /// Represents a vertex in the Derail Valley rail network graph (junction, track end, or dead end).
+    /// Represents a vertex in the Derail Valley rail network graph (switch, track end, or dead end).
     /// </summary>
     public class RailNode
     {
@@ -23,7 +23,7 @@ namespace AITraffic.Navigation
         public List<RailEdge> InEdges { get; private set; }
         public List<RailEdge> OutEdges { get; private set; }
 
-        public bool IsJunction
+        public bool IsSwitch
         {
             get { return Junction != null; }
         }
@@ -139,10 +139,10 @@ namespace AITraffic.Navigation
         public byte InBranchIndex { get; internal set; }
         public byte OutBranchIndex { get; internal set; }
         public bool IsYardTrack { get; internal set; }
-        public bool IsJunctionTrack { get; internal set; }
+        public bool IsSwitchTrack { get; internal set; }
         public bool IsStrictlyAvoidedThroughTrack { get; internal set; }
-        public bool IsPassingLoopOrSiding { get; internal set; }
-        public bool IsShuntingOrStorageTrack { get; internal set; }
+        public bool IsPassingLoop { get; internal set; }
+        public bool IsStorageOrShuntingTrack { get; internal set; }
         public bool IsGatedMilitaryTrack { get; internal set; }
         public bool IsIndustrialYardOrStorageTrack { get; internal set; }
         public DV.Logic.Job.Track LogicTrack { get; internal set; }
@@ -182,7 +182,7 @@ namespace AITraffic.Navigation
                 ToTangent = dir;
             }
 
-            IsJunctionTrack = track.isJunctionTrack;
+            IsSwitchTrack = track.isJunctionTrack;
             Curvature = 0f;
             MinRadius = float.PositiveInfinity;
             Grade = 0f;
@@ -917,11 +917,11 @@ namespace AITraffic.Navigation
                                 {
                                     if (isDoubleTrackMod) edge.IsDoubleTrackMainline = true;
                                     edge.IsYardTrack = false;
-                                    edge.IsShuntingOrStorageTrack = false;
+                                    edge.IsStorageOrShuntingTrack = false;
                                     edge.IsIndustrialYardOrStorageTrack = false;
                                     edge.IsStrictlyAvoidedThroughTrack = false;
                                 }
-                                else if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || Pathfinder.IsPassingOrSidingTrack(edge.Track) || Pathfinder.IsFarmThroughTrack(edge.Track))
+                                else if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || Pathfinder.IsPassingLoopTrack(edge.Track) || Pathfinder.IsFarmThroughTrack(edge.Track))
                                 {
                                     edge.IsYardTrack = false;
                                 }
@@ -969,11 +969,11 @@ namespace AITraffic.Navigation
                             {
                                 if (isDoubleTrackMod) edge.IsDoubleTrackMainline = true;
                                 edge.IsYardTrack = false;
-                                edge.IsShuntingOrStorageTrack = false;
+                                edge.IsStorageOrShuntingTrack = false;
                                 edge.IsIndustrialYardOrStorageTrack = false;
                                 edge.IsStrictlyAvoidedThroughTrack = false;
                             }
-                            else if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || Pathfinder.IsPassingOrSidingTrack(edge.Track) || Pathfinder.IsFarmThroughTrack(edge.Track))
+                            else if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || Pathfinder.IsPassingLoopTrack(edge.Track) || Pathfinder.IsFarmThroughTrack(edge.Track))
                             {
                                 edge.IsYardTrack = false;
                             }
@@ -1066,8 +1066,8 @@ namespace AITraffic.Navigation
                                   tName.IndexOf("Pax", StringComparison.OrdinalIgnoreCase) >= 0;
 
                 edge.IsStrictlyAvoidedThroughTrack = Pathfinder.IsStrictlyAvoidedThroughTrack(edge.Track);
-                edge.IsPassingLoopOrSiding = Pathfinder.IsPassingOrSidingTrack(edge.Track);
-                edge.IsShuntingOrStorageTrack = Pathfinder.IsShuntingOrStorageTrack(edge.Track);
+                edge.IsPassingLoop = Pathfinder.IsPassingLoopTrack(edge.Track);
+                edge.IsStorageOrShuntingTrack = Pathfinder.IsStorageOrShuntingTrack(edge.Track);
                 edge.IsGatedMilitaryTrack = Pathfinder.IsGatedMilitaryTrack(edge.Track);
                 edge.IsIndustrialYardOrStorageTrack = Pathfinder.IsIndustrialYardOrStorageTrack(edge.Track);
 
@@ -1083,17 +1083,17 @@ namespace AITraffic.Navigation
                 if (isOpenCountryRoad)
                 {
                     edge.IsYardTrack = false;
-                    edge.IsShuntingOrStorageTrack = false;
+                    edge.IsStorageOrShuntingTrack = false;
                     edge.IsIndustrialYardOrStorageTrack = false;
                     edge.IsStrictlyAvoidedThroughTrack = false;
                 }
 
-                bool isPassingLoopOutsideStation = (edge.IsPassingLoopOrSiding || tName.IndexOf("Siding", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                bool isPassingLoopOutsideStation = (edge.IsPassingLoop || tName.IndexOf("Siding", StringComparison.OrdinalIgnoreCase) >= 0) &&
                                                    !Pathfinder.IsIndustrialYardOrStorageTrack(edge.Track);
 
                 if (isPassingLoopOutsideStation)
                 {
-                    // User directive: on sidings other than in station allow the speed like on mainline depending on curve of the track
+                    // User directive: on Passing Loops outside stations allow the speed like on mainline depending on curve of the track
                     edge.SpeedLimit = geoLimit;
                 }
                 else if (edge.IsYardTrack)
@@ -1210,7 +1210,7 @@ namespace AITraffic.Navigation
                 if (edge.Length < 10f)
                     continue;
 
-                // Never allow 24m junction switch tracks ([track through] / [track diverging]) into Pass 1 geometric pairing.
+                // Never allow 24m switch tracks ([track through] / [track diverging]) into Pass 1 geometric pairing.
                 // They inherit corridor state strictly via Pass 2 colinear propagation or verified Pass 3 split-to-merge chains.
                 if (IsShortSwitchTrackEdge(edge))
                     continue;
@@ -1219,7 +1219,7 @@ namespace AITraffic.Navigation
                 bool isCrossover = IsCrossoverTrackName(tName);
                 if (isCrossover) continue;
 
-                if (edge.IsYardTrack && !edge.IsPassingLoopOrSiding &&
+                if (edge.IsYardTrack && !edge.IsPassingLoop &&
                     (tName.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) < 0 && tName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) < 0))
                     continue;
 
@@ -1257,8 +1257,8 @@ namespace AITraffic.Navigation
                     RailEdge edgeShort = edge1IsShorter ? edge1 : edge2;
                     RailEdge edgeLong = edge1IsShorter ? edge2 : edge1;
 
-                    // CRITICAL INVARIANT: A short junction switch track or throat neck (< 35m) must NEVER pair directly in Pass 1
-                    // with a long non-junction track if their length ratio exceeds 3.0x.
+                    // CRITICAL INVARIANT: A short switch track or throat neck (< 35m) must NEVER pair directly in Pass 1
+                    // with a long non-switch track if their length ratio exceeds 3.0x.
                     // Short switch tracks ([track through], [track diverging]) get their pairing cleanly in Pass 2 / Pass 3.
                     bool isShortSwitchTrack = IsShortSwitchTrackEdge(edgeShort) || edgeShort.Length < 35.0f;
                     if (isShortSwitchTrack && (edgeLong.Length > 60.0f && edgeLong.Length > edgeShort.Length * 3.0f))
@@ -1462,7 +1462,7 @@ namespace AITraffic.Navigation
         private static bool IsShortSwitchTrackEdge(RailEdge edge)
         {
             if (edge == null) return false;
-            if (edge.IsJunctionTrack) return true;
+            if (edge.IsSwitchTrack) return true;
             string tName = edge.TrackName;
             return !string.IsNullOrEmpty(tName) && tName.StartsWith("[track ", StringComparison.OrdinalIgnoreCase);
         }
@@ -1585,7 +1585,7 @@ namespace AITraffic.Navigation
                             continue;
 
                         RailEdge leadEdge = null;
-                        bool isDegree2 = (!sharedNode.IsJunction && sharedNode.IncidentEdges.Count == 2);
+                        bool isDegree2 = (!sharedNode.IsSwitch && sharedNode.IncidentEdges.Count == 2);
 
                         if (isDegree2)
                         {
@@ -1593,7 +1593,7 @@ namespace AITraffic.Navigation
                         }
                         else
                         {
-                            // Junction-bounded crossover/throat lead: find the unique colinear continuation edge across sharedNode
+                            // Switch-bounded crossover/throat lead: find the unique colinear continuation edge across sharedNode
                             Vector3 arriveDir = -pairedEdge.GetDirection(sharedNode);
                             arriveDir.y = 0f;
                             if (arriveDir.sqrMagnitude > 0.0001f) arriveDir.Normalize();
@@ -1683,10 +1683,10 @@ namespace AITraffic.Navigation
                                 continue;
                         }
 
-                        bool connectsToTurnout = (farNode != null && (farNode.IsJunction || (farNode.IncidentEdges != null && farNode.IncidentEdges.Count > 2)));
+                        bool connectsToSwitch = (farNode != null && (farNode.IsSwitch || (farNode.IncidentEdges != null && farNode.IncidentEdges.Count > 2)));
                         bool nearParallelCorridor = IsLeadNearParallelEdgeOrContinuation(leadEdge, pairedEdge.ParallelEdge, sharedNode, pairedEdge, isDegree2, maxLongitudinalStagger, maxParallelDistance);
 
-                        if ((isDegree2 && (connectsToTurnout || nearParallelCorridor)) || (!isDegree2 && nearParallelCorridor))
+                        if ((isDegree2 && (connectsToSwitch || nearParallelCorridor)) || (!isDegree2 && nearParallelCorridor))
                         {
                             leadEdge.IsDoubleTrackMainline = true;
                             leadEdge.ParallelEdge = pairedEdge.ParallelEdge;
@@ -1867,8 +1867,8 @@ namespace AITraffic.Navigation
                 }
             }
 
-            // CRITICAL INVARIANT [RGR-07]: Single-Node Turnout Split-to-Merge Twin Corridor Continuation (<= 500.0f Length Delta Cap).
-            // Pairs diverging turnout branches (e.g. W-0486 Branch 0 vs Branch 1 at CSW) that split from a single-track turnout node
+            // CRITICAL INVARIANT [RGR-07]: Single-Node Switch Split-to-Merge Twin Corridor Continuation (<= 500.0f Length Delta Cap).
+            // Pairs diverging switch branches (e.g. W-0486 Branch 0 vs Branch 1 at CSW) that split from a single-track switch node
             // and reconverge at a shared downstream node within maxChainHops (8), maxChainLength (3000m), and maxLengthDelta (500m).
             for (int n = 0; n < Nodes.Count; n++)
             {
@@ -1882,7 +1882,7 @@ namespace AITraffic.Navigation
                     if (inEdge == null || inEdge.IsStrictlyAvoidedThroughTrack || inEdge.IsIndustrialYardOrStorageTrack)
                         continue;
 
-                    // Do not treat a turnout on an already-paired double-track mainline as a single-to-double split.
+                    // Do not treat a switch on an already-paired double-track mainline as a single-to-double split.
                     if (inEdge.IsDoubleTrackMainline && inEdge.ParallelEdge != null)
                         continue;
 
@@ -2337,7 +2337,7 @@ namespace AITraffic.Navigation
 
         /// <summary>
         /// Returns all traversable outgoing edges from currentNode when arriving via incomingEdge,
-        /// respecting junction geometry, switch constraints, and vector angular continuity.
+        /// respecting switch geometry, switch constraints, and vector angular continuity.
         /// Fully thread-safe using a precomputed array lookup cache.
         /// </summary>
         public RailEdge[] GetTraversableEdges(RailNode currentNode, RailEdge incomingEdge)
@@ -2663,7 +2663,7 @@ namespace AITraffic.Navigation
 
         /// <summary>
         /// Main-thread only ([RGR-03]). Snapshots paired right-hand double-track corridor tracks occupied
-        /// or reserved by healthy same-direction AI consists (moving or signal/throat-waiting, never stalled/parked)
+        /// or reserved by healthy same-direction AI consists (moving or signal/Approach Staging waiting, never stalled/parked)
         /// and moving or red-signal-waiting same-direction player trains, storing spline polarity (+1 FromNode->ToNode,
         /// -1 ToNode->FromNode). Stalled AI, stopped non-signal player trains, parked cars, and suspended stock
         /// are tainted and excluded so [RGR-06] hard avoidance permits left-hand bypasses only for real obstructions.
@@ -2896,8 +2896,8 @@ namespace AITraffic.Navigation
         }
 
         // CRITICAL INVARIANT [RGR-13]: Healthy en-route AI eligibility predicate for transient traffic snapshots.
-        // Excludes derailed, stalled, E-stopped, arrived, reversing, turnaround ([WRK-13]), throat-waiting, staging,
-        // blocked-alerting, loop-holding, parked/dwelling, Co-Pilot standby, and >90s stationary AI trains so real
+        // Excludes derailed, stalled, E-stopped, arrived, reversing, turnaround ([WRK-13]), approach-staging, worker staging,
+        // blocked-alerting, loop-holding, parked/dwelling, Co-Pilot Standby, and >90s stationary AI trains so real
         // obstructions stay [RGR-06] hard-blocked.
         internal static bool IsHealthyTransientAIEngineer(AITraffic.Driver.AIEngineer eng)
         {
@@ -2910,7 +2910,7 @@ namespace AITraffic.Navigation
                 eng.HasArrivedAtDestination ||
                 eng.IsIntentionalReverseActive ||
                 eng.IsTurnaroundActive ||
-                eng.IsWaitingOutsideStationThroat ||
+                eng.IsApproachStaging ||
                 eng.IsWorkerApproachStaging ||
                 eng.HasPendingWorkerBlockedAlert ||
                 eng.IsHoldingAtLoop)
@@ -2919,7 +2919,7 @@ namespace AITraffic.Navigation
             var st = eng.State;
             if (st == AITraffic.Driver.EngineState.TerminusStop ||
                 st == AITraffic.Driver.EngineState.StationHold ||
-                st == AITraffic.Driver.EngineState.PlayerCoPilotStandby)
+                st == AITraffic.Driver.EngineState.CoPilotStandby)
                 return false;
 
             if (eng.CurrentSpeedKmh < 1.5f && eng.StationaryTimer > 90.0f)
@@ -3509,7 +3509,7 @@ namespace AITraffic.Navigation
 
         /// <summary>
         /// Releases all corridor tokens held by train except those in keepCorridorIds.
-        /// Used for immediate token teardown upon exiting a corridor into double-track, yards, sidings, or a new corridor.
+        /// Used for immediate token teardown upon exiting a corridor into double-track, yards, Passing Loops, or a new corridor.
         /// </summary>
         public void ReleaseAllCorridorTokensExcept(HashSet<string> keepCorridorIds, object train)
         {
@@ -3699,7 +3699,7 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Discovers and catalogs all single-track sections between passing loops, sidings, and double-track mainlines.
+        /// Discovers and catalogs all single-track sections between Passing Loops, Yard Tracks, and double-track mainlines.
         /// Precomputes corridor track collections for O(1) corridor token management.
         /// </summary>
         public void DiscoverSingleTrackCorridors()
@@ -3718,7 +3718,7 @@ namespace AITraffic.Navigation
                     if (visitedEdges.Contains(startEdge)) continue;
 
                     // Only consider through mainline single tracks
-                    if (startEdge.IsDoubleTrackMainline || startEdge.IsPassingLoopOrSiding || startEdge.IsYardTrack || startEdge.IsShuntingOrStorageTrack)
+                    if (startEdge.IsDoubleTrackMainline || startEdge.IsPassingLoop || startEdge.IsYardTrack || startEdge.IsStorageOrShuntingTrack)
                     {
                         continue;
                     }
@@ -3742,7 +3742,7 @@ namespace AITraffic.Navigation
                                 var neighbor = curr.FromNode.IncidentEdges[e];
                                 if (neighbor != null && neighbor != curr && !visitedEdges.Contains(neighbor))
                                 {
-                                    if (!neighbor.IsDoubleTrackMainline && !neighbor.IsPassingLoopOrSiding && !neighbor.IsYardTrack && !neighbor.IsShuntingOrStorageTrack)
+                                    if (!neighbor.IsDoubleTrackMainline && !neighbor.IsPassingLoop && !neighbor.IsYardTrack && !neighbor.IsStorageOrShuntingTrack)
                                     {
                                         visitedEdges.Add(neighbor);
                                         queue.Enqueue(neighbor);
@@ -3759,7 +3759,7 @@ namespace AITraffic.Navigation
                                 var neighbor = curr.ToNode.IncidentEdges[e];
                                 if (neighbor != null && neighbor != curr && !visitedEdges.Contains(neighbor))
                                 {
-                                    if (!neighbor.IsDoubleTrackMainline && !neighbor.IsPassingLoopOrSiding && !neighbor.IsYardTrack && !neighbor.IsShuntingOrStorageTrack)
+                                    if (!neighbor.IsDoubleTrackMainline && !neighbor.IsPassingLoop && !neighbor.IsYardTrack && !neighbor.IsStorageOrShuntingTrack)
                                     {
                                         visitedEdges.Add(neighbor);
                                         queue.Enqueue(neighbor);
@@ -3795,14 +3795,14 @@ namespace AITraffic.Navigation
                     }
                 }
 
-                Log(string.Format("[RailGraph] Discovered {0} single-track corridor sections between passing loops.", _corridorTracksMap.Count));
+                Log(string.Format("[RailGraph] Discovered {0} single-track corridor sections between Passing Loops.", _corridorTracksMap.Count));
             }
         }
 
         private static bool IsCorridorBoundaryNode(RailNode node)
         {
             if (node == null) return true;
-            if (node.IsJunction && node.IncidentEdges != null && node.IncidentEdges.Count > 2)
+            if (node.IsSwitch && node.IncidentEdges != null && node.IncidentEdges.Count > 2)
             {
                 return true;
             }
@@ -3812,7 +3812,7 @@ namespace AITraffic.Navigation
                 for (int i = 0; i < node.IncidentEdges.Count; i++)
                 {
                     var edge = node.IncidentEdges[i];
-                    if (edge != null && (edge.IsDoubleTrackMainline || edge.IsPassingLoopOrSiding || edge.IsYardTrack || edge.IsShuntingOrStorageTrack))
+                    if (edge != null && (edge.IsDoubleTrackMainline || edge.IsPassingLoop || edge.IsYardTrack || edge.IsStorageOrShuntingTrack))
                     {
                         return true;
                     }
@@ -4019,7 +4019,7 @@ namespace AITraffic.Navigation
                         edge != null ? edge.IsYardTrack : false,
                         edge != null ? edge.IsIndustrialYardOrStorageTrack : false,
                         edge != null ? edge.IsStrictlyAvoidedThroughTrack : false,
-                        edge != null ? edge.IsPassingLoopOrSiding : false
+                        edge != null ? edge.IsPassingLoop : false
                     ));
                 }
 
@@ -4214,7 +4214,7 @@ namespace AITraffic.Navigation
                             if (cand.IsStrictlyAvoidedThroughTrack) penalties.Add("StrictlyAvoidedThroughTrack (+10M)");
                             if (cand.IsIndustrialYardOrStorageTrack) penalties.Add("IndustrialYardOrStorageTrack (+500k)");
                             if (cand.IsYardTrack && !cand.IsIndustrialYardOrStorageTrack) penalties.Add("IsYardTrack (+500k)");
-                            if (cand.IsPassingLoopOrSiding) penalties.Add("PassingLoopOrSiding");
+                            if (cand.IsPassingLoop) penalties.Add("PassingLoop");
                             if (IsCrossoverTrackName(cand.TrackName)) penalties.Add("CrossoverTrack (+1500)");
 
                             if (cand.IsDoubleTrackMainline && cand.ParallelEdge != null)

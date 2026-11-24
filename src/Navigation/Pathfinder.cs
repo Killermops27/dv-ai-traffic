@@ -140,17 +140,17 @@ namespace AITraffic.Navigation
         public object Requester { get; set; }
 
         /// <summary>
-        /// Cost penalty in meters for taking a diverging branch through a switch vs through/straight route.
+        /// Cost penalty in meters for taking a diverging branch through a Switch vs through/straight route.
         /// </summary>
-        public float TurnoutDivergingPenalty { get; set; }
+        public float SwitchDivergingPenalty { get; set; }
 
         /// <summary>
-        /// Cost penalty added for traversing crossover tracks connecting parallel double-track mainlines.
+        /// Cost penalty added for traversing crossover tracks connecting parallel Double-Track Corridors.
         /// </summary>
         public float CrossoverPenalty { get; set; }
 
         /// <summary>
-        /// Penalty added per meter on yard tracks to prefer mainline routing when travelling between stations.
+        /// Penalty added per meter on Yard Tracks to prefer mainline routing when travelling between stations.
         /// </summary>
         public float YardTrackPenaltyPerMeter { get; set; }
 
@@ -160,7 +160,7 @@ namespace AITraffic.Navigation
         public bool PreferSpeedOverDistance { get; set; }
 
         /// <summary>
-        /// When true, AI trains will never route through passing loops/sidings to overtake the player in the same corridor.
+        /// When true, AI trains will never route through Passing Loops to overtake the player in the same corridor.
         /// </summary>
         public bool PreventPlayerOvertake { get; set; }
 
@@ -170,7 +170,7 @@ namespace AITraffic.Navigation
         public float MaxSearchDistance { get; set; }
 
         /// <summary>
-        /// When true, allows heavily penalized emergency detours through empty yard shunting/storage tracks
+        /// When true, allows heavily penalized emergency detours through empty Yard Storage/Shunting tracks
         /// when the main through-tracks are completely blocked.
         /// </summary>
         public bool AllowShuntingDetour { get; set; }
@@ -272,7 +272,7 @@ namespace AITraffic.Navigation
             PlayerPosition = Vector3.zero;
             HasMilitaryLicenseSnapshot = null;
             RequesterTracksSnapshot = null;
-            TurnoutDivergingPenalty = 40f;
+            SwitchDivergingPenalty = 40f;
             CrossoverPenalty = 1500f;
             YardTrackPenaltyPerMeter = 1.5f;
             PreferSpeedOverDistance = true;
@@ -308,7 +308,7 @@ namespace AITraffic.Navigation
                 PlayerPosition = this.PlayerPosition,
                 HasMilitaryLicenseSnapshot = this.HasMilitaryLicenseSnapshot,
                 RequesterTracksSnapshot = this.RequesterTracksSnapshot,
-                TurnoutDivergingPenalty = this.TurnoutDivergingPenalty,
+                SwitchDivergingPenalty = this.SwitchDivergingPenalty,
                 CrossoverPenalty = this.CrossoverPenalty,
                 YardTrackPenaltyPerMeter = this.YardTrackPenaltyPerMeter,
                 PreferSpeedOverDistance = this.PreferSpeedOverDistance,
@@ -318,14 +318,14 @@ namespace AITraffic.Navigation
     }
 
     /// <summary>
-    /// Represents a junction switch setting along a computed route.
+    /// Represents a Switch branch setting along a computed route.
     /// </summary>
-    public struct JunctionSwitchAction
+    public struct SwitchAction
     {
         public Junction Junction;
         public byte Branch;
 
-        public JunctionSwitchAction(Junction junction, byte branch)
+        public SwitchAction(Junction junction, byte branch)
         {
             Junction = junction;
             Branch = branch;
@@ -353,12 +353,12 @@ namespace AITraffic.Navigation
         public RailTrack ConsistFrontTrack;
         public RailTrack ConsistRearTrack;
         public HashSet<RailTrack> ConsistOccupiedTracks;
-        public Junction FrontJunction;
+        public Junction FrontSwitch;
         public RailPath AdvancePath;
         public RailTrack FrontPocketTrack;
         public byte FrontLoopBranch;
         public RailPath LoopPath;
-        public Junction RearJunction;
+        public Junction RearSwitch;
         public RailTrack RearPocketTrack;
         public byte RearConsistBranch;
         public RailPath SwitchBackPath;
@@ -410,8 +410,8 @@ namespace AITraffic.Navigation
         public List<RailTrack> Tracks { get; private set; }
         public List<RailEdge> Edges { get; private set; }
         public List<RailNode> Nodes { get; private set; }
-        public Dictionary<Junction, byte> JunctionSwitches { get; private set; }
-        public List<JunctionSwitchAction> OrderedJunctionSwitches { get; private set; }
+        public Dictionary<Junction, byte> SwitchBranches { get; private set; }
+        public List<SwitchAction> OrderedSwitches { get; private set; }
         public List<float> SpeedLimits { get; private set; }
 
         public float TotalDistance { get; private set; }
@@ -429,16 +429,16 @@ namespace AITraffic.Navigation
             List<RailTrack> tracks,
             List<RailEdge> edges,
             List<RailNode> nodes,
-            Dictionary<Junction, byte> junctionSwitches,
-            List<JunctionSwitchAction> orderedJunctionSwitches,
+            Dictionary<Junction, byte> switchBranches,
+            List<SwitchAction> orderedSwitches,
             List<float> speedLimits,
             float totalDistance)
         {
             Tracks = tracks ?? new List<RailTrack>();
             Edges = edges ?? new List<RailEdge>();
             Nodes = nodes ?? new List<RailNode>();
-            JunctionSwitches = junctionSwitches ?? new Dictionary<Junction, byte>();
-            OrderedJunctionSwitches = orderedJunctionSwitches ?? new List<JunctionSwitchAction>();
+            SwitchBranches = switchBranches ?? new Dictionary<Junction, byte>();
+            OrderedSwitches = orderedSwitches ?? new List<SwitchAction>();
             SpeedLimits = speedLimits ?? new List<float>();
             TotalDistance = totalDistance;
 
@@ -481,8 +481,8 @@ namespace AITraffic.Navigation
         public bool TryGetBranch(Junction junction, out byte branch)
         {
             branch = 0;
-            if (junction == null || JunctionSwitches == null) return false;
-            return JunctionSwitches.TryGetValue(junction, out branch);
+            if (junction == null || SwitchBranches == null) return false;
+            return SwitchBranches.TryGetValue(junction, out branch);
         }
 
         public float GetDistanceToTrack(RailTrack track)
@@ -499,7 +499,7 @@ namespace AITraffic.Navigation
             return -1f;
         }
 
-        public float GetDistanceToJunction(Junction junction)
+        public float GetDistanceToSwitch(Junction junction)
         {
             if (junction == null || Nodes == null) return -1f;
 
@@ -524,7 +524,7 @@ namespace AITraffic.Navigation
             return null;
         }
 
-        public Junction GetNextJunction(RailTrack currentTrack)
+        public Junction GetNextSwitch(RailTrack currentTrack)
         {
             if (currentTrack == null || Tracks == null) return null;
             int idx = Tracks.IndexOf(currentTrack);
@@ -542,13 +542,13 @@ namespace AITraffic.Navigation
         public override string ToString()
         {
             return string.Format("RailPath[Tracks={0}, Switches={1}, Dist={2:F1}m, Time={3:F1}s, AvgSpeed={4:F1}km/h]",
-                Tracks.Count, OrderedJunctionSwitches.Count, TotalDistance, EstimatedTravelTime, AverageSpeedLimit);
+                Tracks.Count, OrderedSwitches.Count, TotalDistance, EstimatedTravelTime, AverageSpeedLimit);
         }
     }
 
     /// <summary>
     /// A* shortest-path algorithm for rail network pathfinding.
-    /// Supports turnouts, double-track mainline corridor preferences, occupancy/reservation avoidance, and speed limits.
+    /// Supports Switches, Double-Track Corridor mainline preferences, occupancy/reservation avoidance, and speed limits.
     /// </summary>
     public class Pathfinder
     {
@@ -968,7 +968,7 @@ namespace AITraffic.Navigation
 
             if (startNode == destinationNode)
             {
-                return new RailPath(new List<RailTrack>(), new List<RailEdge>(), new List<RailNode> { startNode }, new Dictionary<Junction, byte>(), new List<JunctionSwitchAction>(), new List<float>(), 0f);
+                return new RailPath(new List<RailTrack>(), new List<RailEdge>(), new List<RailNode> { startNode }, new Dictionary<Junction, byte>(), new List<SwitchAction>(), new List<float>(), 0f);
             }
 
             options = options ?? PathfinderOptions.Default;
@@ -994,8 +994,8 @@ namespace AITraffic.Navigation
             var pathTracks = new List<RailTrack>();
             var pathEdges = new List<RailEdge>();
             var pathNodes = new List<RailNode>();
-            var junctionSwitches = new Dictionary<Junction, byte>();
-            var orderedSwitches = new List<JunctionSwitchAction>();
+            var switchBranches = new Dictionary<Junction, byte>();
+            var orderedSwitches = new List<SwitchAction>();
             var speedLimits = new List<float>();
             float totalDist = 0f;
 
@@ -1038,14 +1038,14 @@ namespace AITraffic.Navigation
                     if (sharedNode != null && sharedNode.Junction != null)
                     {
                         byte requiredBranch = _graph.GetRequiredBranch(sharedNode, prevEdge, edge);
-                        junctionSwitches[sharedNode.Junction] = requiredBranch;
-                        orderedSwitches.Add(new JunctionSwitchAction(sharedNode.Junction, requiredBranch));
+                        switchBranches[sharedNode.Junction] = requiredBranch;
+                        orderedSwitches.Add(new SwitchAction(sharedNode.Junction, requiredBranch));
                     }
                 }
             }
 
             if (pathTracks.Count == 0) return null;
-            return new RailPath(pathTracks, pathEdges, pathNodes, junctionSwitches, orderedSwitches, speedLimits, totalDist);
+            return new RailPath(pathTracks, pathEdges, pathNodes, switchBranches, orderedSwitches, speedLimits, totalDist);
         }
 
         /// <summary>
@@ -1165,13 +1165,13 @@ namespace AITraffic.Navigation
             public List<RailTrack> Tracks;
             public RailEdge PocketEdge;
             public RailNode ReversalNode;
-            public bool CrossedClearJunction;
-            public float CumulativeBeyondEarliestJunction;
+            public bool CrossedClearSwitch;
+            public float CumulativeBeyondEarliestSwitch;
             public float TotalDistanceFromStart;
-            public bool ReverseForwardTowardJunction;
+            public bool ReverseForwardTowardSwitch;
         }
 
-        private static bool DoesJunctionConnectTracks(Junction j, RailTrack tA, RailTrack tB)
+        private static bool DoesSwitchConnectTracks(Junction j, RailTrack tA, RailTrack tB)
         {
             if (j == null || tA == null || tB == null) return false;
             bool aIn = (j.inBranch != null && j.inBranch.track == tA);
@@ -1191,23 +1191,23 @@ namespace AITraffic.Navigation
             return (aIn && bOut) || (bIn && aOut);
         }
 
-        private static Junction FindConnectingJunction(RailNode sharedNode, RailEdge edgeA, RailEdge edgeB)
+        private static Junction FindConnectingSwitch(RailNode sharedNode, RailEdge edgeA, RailEdge edgeB)
         {
             if (edgeA == null || edgeB == null || edgeA.Track == null || edgeB.Track == null) return null;
-            if (sharedNode != null && sharedNode.Junction != null && DoesJunctionConnectTracks(sharedNode.Junction, edgeA.Track, edgeB.Track))
+            if (sharedNode != null && sharedNode.Junction != null && DoesSwitchConnectTracks(sharedNode.Junction, edgeA.Track, edgeB.Track))
                 return sharedNode.Junction;
-            if (edgeA.Track.inJunction != null && DoesJunctionConnectTracks(edgeA.Track.inJunction, edgeA.Track, edgeB.Track))
+            if (edgeA.Track.inJunction != null && DoesSwitchConnectTracks(edgeA.Track.inJunction, edgeA.Track, edgeB.Track))
                 return edgeA.Track.inJunction;
-            if (edgeA.Track.outJunction != null && DoesJunctionConnectTracks(edgeA.Track.outJunction, edgeA.Track, edgeB.Track))
+            if (edgeA.Track.outJunction != null && DoesSwitchConnectTracks(edgeA.Track.outJunction, edgeA.Track, edgeB.Track))
                 return edgeA.Track.outJunction;
-            if (edgeB.Track.inJunction != null && DoesJunctionConnectTracks(edgeB.Track.inJunction, edgeA.Track, edgeB.Track))
+            if (edgeB.Track.inJunction != null && DoesSwitchConnectTracks(edgeB.Track.inJunction, edgeA.Track, edgeB.Track))
                 return edgeB.Track.inJunction;
-            if (edgeB.Track.outJunction != null && DoesJunctionConnectTracks(edgeB.Track.outJunction, edgeA.Track, edgeB.Track))
+            if (edgeB.Track.outJunction != null && DoesSwitchConnectTracks(edgeB.Track.outJunction, edgeA.Track, edgeB.Track))
                 return edgeB.Track.outJunction;
             return null;
         }
 
-        private static bool TryGetRequiredBranchForJunction(Junction j, RailTrack trackA, RailTrack trackB, out byte branch)
+        private static bool TryGetRequiredBranchForSwitch(Junction j, RailTrack trackA, RailTrack trackB, out byte branch)
         {
             branch = 0;
             if (j == null || trackA == null || trackB == null || j.inBranch == null || j.outBranches == null) return false;
@@ -1270,7 +1270,7 @@ namespace AITraffic.Navigation
             RailNode exitNode,
             float requiredClearLength,
             HashSet<RailTrack> consistOccupiedTracks,
-            HashSet<Junction> fouledJunctions,
+            HashSet<Junction> fouledSwitches,
             PathfinderOptions opts)
         {
             var results = new List<PocketCandidate>();
@@ -1290,22 +1290,22 @@ namespace AITraffic.Navigation
                 var farNode = nextEdge.GetOtherNode(exitNode);
                 if (farNode == null) continue;
 
-                Junction throatJunc = FindConnectingJunction(exitNode, startEdge, nextEdge);
-                bool throatFouled = (throatJunc != null && fouledJunctions != null && fouledJunctions.Contains(throatJunc));
+                Junction throatSwitch = FindConnectingSwitch(exitNode, startEdge, nextEdge);
+                bool throatFouled = (throatSwitch != null && fouledSwitches != null && fouledSwitches.Contains(throatSwitch));
                 if (throatFouled) continue;
 
-                bool crossedClear = (throatJunc != null);
+                bool crossedClear = (throatSwitch != null);
                 var cand = new PocketCandidate
                 {
                     Tracks = new List<RailTrack> { startEdge.Track, nextEdge.Track },
                     PocketEdge = nextEdge,
                     ReversalNode = farNode,
-                    CrossedClearJunction = crossedClear,
-                    CumulativeBeyondEarliestJunction = crossedClear ? nextEdge.Length : 0f,
+                    CrossedClearSwitch = crossedClear,
+                    CumulativeBeyondEarliestSwitch = crossedClear ? nextEdge.Length : 0f,
                     TotalDistanceFromStart = nextEdge.Length,
-                    ReverseForwardTowardJunction = (exitNode == nextEdge.ToNode)
+                    ReverseForwardTowardSwitch = (exitNode == nextEdge.ToNode)
                 };
-                if (cand.CrossedClearJunction && cand.CumulativeBeyondEarliestJunction >= requiredClearLength)
+                if (cand.CrossedClearSwitch && cand.CumulativeBeyondEarliestSwitch >= requiredClearLength)
                 {
                     results.Add(cand);
                 }
@@ -1332,8 +1332,8 @@ namespace AITraffic.Navigation
                     var farNode = nextEdge.GetOtherNode(cur.ReversalNode);
                     if (farNode == null) continue;
 
-                    Junction stepJunc = FindConnectingJunction(cur.ReversalNode, cur.PocketEdge, nextEdge);
-                    bool stepFouled = (stepJunc != null && fouledJunctions != null && fouledJunctions.Contains(stepJunc));
+                    Junction stepSwitch = FindConnectingSwitch(cur.ReversalNode, cur.PocketEdge, nextEdge);
+                    bool stepFouled = (stepSwitch != null && fouledSwitches != null && fouledSwitches.Contains(stepSwitch));
                     if (stepFouled) continue;
 
                     var nextTracks = new List<RailTrack>(cur.Tracks.Count + 1);
@@ -1341,10 +1341,10 @@ namespace AITraffic.Navigation
                     nextTracks.Add(nextEdge.Track);
 
                     bool revFwd = (cur.ReversalNode == nextEdge.ToNode);
-                    bool crossedClear = cur.CrossedClearJunction || (stepJunc != null);
-                    float beyondDist = cur.CrossedClearJunction
-                        ? (cur.CumulativeBeyondEarliestJunction + nextEdge.Length)
-                        : ((stepJunc != null) ? nextEdge.Length : 0f);
+                    bool crossedClear = cur.CrossedClearSwitch || (stepSwitch != null);
+                    float beyondDist = cur.CrossedClearSwitch
+                        ? (cur.CumulativeBeyondEarliestSwitch + nextEdge.Length)
+                        : ((stepSwitch != null) ? nextEdge.Length : 0f);
                     float totalDist = cur.TotalDistanceFromStart + nextEdge.Length;
 
                     var nextCand = new PocketCandidate
@@ -1352,13 +1352,13 @@ namespace AITraffic.Navigation
                         Tracks = nextTracks,
                         PocketEdge = nextEdge,
                         ReversalNode = farNode,
-                        CrossedClearJunction = crossedClear,
-                        CumulativeBeyondEarliestJunction = beyondDist,
+                        CrossedClearSwitch = crossedClear,
+                        CumulativeBeyondEarliestSwitch = beyondDist,
                         TotalDistanceFromStart = totalDist,
-                        ReverseForwardTowardJunction = revFwd
+                        ReverseForwardTowardSwitch = revFwd
                     };
 
-                    if (nextCand.CrossedClearJunction && nextCand.CumulativeBeyondEarliestJunction >= requiredClearLength)
+                    if (nextCand.CrossedClearSwitch && nextCand.CumulativeBeyondEarliestSwitch >= requiredClearLength)
                     {
                         results.Add(nextCand);
                     }
@@ -1380,8 +1380,8 @@ namespace AITraffic.Navigation
 
         /// <summary>
         /// Package 5 Primary Turnaround: Topologically discovers a 100% unoccupied run-around loop
-        /// around the parked consist (never relying on RailEdge.ParallelEdge, which is null on yard sidings).
-        /// Derives exact FrontJunction / RearJunction directly from the divergence/merge between AdvancePath,
+        /// around the parked Consist (never relying on RailEdge.ParallelEdge, which is null on Yard Tracks).
+        /// Derives exact FrontSwitch / RearSwitch directly from the divergence/merge between AdvancePath,
         /// LoopPath, and SwitchBackPath (supporting multi-switch yard ladders and 24m switch splines).
         /// Preserves [RGR-09] (never clamps MaxSearchDistance) and [RGR-06] (StrictlyAvoidOccupied = true).
         /// Thread-safe under [RGR-03] when options snapshots and fouledJunctions are pre-populated on the Main Thread.
@@ -1535,7 +1535,7 @@ namespace AITraffic.Navigation
                         if (ct != null) loopOpts.ExcludedTracks.Add(ct);
                     }
 
-                    var loopPath = FindPath(fp.PocketEdge.Track, rp.PocketEdge.Track, fp.ReverseForwardTowardJunction, loopOpts);
+                    var loopPath = FindPath(fp.PocketEdge.Track, rp.PocketEdge.Track, fp.ReverseForwardTowardSwitch, loopOpts);
                     if (!IsPathContiguous(loopPath) || loopPath.Tracks.Count < 3)
                         continue;
                     if (loopPath.TotalDistance > MaxRunAroundLoopMeters)
@@ -1567,9 +1567,9 @@ namespace AITraffic.Navigation
                     if (!IsPathContiguous(advancePath) || !IsPathContiguous(switchBackPath))
                         continue;
 
-                    // CRITICAL INVARIANT [WRK-13]: Derive the exact front divergence junction and rear merge junction
+                    // CRITICAL INVARIANT [WRK-13]: Derive the exact front divergence Switch and rear merge Switch
                     // from the actual overlap of AdvancePath / LoopPath / SwitchBackPath so multi-switch yard ladders
-                    // and 24m switch splines never misalign FrontJunction/RearJunction or fall back to branch 0.
+                    // and 24m switch splines never misalign FrontSwitch/RearSwitch or fall back to branch 0.
                     int fShared = 0;
                     int maxFShared = Mathf.Min(fp.Tracks.Count - 1, loopPath.Tracks.Count - 1);
                     while (fShared + 1 < maxFShared && fp.Tracks[fp.Tracks.Count - 1 - (fShared + 1)] == loopPath.Tracks[fShared + 1])
@@ -1580,10 +1580,10 @@ namespace AITraffic.Navigation
                     if (fpDivIdx <= 0 || fShared + 1 >= loopPath.Tracks.Count)
                         continue;
 
-                    Junction frontJunc = FindConnectingJunction(loopPath.Nodes[fShared + 1], loopPath.Edges[fShared], loopPath.Edges[fShared + 1]);
-                    if (frontJunc == null || (fouledJunctions != null && fouledJunctions.Contains(frontJunc)))
+                    Junction frontSwitch = FindConnectingSwitch(loopPath.Nodes[fShared + 1], loopPath.Edges[fShared], loopPath.Edges[fShared + 1]);
+                    if (frontSwitch == null || (fouledJunctions != null && fouledJunctions.Contains(frontSwitch)))
                         continue;
-                    if (!DoesJunctionConnectTracks(frontJunc, fp.Tracks[fpDivIdx - 1], fp.Tracks[fpDivIdx]))
+                    if (!DoesSwitchConnectTracks(frontSwitch, fp.Tracks[fpDivIdx - 1], fp.Tracks[fpDivIdx]))
                         continue;
 
                     float frontPocketBeyondLen = 0f;
@@ -1595,7 +1595,7 @@ namespace AITraffic.Navigation
                         continue;
 
                     byte frontLoopBr;
-                    if (!TryGetRequiredBranchForJunction(frontJunc, loopPath.Tracks[fShared], loopPath.Tracks[fShared + 1], out frontLoopBr))
+                    if (!TryGetRequiredBranchForSwitch(frontSwitch, loopPath.Tracks[fShared], loopPath.Tracks[fShared + 1], out frontLoopBr))
                         continue;
 
                     int rShared = 0;
@@ -1608,10 +1608,10 @@ namespace AITraffic.Navigation
                     if (loopMergeIdx <= 0 || rShared + 1 >= switchBackPath.Tracks.Count)
                         continue;
 
-                    Junction rearJunc = FindConnectingJunction(switchBackPath.Nodes[rShared + 1], switchBackPath.Edges[rShared], switchBackPath.Edges[rShared + 1]);
-                    if (rearJunc == null || (fouledJunctions != null && fouledJunctions.Contains(rearJunc)))
+                    Junction rearSwitch = FindConnectingSwitch(switchBackPath.Nodes[rShared + 1], switchBackPath.Edges[rShared], switchBackPath.Edges[rShared + 1]);
+                    if (rearSwitch == null || (fouledJunctions != null && fouledJunctions.Contains(rearSwitch)))
                         continue;
-                    if (!DoesJunctionConnectTracks(rearJunc, loopPath.Tracks[loopMergeIdx - 1], loopPath.Tracks[loopMergeIdx]))
+                    if (!DoesSwitchConnectTracks(rearSwitch, loopPath.Tracks[loopMergeIdx - 1], loopPath.Tracks[loopMergeIdx]))
                         continue;
 
                     float rearPocketBeyondLen = 0f;
@@ -1623,7 +1623,7 @@ namespace AITraffic.Navigation
                         continue;
 
                     byte rearConsistBr;
-                    if (!TryGetRequiredBranchForJunction(rearJunc, switchBackPath.Tracks[rShared], switchBackPath.Tracks[rShared + 1], out rearConsistBr))
+                    if (!TryGetRequiredBranchForSwitch(rearSwitch, switchBackPath.Tracks[rShared], switchBackPath.Tracks[rShared + 1], out rearConsistBr))
                         continue;
 
                     plan = new RunAroundPlan
@@ -1631,12 +1631,12 @@ namespace AITraffic.Navigation
                         ConsistFrontTrack = consistFrontTrack,
                         ConsistRearTrack = consistRearTrack,
                         ConsistOccupiedTracks = new HashSet<RailTrack>(occupiedSet),
-                        FrontJunction = frontJunc,
+                        FrontSwitch = frontSwitch,
                         AdvancePath = advancePath,
                         FrontPocketTrack = fp.PocketEdge.Track,
                         FrontLoopBranch = frontLoopBr,
                         LoopPath = loopPath,
-                        RearJunction = rearJunc,
+                        RearSwitch = rearSwitch,
                         RearPocketTrack = rp.PocketEdge.Track,
                         RearConsistBranch = rearConsistBr,
                         SwitchBackPath = switchBackPath,
@@ -1697,9 +1697,9 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Package 5 Fallback Turnaround: Bounded Slow Shunting Reverse Shove (<= 1,200m / <= 8 tracks)
-        /// along 100% unoccupied tracks until either (a) a switchback turnout opens a forward pulling route to destTrack,
-        /// or (b) a clear double-ended track is reached where a Run-Around loop is available.
+        /// Package 5 Fallback Turnaround: Bounded On-Sight Shunting Reverse Shove (&lt;= 1,200m / &lt;= 8 tracks)
+        /// along 100% unoccupied tracks until either (a) a switchback Switch opens a forward pulling route to destTrack,
+        /// or (b) a clear Double-Ended Track is reached where a Locomotive Run-Around loop is available.
         /// Thread-safe under [RGR-03] when options snapshots are pre-populated on the Main Thread.
         /// </summary>
         public bool TryFindReverseShovePlan(
@@ -1809,8 +1809,8 @@ namespace AITraffic.Navigation
                     && optionAShoveDist <= MaxReverseShoveMeters
                     && (!hasForwardFallback || existingForwardPath.TotalDistance - optionAShoveDist >= MinReverseShoveSavingsMeters))
                 {
-                    Junction turnJunc = FindConnectingJunction(cur.EntryNode, prevEdge, cur.CurrentEdge);
-                    if (turnJunc != null)
+                    Junction turnSwitch = FindConnectingSwitch(cur.EntryNode, prevEdge, cur.CurrentEdge);
+                    if (turnSwitch != null)
                     {
                         // Pre-check that pulling forward from cur.CurrentEdge across cur.EntryNode has at least one clear branch != prevTrack
                         bool hasAlternateForwardBranch = false;
@@ -1878,7 +1878,7 @@ namespace AITraffic.Navigation
                                     && (!hasForwardFallback || existingForwardPath.TotalDistance - (fwdPath.TotalDistance + optionAShoveDist) >= MinReverseShoveSavingsMeters))
                                 {
                                     byte fwdBr;
-                                    if (TryGetRequiredBranchForJunction(turnJunc, cur.CurrentEdge.Track, fwdPath.Tracks[1], out fwdBr))
+                                    if (TryGetRequiredBranchForSwitch(turnSwitch, cur.CurrentEdge.Track, fwdPath.Tracks[1], out fwdBr))
                                     {
                                         var shoveTracks = new List<RailTrack>(cur.Tracks);
                                         if (tailExtTracks != null)
@@ -1896,7 +1896,7 @@ namespace AITraffic.Navigation
                                             {
                                                 EndsInRunAround = false,
                                                 ShovePath = shovePath,
-                                                TurnaroundSwitch = turnJunc,
+                                                TurnaroundSwitch = turnSwitch,
                                                 TurnaroundStemTrack = cur.CurrentEdge.Track,
                                                 ForwardBranch = fwdBr,
                                                 PostShoveRunAround = null,
@@ -1916,8 +1916,8 @@ namespace AITraffic.Navigation
                     }
                 }
 
-                // Option B: Check if cur.CurrentEdge is a clear double-ended track long enough to hold the consist with braking margin
-                // and perform a Run-Around loop (both when forward is blocked and when net savings >= MinReverseShoveSavingsMeters)
+                // Option B: Check if cur.CurrentEdge is a clear Double-Ended Track long enough to hold the Consist with braking margin
+                // and perform a Locomotive Run-Around loop (both when forward is blocked and when net savings >= MinReverseShoveSavingsMeters)
                 float optionBShoveDist = cur.PriorDistance + consistLength + 25f;
                 if (canRunAround
                     && shoveToLoopEvaluations < maxShoveToLoopEvaluations
@@ -1944,17 +1944,17 @@ namespace AITraffic.Navigation
                         maxLoopPairsForOptionB,
                         existingForwardPath,
                         optionBShoveDist)
-                        && postRunAround != null && postRunAround.FrontJunction != null && postRunAround.RearJunction != null)
+                        && postRunAround != null && postRunAround.FrontSwitch != null && postRunAround.RearSwitch != null)
                     {
                         var shovePath = BuildPathFromTracks(cur.Tracks);
-                        Junction entryJunc = FindConnectingJunction(cur.EntryNode, prevEdge, cur.CurrentEdge) ?? postRunAround.FrontJunction;
-                        if (IsPathContiguous(shovePath) && entryJunc != null)
+                        Junction entrySwitch = FindConnectingSwitch(cur.EntryNode, prevEdge, cur.CurrentEdge) ?? postRunAround.FrontSwitch;
+                        if (IsPathContiguous(shovePath) && entrySwitch != null)
                         {
                             var candidatePlan = new ReverseShovePlan
                             {
                                 EndsInRunAround = true,
                                 ShovePath = shovePath,
-                                TurnaroundSwitch = entryJunc,
+                                TurnaroundSwitch = entrySwitch,
                                 TurnaroundStemTrack = cur.CurrentEdge.Track,
                                 ForwardBranch = 0,
                                 PostShoveRunAround = postRunAround,
@@ -2105,7 +2105,7 @@ namespace AITraffic.Navigation
                     }
 
                     // 3. Secondary Choice (both when forward is blocked AND as a shorter-route optimization when net savings >= MinReverseShoveSavingsMeters):
-                    // Bounded Slow Shunting Reverse Shove (Option A Switchback or Option B Shove-to-Loop)
+                    // Bounded On-Sight Shunting Reverse Shove (Option A Switchback or Option B Shove-to-Loop)
                     ReverseShovePlan rsPlan;
                     if (pf.TryFindReverseShovePlan(
                         consistFrontTrack, pullingForwardOnFrontTrack, consistTracksCopy, consistLength, locoSetLength, canRunAround, destTrack, opts, out rsPlan,
@@ -2154,7 +2154,7 @@ namespace AITraffic.Navigation
                 edges,
                 nodes,
                 new Dictionary<Junction, byte>(),
-                new List<JunctionSwitchAction>(),
+                new List<SwitchAction>(),
                 speedLimits,
                 edge.Length
             );
@@ -2461,7 +2461,7 @@ namespace AITraffic.Navigation
                 }
             }
 
-            // Junction branch alignment
+            // Switch branch alignment
             if (fromNode.Junction != null)
             {
                 requiredBranch = _graph.GetRequiredBranch(fromNode, incomingEdge, edge);
@@ -2476,9 +2476,9 @@ namespace AITraffic.Navigation
             // CRITICAL INVARIANT [RGR-12]: On verified paired right-hand double-track corridors, allow following
             // same-direction healthy AI traffic and red-signal-waiting/moving player traffic (+150f bias) instead of crossing
             // onto wrong-way left track, while preserving [RGR-06] hard avoidance for stalled AI, parked cars, and stopped non-signal player trains.
-            // CRITICAL INVARIANT [RGR-13]: On single-track corridors, crossovers, junction switches, and station throats,
+            // CRITICAL INVARIANT [RGR-13]: On single-track corridors, crossovers, Switches, and Station Throats,
             // moving/oncoming healthy en-route AI trains incur a small soft penalty (+250f occupied / +50f reserved-only)
-            // instead of permanent hard blocks or +25,000f reservation walls; runtime corridor tokens, passing loops, and signals handle meets safely.
+            // instead of permanent hard blocks or +25,000f reservation walls; runtime corridor tokens, Passing Loops, and signals handle meets safely.
             bool edgeForwardDir = (edge != null && edge.IsForward(fromNode, toNode));
             bool isRightHandCorridorFollow = (edge != null &&
                                               edge.IsDoubleTrackMainline &&
@@ -2525,7 +2525,7 @@ namespace AITraffic.Navigation
                             return false;
 
                         // Insurmountable penalty (+10,000,000m) to guarantee an occupied track is NEVER chosen
-                        // over an empty siding or bypass track
+                        // over an empty Passing Loop or bypass track
                         cost += options.OccupiedTrackPenalty;
                     }
                 }
@@ -2614,7 +2614,7 @@ namespace AITraffic.Navigation
 
             // Diverging Split & Lateral Track Geometry Analysis:
             // CRITICAL INVARIANT [RGR-07]: Evaluate precomputed 18m lookahead directions (GetLookaheadDirection)
-            // instead of t=0 tangential blade vectors so right-hand vs left-hand turnout branches are deterministically resolved on background threads [RGR-03].
+            // instead of t=0 tangential blade vectors so right-hand vs left-hand Switch branches are deterministically resolved on background threads [RGR-03].
             bool isDivergingSplit = (incomingEdge != null && fromNode.IncidentEdges != null && fromNode.IncidentEdges.Count > 2);
             bool isRightHandDivergingBranch = false;
             bool isLeftHandDivergingBranch = false;
@@ -2651,15 +2651,15 @@ namespace AITraffic.Navigation
                     altDir.y = 0f;
                     if (altDir.sqrMagnitude > 0.0001f) altDir.Normalize();
 
-                    // Exclude station yard tracks and strictly avoided tracks from acting as preferred through-tracks,
-                    // but NEVER exclude passing loops or through sidings outside stations!
+                    // Exclude station Yard Tracks and strictly avoided tracks from acting as preferred through-tracks,
+                    // but NEVER exclude Passing Loops outside stations!
                     if (altEdge.IsYardTrack || altEdge.IsStrictlyAvoidedThroughTrack || altEdge.IsIndustrialYardOrStorageTrack)
                     {
-                        if (!altEdge.IsPassingLoopOrSiding && !altEdge.IsDoubleTrackMainline)
+                        if (!altEdge.IsPassingLoop && !altEdge.IsDoubleTrackMainline)
                             continue;
                     }
 
-                    if (altEdge != edge && (DoesEdgeEnterCorridorWithHandedness(altEdge, fromNode, true) || altEdge.IsPassingLoopOrSiding))
+                    if (altEdge != edge && (DoesEdgeEnterCorridorWithHandedness(altEdge, fromNode, true) || altEdge.IsPassingLoop))
                     {
                         hasRightHandCorridorAlternative = true;
                     }
@@ -2682,14 +2682,14 @@ namespace AITraffic.Navigation
                     else if (candidateLateral < maxLateral - 0.005f &&
                              !candidateEntersRightCorridor &&
                              hasRightHandCorridorAlternative &&
-                             (candidateEntersLeftCorridor || edge.IsPassingLoopOrSiding))
+                             (candidateEntersLeftCorridor || edge.IsPassingLoop))
                     {
                         isLeftHandDivergingBranch = true;
                     }
                 }
             }
 
-            // Station Ladders, Passing Sidings & Industrial Yard Handling:
+            // Station Ladders, Passing Loops & Industrial Yard Handling:
             Vector3 edgeMid = edge.GetMidPoint();
             string edgeYardId = GetEdgeYardId(edge);
             string destYardId = GetEdgeYardId(destEdge);
@@ -2725,15 +2725,15 @@ namespace AITraffic.Navigation
                 }
             }
 
-            // Passing loops and sidings [S]: valid secondary through-tracks.
-            // When traversing the preferred right-hand track outside stations, zero out both the passing loop penalty and low-speed siding penalty.
-            bool isPassingLoop = edge != null && edge.IsPassingLoopOrSiding;
+            // Passing Loops [S]: valid secondary through-tracks.
+            // When traversing the preferred right-hand track outside stations, zero out both the Passing Loop penalty and low-speed loop penalty.
+            bool isPassingLoop = edge != null && edge.IsPassingLoop;
             if (isPassingLoop && !isStartOrDest && !isImmediateLadder)
             {
-                bool isContinuingOnRightSiding = (incomingEdge != null && incomingEdge.IsPassingLoopOrSiding && !isLeftHandCorridorTrack && !isLeftHandDivergingBranch);
+                bool isContinuingOnRightPassingLoop = (incomingEdge != null && incomingEdge.IsPassingLoop && !isLeftHandCorridorTrack && !isLeftHandDivergingBranch);
                 bool isPreferredRightHandCorridorTrack = (isRightHandDivergingBranch && !edge.IsIndustrialYardOrStorageTrack && !isLeftHandCorridorTrack) ||
                     isRightHandCorridorTrack ||
-                    isContinuingOnRightSiding;
+                    isContinuingOnRightPassingLoop;
 
                 if (isPreferredRightHandCorridorTrack)
                 {
@@ -2748,13 +2748,13 @@ namespace AITraffic.Navigation
                 }
             }
 
-            // Intermediate Loading, Transfer, Turntable, and Yard Storage/Shunting Track Avoidance:
-            // Through-trains must NEVER cut through intermediate loading [L], transfer [I]/[O],
-            // turntable [T], caboose [C], or yard storage/shunting [Y] tracks by default.
+            // Intermediate Loading, Inbound/Outbound, Turntable, and Yard Storage/Shunting Track Avoidance:
+            // Through-trains must NEVER cut through intermediate Loading [L], Inbound/Outbound [I]/[O],
+            // Turntable [T], Service [C], or Yard Storage/Shunting [Y] tracks by default.
             bool isStrictlyAvoided = edge != null && edge.IsStrictlyAvoidedThroughTrack;
             if (isStrictlyAvoided && !isStartOrDest)
             {
-                if (isImmediateLadder || (options.AllowShuntingDetour && edge.IsShuntingOrStorageTrack))
+                if (isImmediateLadder || (options.AllowShuntingDetour && edge.IsStorageOrShuntingTrack))
                 {
                     // Allow station approach/departure ladder or emergency shunting detour with a moderate preference penalty
                     // so dedicated through-leads are favored when available, without exceeding MaxSearchDistance (5,000,000f).
@@ -2769,7 +2769,7 @@ namespace AITraffic.Navigation
             else
             {
                 // Industrial Yard & Storage Track Avoidance for Through-Trains:
-                // General yard storage tracks [Y] are heavily penalized for valley through-transit,
+                // General yard Storage Tracks [Y] are heavily penalized for valley through-transit,
                 // but permitted with a modest per-meter penalty when actively entering or leaving a station ladder.
                 bool isIndustrialYard = edge != null && (edge.IsYardTrack || edge.IsIndustrialYardOrStorageTrack);
                 if (isIndustrialYard && !isStartOrDest)
@@ -2781,8 +2781,8 @@ namespace AITraffic.Navigation
                     }
                     else
                     {
-                        // Preference penalty to decisively favor dedicated through-tracks over yard tracks,
-                        // while keeping input/yard tracks available as secondary routes when mainline is blocked.
+                        // Preference penalty to decisively favor dedicated Through Tracks over Yard Tracks,
+                        // while keeping Inbound/Yard Tracks available as secondary routes when mainline is blocked.
                         cost += 2500f + (baseDistance * options.YardTrackPenaltyPerMeter);
                     }
                 }
@@ -2797,7 +2797,7 @@ namespace AITraffic.Navigation
                 cost *= 0.85f;
             }
 
-            // Prevent AI trains from taking passing sidings/loops to overtake the player in the same corridor
+            // Prevent AI trains from taking Passing Loops to overtake the player in the same corridor
             if (options.PreventPlayerOvertake && options.Requester is AITraffic.Driver.AIEngineer && !isStartOrDest && !isApproachingDest && !isRightHandCorridorTrack && !isRightHandDivergingBranch)
             {
                 if (isPassingLoop)
@@ -2870,24 +2870,24 @@ namespace AITraffic.Navigation
                 cost += effectiveCrossoverPenalty;
             }
 
-            // CRITICAL INVARIANT [RGR-07]: Penalize abandoning an active right-hand corridor track onto a crossover, left-hand corridor track, or left-hand diverging turnout branch.
+            // CRITICAL INVARIANT [RGR-07]: Penalize abandoning an active right-hand corridor track onto a crossover, left-hand corridor track, or left-hand diverging Switch branch.
             if (wasOnRightHandCorridor && !isRightHandCorridorTrack && (isCrossover || isLeftHandCorridorTrack || isLeftHandDivergingBranch))
             {
                 cost += effectiveCrossoverPenalty + effectiveWrongDirFlatPenalty;
             }
 
-            // Diverging turnout penalty
+            // Diverging Switch penalty
             if (fromNode.Junction != null && requiredBranch > 0)
             {
-                // Zero out turnout diverging penalty when aligning onto the preferred right-hand track outside stations
+                // Zero out Switch diverging penalty when aligning onto the preferred right-hand track outside stations
                 if (!alignsToRightHandTrack && !isRecoveryLeftToRightCrossover)
                 {
-                    cost += options.TurnoutDivergingPenalty;
+                    cost += options.SwitchDivergingPenalty;
                 }
             }
 
-            // Right-Hand Running Preference at Diverging Junctions outside stations
-            // CRITICAL INVARIANT [RGR-07]: Left-hand turnout divergence must incur at least effectiveCrossoverPenalty + effectiveWrongDirFlatPenalty (6500m)
+            // Right-Hand Running Preference at Diverging Switches outside stations
+            // CRITICAL INVARIANT [RGR-07]: Left-hand Switch divergence must incur at least effectiveCrossoverPenalty + effectiveWrongDirFlatPenalty (6500m)
             // so an outer left-hand loop is never cheaper than a single-edge wrong-direction penalty (5000m + 2.0 * L) on a straight continuation track.
             if (!wasOnRightHandCorridor && isLeftHandDivergingBranch && !isRightHandCorridorTrack && !edge.IsIndustrialYardOrStorageTrack)
             {
@@ -2928,7 +2928,7 @@ namespace AITraffic.Navigation
         }
 
         // CRITICAL INVARIANT [RGR-13] & [RGR-03]: Single-source-of-truth thread-safe predicate identifying single-track
-        // corridors, crossovers, junction switches, and station throats where healthy en-route AI trains are treated as
+        // corridors, crossovers, Switches, and Station Throats where healthy en-route AI trains are treated as
         // transient traffic instead of permanent [RGR-06] obstacles. Open-country paired double-track mainlines retain
         // strict [RGR-12] same-direction-only queueing, and industrial yard/storage/loading tracks remain hard-blocked.
         internal static bool IsTransientAIPassThroughZone(RailEdge edge, RailEdge initialEdge, RailEdge destEdge)
@@ -2943,8 +2943,8 @@ namespace AITraffic.Navigation
             if (IsShortSwitchEdge(edge) || IsCrossoverName(edge.TrackName))
                 return true;
 
-            if (edge.FromNode != null && edge.FromNode.IsJunction &&
-                edge.ToNode != null && edge.ToNode.IsJunction &&
+            if (edge.FromNode != null && edge.FromNode.IsSwitch &&
+                edge.ToNode != null && edge.ToNode.IsSwitch &&
                 edge.Length <= 200f)
                 return true;
 
@@ -2960,7 +2960,7 @@ namespace AITraffic.Navigation
         private static bool IsShortSwitchEdge(RailEdge edge)
         {
             if (edge == null) return false;
-            if (edge.IsJunctionTrack) return true;
+            if (edge.IsSwitchTrack) return true;
             string tName = edge.TrackName;
             return !string.IsNullOrEmpty(tName) && tName.StartsWith("[track ", StringComparison.OrdinalIgnoreCase);
         }
@@ -3117,8 +3117,8 @@ namespace AITraffic.Navigation
             var edges = new List<RailEdge>();
             var nodes = new List<RailNode>();
             var speedLimits = new List<float>();
-            var junctionSwitches = new Dictionary<Junction, byte>();
-            var orderedSwitches = new List<JunctionSwitchAction>();
+            var switchBranches = new Dictionary<Junction, byte>();
+            var orderedSwitches = new List<SwitchAction>();
 
             var current = goalNode;
             float totalDist = 0f;
@@ -3160,13 +3160,13 @@ namespace AITraffic.Navigation
                     {
                         var junction = prevNode.Junction;
                         byte branch = step.SwitchBranch;
-                        junctionSwitches[junction] = branch;
-                        orderedSwitches.Add(new JunctionSwitchAction(junction, branch));
+                        switchBranches[junction] = branch;
+                        orderedSwitches.Add(new SwitchAction(junction, branch));
                     }
                 }
             }
 
-            return new RailPath(tracks, edges, nodes, junctionSwitches, orderedSwitches, speedLimits, totalDist);
+            return new RailPath(tracks, edges, nodes, switchBranches, orderedSwitches, speedLimits, totalDist);
         }
 
         private static HashSet<string> s_cachedStationYardGONames = null;
@@ -3352,14 +3352,14 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Determines whether a track is an industrial or station yard storage/shunting track (e.g. [Y]_[OWN]_[A-01-S]).
+        /// Determines whether a track is an industrial or station yard Storage/Shunting Track (e.g. [Y]_[OWN]_[A-01-S]).
         /// </summary>
-        public static bool IsShuntingOrStorageTrack(RailTrack track)
+        public static bool IsStorageOrShuntingTrack(RailTrack track)
         {
             if (track == null) return false;
             string tName = track.name ?? string.Empty;
 
-            // Mainline tracks, open-country Road tracks, DoubleTrack corridors/sidings, and passenger platforms are never shunting/storage tracks
+            // Mainline tracks, open-country Road tracks, Double-Track Corridors/Passing Loops, and Passenger Tracks are never Storage/Shunting Tracks
             if (tName.StartsWith("Road ", StringComparison.OrdinalIgnoreCase) ||
                 tName.Contains("[#]") ||
                 tName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3373,7 +3373,7 @@ namespace AITraffic.Navigation
                 return false;
             }
 
-            // Station central running/bypass lines (ending in [--]) are through-tracks, NOT shunting/storage tracks
+            // Station central running/bypass lines (ending in [--]) are Through Tracks, NOT Storage/Shunting Tracks
             if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || IsFarmThroughTrack(track))
             {
                 return false;
@@ -3416,23 +3416,23 @@ namespace AITraffic.Navigation
             return false;
         }
 
-        public static bool IsShuntingOrStorageTrack(RailEdge edge)
+        public static bool IsStorageOrShuntingTrack(RailEdge edge)
         {
             if (edge == null || edge.Track == null) return false;
-            return edge.IsShuntingOrStorageTrack || IsShuntingOrStorageTrack(edge.Track);
+            return edge.IsStorageOrShuntingTrack || IsStorageOrShuntingTrack(edge.Track);
         }
 
         /// <summary>
-        /// Determines whether a given track is a passing loop, station siding, or bypass track
+        /// Determines whether a given track is a Passing Loop or bypass track
         /// designed for through-trains to meet or pass around traffic.
         /// </summary>
-        public static bool IsPassingOrSidingTrack(RailTrack track)
+        public static bool IsPassingLoopTrack(RailTrack track)
         {
             if (track == null) return false;
             string tName = track.name ?? string.Empty;
 
-            // DoubleTrack mod passing sidings (e.g. "[y]_[doubletrack]_[Siding-8-T]", "[y]_[doubletrack]_[Siding-DT-Donut-Upper-D] 41")
-            // Checked BEFORE rejecting generic "DT-" mainline names so "Siding-DT-..." sidings keep passing-loop classification.
+            // DoubleTrack mod Passing Loops (e.g. "[y]_[doubletrack]_[Siding-8-T]", "[y]_[doubletrack]_[Siding-DT-Donut-Upper-D] 41")
+            // Checked BEFORE rejecting generic "DT-" mainline names so "Siding-DT-..." loops keep Passing Loop classification.
             if ((tName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  tName.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0) &&
                 tName.IndexOf("Siding", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -3440,7 +3440,7 @@ namespace AITraffic.Navigation
                 return true;
             }
 
-            // Mainline [#], DT-, and platform tracks are not sidings
+            // Mainline [#], DT-, and Passenger Tracks are not Passing Loops
             if (tName.Contains("[#]") ||
                 tName.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("Main", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3452,8 +3452,8 @@ namespace AITraffic.Navigation
                 return false;
             }
 
-            // Yard storage, shunting, loading, and transfer tracks are NEVER passing sidings
-            if (IsShuntingOrStorageTrack(track))
+            // Yard Storage, Shunting, Loading, and Inbound/Outbound Tracks are NEVER Passing Loops
+            if (IsStorageOrShuntingTrack(track))
             {
                 return false;
             }
@@ -3479,7 +3479,7 @@ namespace AITraffic.Navigation
                 }
             }
 
-            // Siding / passing loop keywords (never blocked by leading [Y] namespace prefix, but strictly excluding storage/loading/transfer suffixes)
+            // Passing Loop keywords (never blocked by leading [Y] namespace prefix, but strictly excluding storage/loading/transfer suffixes)
             if (tName.StartsWith("[S]", StringComparison.OrdinalIgnoreCase) ||
                 tName.IndexOf("_[S]", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("_S_", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3506,10 +3506,10 @@ namespace AITraffic.Navigation
             return false;
         }
 
-        public static bool IsPassingOrSidingTrack(RailEdge edge)
+        public static bool IsPassingLoopTrack(RailEdge edge)
         {
             if (edge == null || edge.Track == null) return false;
-            return edge.IsPassingLoopOrSiding || IsPassingOrSidingTrack(edge.Track);
+            return edge.IsPassingLoop || IsPassingLoopTrack(edge.Track);
         }
 
         /// <summary>
@@ -3522,7 +3522,7 @@ namespace AITraffic.Navigation
             if (track == null) return false;
             string tName = track.name ?? string.Empty;
 
-            // Mainline through tracks, open-country Road tracks, DoubleTrack corridors/sidings, and passenger platforms are never strictly avoided
+            // Mainline Through Tracks, open-country Road tracks, Double-Track Corridors/Passing Loops, and Passenger Tracks are never strictly avoided
             if (tName.StartsWith("Road ", StringComparison.OrdinalIgnoreCase) ||
                 tName.Contains("[#]") ||
                 tName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3542,8 +3542,8 @@ namespace AITraffic.Navigation
                 return false;
             }
 
-            // Passing loops and station sidings are valid through-tracks, NOT avoided tracks
-            if (IsPassingOrSidingTrack(track))
+            // Passing Loops are valid through-tracks, NOT avoided tracks
+            if (IsPassingLoopTrack(track))
             {
                 return false;
             }
@@ -3618,7 +3618,7 @@ namespace AITraffic.Navigation
             if (track == null) return false;
             string tName = track.name ?? string.Empty;
 
-            // Mainline through tracks, open-country Road tracks, DoubleTrack corridors/sidings, and passenger platforms are exempt
+            // Mainline Through Tracks, open-country Road tracks, Double-Track Corridors/Passing Loops, and Passenger Tracks are exempt
             if (tName.StartsWith("Road ", StringComparison.OrdinalIgnoreCase) ||
                 tName.Contains("[#]") ||
                 tName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3632,19 +3632,19 @@ namespace AITraffic.Navigation
                 return false;
             }
 
-            // Station central running/bypass lines (ending in [--]) are through-tracks, NOT industrial yard tracks
+            // Station central running/bypass lines (ending in [--]) are Through Tracks, NOT industrial Yard Tracks
             if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || IsFarmThroughTrack(track))
             {
                 return false;
             }
 
-            // Passing loops and station sidings are valid through-tracks, NOT industrial dead-end/storage traps
-            if (IsPassingOrSidingTrack(track))
+            // Passing Loops are valid through-tracks, NOT industrial dead-end/storage traps
+            if (IsPassingLoopTrack(track))
             {
                 return false;
             }
 
-            if (IsShuntingOrStorageTrack(track))
+            if (IsStorageOrShuntingTrack(track))
             {
                 return true;
             }
@@ -3709,16 +3709,16 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Determines whether a given <see cref="RailTrack"/> is a yard, siding, shunting, loading,
+        /// Determines whether a given <see cref="RailTrack"/> is a Yard Track, Passing Loop, shunting, loading,
         /// storage, or transfer track.
         /// </summary>
         public static bool IsYardOrShuntingTrack(RailTrack track)
         {
-            return IsPassingOrSidingTrack(track) || IsIndustrialYardOrStorageTrack(track) || IsShuntingOrStorageTrack(track);
+            return IsPassingLoopTrack(track) || IsIndustrialYardOrStorageTrack(track) || IsStorageOrShuntingTrack(track);
         }
 
         /// <summary>
-        /// Determines whether an edge is a yard, siding, shunting, loading, or transfer track.
+        /// Determines whether an edge is a Yard Track, Passing Loop, shunting, loading, or transfer track.
         /// </summary>
         public static bool IsYardOrShuntingTrack(RailEdge edge)
         {

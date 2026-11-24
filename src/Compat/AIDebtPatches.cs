@@ -11,7 +11,7 @@ using AITraffic.Fleet;
 namespace AITraffic.Compat
 {
     /// <summary>
-    /// Harmony patches and maintenance utilities completely exempting ambient AI locomotives
+    /// Harmony patches and Debt Exemption utilities completely exempting Ambient Train locomotives
     /// and rolling stock from generating career debts, fuel/oil/sand consumption fees, wear-and-tear fees,
     /// or staged 'destroyed locomotive' penalties.
     /// Protects the career manager fee office kiosk from lockups while keeping player rolling stock 100% realistic.
@@ -21,7 +21,7 @@ namespace AITraffic.Compat
         #region Harmony Patches
 
         /// <summary>
-        /// Prevents ambient procedural AI locomotives from registering into the player's career debt tracker.
+        /// Prevents Ambient Train locomotives from registering into the player's career debt tracker.
         /// </summary>
         [HarmonyPatch(typeof(LocoDebtController), "RegisterLocoDebtTracker")]
         public static class LocoDebtController_RegisterLocoDebtTracker_Patch
@@ -31,14 +31,14 @@ namespace AITraffic.Compat
             {
                 try
                 {
-                    // CRITICAL INVARIANT [FLT-06]: Check IsSpawningAmbientConsist in addition to IsCarSpawning(car) because
+                    // CRITICAL INVARIANT [FLT-06]: Check IsSpawningAmbientTrain in addition to IsCarSpawning(car) because
                     // SimController.OnLogicCarInitialized fires synchronously inside CarSpawner.SpawnCar before RegisterSpawningCar.
-                    if (car != null && (TrainSpawner.IsSpawningAmbientConsist || TrainSpawner.IsCarSpawning(car) || ModCompatManager.IsAmbientAITrain(car)))
+                    if (car != null && (TrainSpawner.IsSpawningAmbientTrain || TrainSpawner.IsCarSpawning(car) || ModCompatManager.IsAmbientTrain(car)))
                     {
                         if (Main.IsDebugLoggingEnabled)
-                            Main.LogDebug(string.Format("[AIDebt] Suppressed debt registration for ambient AI loco '{0}'.", ModCompatManager.GetCarId(car)));
+                            Main.LogDebug(string.Format("[AIDebt] Suppressed debt registration for Ambient Train loco '{0}'.", ModCompatManager.GetCarId(car)));
 
-                        return false; // Do not track debt for ambient AI locomotives
+                        return false; // Do not track debt for Ambient Train locomotives
                     }
                 }
                 catch (Exception ex)
@@ -52,9 +52,9 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents despawning or deleted ambient AI locomotives from staging 'Destroyed Locomotive' penalties
+        /// Prevents despawning or deleted Ambient Train locomotives from staging 'Destroyed Locomotive' penalties
         /// in the player's career ledger ($25,000 - $100,000+). Also prevents InvalidOperationExceptions
-        /// if an untracked AI locomotive despawns.
+        /// if an untracked Ambient Train locomotive despawns.
         /// </summary>
         [HarmonyPatch(typeof(LocoDebtController), "StageLocoDebtOnLocoDestroy")]
         public static class LocoDebtController_StageLocoDebtOnLocoDestroy_Patch
@@ -90,15 +90,15 @@ namespace AITraffic.Compat
                             }
                         }
 
-                        if (TrainSpawner.IsSpawningAmbientConsist ||
-                            (existing.car != null && (TrainSpawner.IsCarSpawning(existing.car) || ModCompatManager.IsAmbientAITrain(existing.car))) ||
-                            (!string.IsNullOrEmpty(existingCarId) && (TrainSpawner.IsCarSpawning(existingCarId) || ModCompatManager.IsAmbientAITrainId(existingCarId))))
+                        if (TrainSpawner.IsSpawningAmbientTrain ||
+                            (existing.car != null && (TrainSpawner.IsCarSpawning(existing.car) || ModCompatManager.IsAmbientTrain(existing.car))) ||
+                            (!string.IsNullOrEmpty(existingCarId) && (TrainSpawner.IsCarSpawning(existingCarId) || ModCompatManager.IsAmbientTrainId(existingCarId))))
                         {
                             LocoDebtController.Instance.trackedLocosDebts.Remove(existing);
                             SafeUnregisterDebt(existing);
 
                             if (Main.IsDebugLoggingEnabled)
-                                Main.LogDebug(string.Format("[AIDebt] Suppressed staged destroyed debt on despawn of AI loco '{0}'.", existingCarId));
+                                Main.LogDebug(string.Format("[AIDebt] Suppressed staged destroyed debt on despawn of Ambient Train loco '{0}'.", existingCarId));
 
                             return false; // Suppress creating StagedLocoDebt
                         }
@@ -108,9 +108,9 @@ namespace AITraffic.Compat
                     }
                     else
                     {
-                        // Check if debtTrackerToStage belongs to an ambient AI loco ID
+                        // Check if debtTrackerToStage belongs to an Ambient Train loco ID
                         var debtData = locoDebtTrackerToStage.GetDebtData();
-                        if (debtData != null && ModCompatManager.IsAmbientAITrainId(debtData.id))
+                        if (debtData != null && ModCompatManager.IsAmbientTrainId(debtData.id))
                         {
                             return false;
                         }
@@ -130,7 +130,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Ensures ambient AI rolling stock attaches dummy debt trackers instead of charging the player for wear and tear.
+        /// Ensures Ambient Train rolling stock attaches dummy debt trackers instead of charging the player for wear and tear.
         /// </summary>
         [HarmonyPatch(typeof(CarDebtController), "SetDebtTracker")]
         public static class CarDebtController_SetDebtTracker_Patch
@@ -142,10 +142,10 @@ namespace AITraffic.Compat
                 {
                     if (__instance != null)
                     {
-                        // CRITICAL INVARIANT [FLT-06]: Check IsSpawningAmbientConsist in addition to IsCarSpawning(trainCar) because
+                        // CRITICAL INVARIANT [FLT-06]: Check IsSpawningAmbientTrain in addition to IsCarSpawning(trainCar) because
                         // TrainCar.InitializeLogicCarRelatedScript fires synchronously inside CarSpawner.SpawnCar before RegisterSpawningCar.
                         var trainCar = __instance.GetComponent<TrainCar>();
-                        if (TrainSpawner.IsSpawningAmbientConsist || (trainCar != null && (TrainSpawner.IsCarSpawning(trainCar) || ModCompatManager.IsAmbientAITrain(trainCar))))
+                        if (TrainSpawner.IsSpawningAmbientTrain || (trainCar != null && (TrainSpawner.IsCarSpawning(trainCar) || ModCompatManager.IsAmbientTrain(trainCar))))
                         {
                             __instance.SetDummyDebtTracker();
                             return false;
@@ -164,7 +164,7 @@ namespace AITraffic.Compat
 
         /// <summary>
         /// Prevents SimulatedCarDebtTracker from updating consumption values (fuel, oil, sand) or wear debt
-        /// for ambient AI locomotives driving around the map.
+        /// for Ambient Train locomotives driving around the map.
         /// </summary>
         [HarmonyPatch(typeof(SimulatedCarDebtTracker), "UpdateDebtValues")]
         public static class SimulatedCarDebtTracker_UpdateDebtValues_Patch
@@ -176,7 +176,7 @@ namespace AITraffic.Compat
                 {
                     if (__instance != null)
                     {
-                        if (TrainSpawner.IsSpawningAmbientConsist)
+                        if (TrainSpawner.IsSpawningAmbientTrain)
                         {
                             return false;
                         }
@@ -184,9 +184,9 @@ namespace AITraffic.Compat
                         var data = __instance.GetDebtData();
                         if (data != null && !string.IsNullOrEmpty(data.id))
                         {
-                            if (TrainSpawner.IsCarSpawning(data.id) || ModCompatManager.IsAmbientAITrainId(data.id))
+                            if (TrainSpawner.IsCarSpawning(data.id) || ModCompatManager.IsAmbientTrainId(data.id))
                             {
-                                return false; // Suppress fuel/oil/sand/wear accumulation for ambient AI
+                                return false; // Suppress fuel/oil/sand/wear accumulation for Ambient Trains
                             }
                         }
                     }
@@ -202,7 +202,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents ambient procedural AI cars from registering as jobless cars in JobDebtController.
+        /// Prevents Ambient Train cars from registering as jobless cars in JobDebtController.
         /// </summary>
         [HarmonyPatch(typeof(JobDebtController), "AddJoblessCarDebtTracker")]
         public static class JobDebtController_AddJoblessCarDebtTracker_Patch
@@ -212,9 +212,9 @@ namespace AITraffic.Compat
             {
                 try
                 {
-                    if (car != null && (TrainSpawner.IsSpawningAmbientConsist || TrainSpawner.IsCarSpawning(car.ID) || ModCompatManager.IsAmbientAITrainId(car.ID)))
+                    if (car != null && (TrainSpawner.IsSpawningAmbientTrain || TrainSpawner.IsCarSpawning(car.ID) || ModCompatManager.IsAmbientTrainId(car.ID)))
                     {
-                        return false; // Suppress tracking ambient AI rolling stock as jobless cars
+                        return false; // Suppress tracking Ambient Train rolling stock as jobless cars
                     }
                 }
                 catch (Exception ex)
@@ -228,7 +228,7 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Prevents despawned or destroyed ambient AI cars from staging jobless car debt penalties.
+        /// Prevents despawned or destroyed Ambient Train cars from staging jobless car debt penalties.
         /// </summary>
         [HarmonyPatch(typeof(JobDebtController), "StageJoblessCarDebtOnCarDestroy")]
         public static class JobDebtController_StageJoblessCarDebtOnCarDestroy_Patch
@@ -241,9 +241,9 @@ namespace AITraffic.Compat
                     if (debtTrackerCar != null)
                     {
                         var data = debtTrackerCar.GetDebtData();
-                        if (data != null && (TrainSpawner.IsSpawningAmbientConsist || TrainSpawner.IsCarSpawning(data.id) || ModCompatManager.IsAmbientAITrainId(data.id)))
+                        if (data != null && (TrainSpawner.IsSpawningAmbientTrain || TrainSpawner.IsCarSpawning(data.id) || ModCompatManager.IsAmbientTrainId(data.id)))
                         {
-                            return false; // Suppress creating staged debt for ambient AI cars
+                            return false; // Suppress creating staged debt for Ambient Train cars
                         }
                     }
                 }
@@ -259,7 +259,7 @@ namespace AITraffic.Compat
 
         /// <summary>
         /// Prevents CareerManagerDebtController from ever accepting or registering any debt
-        /// belonging to ambient procedural AI trains.
+        /// belonging to Ambient Trains.
         /// </summary>
         [HarmonyPatch(typeof(CareerManagerDebtController), "RegisterDebt")]
         public static class CareerManagerDebtController_RegisterDebt_Patch
@@ -269,12 +269,12 @@ namespace AITraffic.Compat
             {
                 try
                 {
-                    if (debt != null && IsAmbientAIDebt(debt))
+                    if (debt != null && IsAmbientTrainDebt(debt))
                     {
                         if (Main.IsDebugLoggingEnabled)
-                            Main.LogDebug(string.Format("[AIDebt] Blocked ambient AI debt registration in CareerManager: ID='{0}', Type={1}", debt.ID, debt.GetType().Name));
+                            Main.LogDebug(string.Format("[AIDebt] Blocked Ambient Train debt registration in CareerManager: ID='{0}', Type={1}", debt.ID, debt.GetType().Name));
 
-                        return false; // Strictly refuse to register ambient AI debt in player career ledger
+                        return false; // Strictly refuse to register Ambient Train debt in player career ledger
                     }
                 }
                 catch (Exception ex)
@@ -288,8 +288,8 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Runs before CareerManager recalculates fees and verifies job eligibility.
-        /// Scrubs any ambient AI debts so they never count towards TotalFees or block taking jobs.
+        /// Runs before CareerManager recalculates fees and verifies Job eligibility.
+        /// Scrubs any Ambient Train debts so they never count towards TotalFees or block taking Jobs.
         /// </summary>
         [HarmonyPatch(typeof(CareerManagerDebtController), "RefreshExistingDebtsState")]
         public static class CareerManagerDebtController_RefreshExistingDebtsState_Patch
@@ -306,9 +306,9 @@ namespace AITraffic.Compat
         #region Debt Identification & Scrubber
 
         /// <summary>
-        /// Identifies whether any DisplayableDebt instance belongs to an ambient procedural AI locomotive or car.
+        /// Identifies whether any DisplayableDebt instance belongs to an Ambient Train locomotive or car.
         /// </summary>
-        public static bool IsAmbientAIDebt(DisplayableDebt debt)
+        public static bool IsAmbientTrainDebt(DisplayableDebt debt)
         {
             if (debt == null) return false;
 
@@ -320,10 +320,10 @@ namespace AITraffic.Compat
                     // CRITICAL INVARIANT [FLT-12]: Live car => car-scoped checks only; ID fallback only when the car no longer exists.
                     if (locoDebt.car != null)
                     {
-                        if (TrainSpawner.IsCarSpawning(locoDebt.car) || ModCompatManager.IsAmbientAITrain(locoDebt.car))
+                        if (TrainSpawner.IsCarSpawning(locoDebt.car) || ModCompatManager.IsAmbientTrain(locoDebt.car))
                             return true;
                     }
-                    else if (!string.IsNullOrEmpty(locoDebt.ID) && (TrainSpawner.IsCarSpawning(locoDebt.ID) || ModCompatManager.IsAmbientAITrainId(locoDebt.ID)))
+                    else if (!string.IsNullOrEmpty(locoDebt.ID) && (TrainSpawner.IsCarSpawning(locoDebt.ID) || ModCompatManager.IsAmbientTrainId(locoDebt.ID)))
                         return true;
                 }
 
@@ -333,10 +333,10 @@ namespace AITraffic.Compat
                     // CRITICAL INVARIANT [FLT-12]: Live car => car-scoped checks only; ID fallback only when the car no longer exists.
                     if (ownedDebt.car != null)
                     {
-                        if (TrainSpawner.IsCarSpawning(ownedDebt.car) || ModCompatManager.IsAmbientAITrain(ownedDebt.car))
+                        if (TrainSpawner.IsCarSpawning(ownedDebt.car) || ModCompatManager.IsAmbientTrain(ownedDebt.car))
                             return true;
                     }
-                    else if (!string.IsNullOrEmpty(ownedDebt.ID) && (TrainSpawner.IsCarSpawning(ownedDebt.ID) || ModCompatManager.IsAmbientAITrainId(ownedDebt.ID)))
+                    else if (!string.IsNullOrEmpty(ownedDebt.ID) && (TrainSpawner.IsCarSpawning(ownedDebt.ID) || ModCompatManager.IsAmbientTrainId(ownedDebt.ID)))
                         return true;
                 }
 
@@ -353,7 +353,7 @@ namespace AITraffic.Compat
                         {
                             var tracker = otherDebt.joblessCarsTrackers[i];
                             var data = tracker != null ? tracker.GetDebtData() : null;
-                            if (data != null && (TrainSpawner.IsCarSpawning(data.id) || ModCompatManager.IsAmbientAITrainId(data.id)))
+                            if (data != null && (TrainSpawner.IsCarSpawning(data.id) || ModCompatManager.IsAmbientTrainId(data.id)))
                             {
                                 otherDebt.joblessCarsTrackers.RemoveAt(i);
                             }
@@ -365,7 +365,7 @@ namespace AITraffic.Compat
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Error(string.Format("[AIDebt] Error in IsAmbientAIDebt: {0}", ex));
+                    Main.ModEntry.Logger.Error(string.Format("[AIDebt] Error in IsAmbientTrainDebt: {0}", ex));
             }
 
             return false;
@@ -391,8 +391,8 @@ namespace AITraffic.Compat
         }
 
         /// <summary>
-        /// Inspects the live game's debt controllers and purges any ambient AI debts and staged despawn debts.
-        /// Guaranteed safe: active player locomotives, leased locos, active jobs, and player-employed worker trains are NEVER touched.
+        /// Inspects the live game's debt controllers and purges any Ambient Train debts and staged despawn debts.
+        /// Guaranteed safe: active player locomotives, leased locos, active Jobs, and Worker Trains are NEVER touched.
         /// </summary>
         public static int ScrubActiveAIDebts()
         {
@@ -412,20 +412,20 @@ namespace AITraffic.Compat
 
                             TrainCar loco = debt.car;
                             // CRITICAL INVARIANT [FLT-12]: ID-based classification only when the tracked car no longer exists.
-                            if ((loco != null && (TrainSpawner.IsCarSpawning(loco) || ModCompatManager.IsAmbientAITrain(loco))) ||
-                                (loco == null && !string.IsNullOrEmpty(debt.ID) && (TrainSpawner.IsCarSpawning(debt.ID) || ModCompatManager.IsAmbientAITrainId(debt.ID))))
+                            if ((loco != null && (TrainSpawner.IsCarSpawning(loco) || ModCompatManager.IsAmbientTrain(loco))) ||
+                                (loco == null && !string.IsNullOrEmpty(debt.ID) && (TrainSpawner.IsCarSpawning(debt.ID) || ModCompatManager.IsAmbientTrainId(debt.ID))))
                             {
                                 SafeUnregisterDebt(debt);
                                 debts.RemoveAt(i);
                                 scrubbedCount++;
 
                                 if (Main.IsDebugLoggingEnabled)
-                                    Main.LogDebug(string.Format("[AIDebt] Scrubbed active ambient AI debt for loco '{0}'.", loco != null ? ModCompatManager.GetCarId(loco) : debt.ID));
+                                    Main.LogDebug(string.Format("[AIDebt] Scrubbed active Ambient Train debt for loco '{0}'.", loco != null ? ModCompatManager.GetCarId(loco) : debt.ID));
                             }
                         }
                     }
 
-                    // [FLT-12]: destroyedLocosDebts (StagedLocoDebt) are never auto-purged; see IsAmbientAIDebt.
+                    // [FLT-12]: destroyedLocosDebts (StagedLocoDebt) are never auto-purged; see IsAmbientTrainDebt.
                 }
 
                 // 2. Scrub JobDebtController existing jobless car debts and staged deletedJoblessCarDebts
@@ -440,7 +440,7 @@ namespace AITraffic.Compat
                             {
                                 var tracker = other.joblessCarsTrackers[i];
                                 var data = tracker != null ? tracker.GetDebtData() : null;
-                                if (data != null && (TrainSpawner.IsCarSpawning(data.id) || ModCompatManager.IsAmbientAITrainId(data.id)))
+                                if (data != null && (TrainSpawner.IsCarSpawning(data.id) || ModCompatManager.IsAmbientTrainId(data.id)))
                                 {
                                     other.joblessCarsTrackers.RemoveAt(i);
                                     scrubbedCount++;
@@ -453,7 +453,7 @@ namespace AITraffic.Compat
                         }
                     }
 
-                    // [FLT-12]: deletedJoblessCarDebts (StagedOtherDebt) are never auto-purged; see IsAmbientAIDebt.
+                    // [FLT-12]: deletedJoblessCarDebts (StagedOtherDebt) are never auto-purged; see IsAmbientTrainDebt.
                 }
 
                 // 3. Scrub CareerManager current non-zero and zero priced debts
@@ -466,7 +466,7 @@ namespace AITraffic.Compat
                         for (int i = nonZero.Count - 1; i >= 0; i--)
                         {
                             var debt = nonZero[i];
-                            if (debt != null && IsAmbientAIDebt(debt))
+                            if (debt != null && IsAmbientTrainDebt(debt))
                             {
                                 SafeUnregisterDebt(debt);
                                 scrubbedCount++;
@@ -480,7 +480,7 @@ namespace AITraffic.Compat
                         for (int i = zero.Count - 1; i >= 0; i--)
                         {
                             var debt = zero[i];
-                            if (debt != null && IsAmbientAIDebt(debt))
+                            if (debt != null && IsAmbientTrainDebt(debt))
                             {
                                 SafeUnregisterDebt(debt);
                                 scrubbedCount++;
@@ -497,7 +497,7 @@ namespace AITraffic.Compat
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Error(string.Format("[AIDebt] Error scrubbing active AI debts: {0}", ex));
+                    Main.ModEntry.Logger.Error(string.Format("[AIDebt] Error scrubbing active Ambient Train debts: {0}", ex));
             }
 
             return scrubbedCount;

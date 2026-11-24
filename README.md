@@ -26,12 +26,12 @@ An autonomous AI train traffic, timetable dispatching, and player-employed AI wo
 ## 🚂 Key Features & Architecture
 
 ### 1. 👷 Player-Employed AI Worker System (Phase 2)
-- **Point-to-Point AI Hauls:** Hire AI engineers to haul your assembled consists from station to station across the valley map.
-- **Diegetic Comms Radio Dispatch:** Equipped with a dedicated **AI Worker** Comms Radio mode (cyan laser beam). Aim at any locomotive to inspect train car count, total length (meters), and mass (metric tons), cycle destination stations and arrival tracks via the scroll wheel, and pull the trigger to dispatch!
-- **Dynamic Clear Siding Auto-Selection:** Evaluates candidate receiving (`transferIn`) and yard storage tracks at the destination station, verifying length ($\ge \text{consist} + 25\text{m}$), clearance (`!IsTrackOccupied`), and path navigability before selecting.
-- **Dynamic Economy & Driver Wages:** Computes realistic driver compensation based on route distance and consist weight ($\text{Base } \$300 + \$0.06/\text{meter} + \$0.35/\text{ton}$), deducting fees directly from the player's wallet with an audio cash register chime.
+- **Point-to-Point Haul Tasks:** Dispatch **Worker Trains** to haul your assembled consists on **Haul Tasks** from station to station across the valley map.
+- **Diegetic Comms Radio Dispatch:** Equipped with a dedicated **AI Worker Mode** on the Comms Radio (cyan laser beam). Aim at any locomotive to inspect train car count, total length (meters), and mass (metric tons), cycle destination stations and arrival tracks via the scroll wheel, and pull the trigger to dispatch!
+- **Auto Clear Siding Selection:** Evaluates candidate Inbound (`-I` / `transferIn`) and Storage (`-S`) yard tracks at the destination station, verifying length ($\ge \text{consist} + 25\text{m}$), clearance (`!IsTrackOccupied`), and path navigability before selecting.
+- **Dynamic Economy & Dispatch Fee:** Computes realistic dispatch fees based on route distance and consist weight ($\text{Base } \$300 + \$0.06/\text{meter} + \$0.35/\text{ton}$), deducting fees directly from the player's wallet with an audio cash register chime.
 - **Consist Automation & Despawn Immunity:** Automatically locks couplers, connects air hoses, sets cock levers, releases handbrakes across the consist, and starts prime movers. Flagged with despawn immunity (`IsWorkerDriven = true`).
-- **Arrival Handover:** Halts on the target destination track, sets the parking handbrake, removes the AI driver component, and displays an on-screen toast banner returning 100% manual control to the player.
+- **Terminus Handover:** Halts on the target destination track, sets the parking handbrake, removes the AI driver component, and displays an on-screen toast banner returning 100% manual control to the player.
 
 ### 2. 🧠 Autonomous Virtual Engineer (`AIEngineer`)
 - **Closed-Loop Speed Regulation:** Custom PID controllers modulate throttle, dynamic braking, and independent/train air brakes to track dynamic target velocities smoothly across varying terrain and gradients.
@@ -44,26 +44,26 @@ An autonomous AI train traffic, timetable dispatching, and player-employed AI wo
 
 ### 3. 🚦 Signaling, Corridor Holding & Safety Interlocking
 - **DVSignals Integration & Remote Keep-Alive:** Interacts directly with [DVSignals](https://github.com/WhistleWiz/dv-signals) for block reservation and aspect enforcement down to the 0m stop line. Includes a Harmony patch keeping distant signal controllers actively evaluating block occupancy within 1500m of AI trains, eliminating dormant false greens.
-- **Player Corridor Right-of-Way & Signal Clearance:** AI respects player DVSignals reservations. If a single-track corridor is reserved by a player signal route, AI trains immediately release all junction locks and switch alignment requests to give the player full right-of-way.
+- **Player Corridor Right-of-Way & Signal Clearance:** AI respects player DVSignals reservations. If a single-track corridor is reserved by a player signal route, AI trains immediately release all switch locks and switch alignment requests to give the player full right-of-way.
 - **Station Entry Signal Lockout Fix:** Resolves signal hierarchy to ensure main signals equipped with distant repeater heads are correctly recognized. AI reserves strictly one governing signal at a time, preventing downstream exit signals from locking entry signals to red.
 - **Dynamic Chain-of-Switches Alignment:** Facing a red signal expands switch alignment lookahead up to 64 tracks and 3500m, proactively setting throat switches and waking signal controllers until aspects clear to green.
 - **In-Block Switch Protection & Player Interlock:** Switches inside an active signal block or within 250m of an approaching train (≥ 1.5 km/h) remain locked against manual or Comms Radio player interference, playing native rejection audio if thrown.
 - **Physics-Based Derailment Prevention & Tail Speed Clamping:** Evaluates centrifugal speed limits with 1800m lookahead, lowers curve speed floor to 15 km/h, clamps train speed until the entire consist clears curves, and includes comprehensive damage immunity derailment suppression.
 - **Crash Recovery & World AI Car Purge:** Derailments trigger emergency shutdowns and lock releases; crashed rakes despawn automatically outside clearance range, and an in-game `Purge All AI Cars` tool cleans abandoned rolling stock without touching player trains.
 - **Periodic Signal Wait Retry & Controller Wakeup:** Stopped trains at red signals run a 20s retry timer to re-request switch alignment and force DVSignals controllers to re-evaluate downstream blocks, preventing trains from being stranded indefinitely when blocks clear.
-- **Dynamic Deadlock-Breaking Yield Inversion:** Physical feasibility strictly overrides nominal priority at bottlenecks and siding throats. Stationary trains blocked by obstacles yield priority, release all junction locks, and drop DVSignals reservations, allowing unblocked clearing trains to align switches to detours and vacate the line.
-- **Junction Self-Occupancy Differentiation:** Switches distinguish the requesting train from external trains, eliminating false self-denials during approach while keeping points locked when bogies are directly over movable blades (<= 6.5m).
+- **Dynamic Deadlock-Breaking Yield Inversion:** Physical feasibility strictly overrides nominal priority at bottlenecks and passing loop / station throats. Stationary trains blocked by obstacles yield priority, release all switch locks, and drop DVSignals reservations, allowing unblocked clearing trains to align switches to detours and vacate the line.
+- **Switch Self-Occupancy Differentiation:** Switches distinguish the requesting train from external trains, eliminating false self-denials during approach while keeping points locked when bogies are directly over movable blades (<= 6.5m).
 - **Double Track Crossover & Mirrored Mast Support:** Automatically accounts for inverted mast scales on Double Track crossovers, correctly resolving governing signal aspects across mirrored masts.
 - **False Green Rejection:** AI engineers verify that upcoming switches within a signal's governing block are physically aligned before trusting a green aspect. Misaligned routes enforce an immediate 0 km/h stop line 15m before the signal.
 - **Whole-Trainset Switch Straddle Interlocking:** Evaluates entire consists across switches (`inBranch` and all `outBranches`). Switches are strictly locked against throwing while any car body or bogie is straddling switch points, preventing switch splits and derailments.
-- **Single-Track Corridor Protection:** Evaluates single-track corridors ahead of passing loops. If an opposing train is detected downstream, the train holds safely inside the passing siding outside the switch fouling envelope (with a 45m buffer) until the corridor clears.
+- **Single-Track Corridor Protection:** Evaluates single-track corridors ahead of passing loops. If an opposing train is detected downstream, the train holds safely inside the passing loop outside the switch fouling envelope (with a 45m buffer) until the corridor clears.
 - **Direction-Aware Corridor Arbitration:** Distinguishes opposing trains from same-direction followers, allowing consecutive trains to proceed smoothly without deadlock.
 - **Ride-Along Mode:** Ride along as a passenger in an AI train cab or nearby track without triggering occupancy stop sensors.
 
 ### 4. 🗺️ Network Pathfinding & Yard Protection
-- **Forward Angular Continuity:** Enforces vector travel continuity (`alignment <= 0.0f`), strictly eliminating acute-angle hairpin U-turns (> 90 degrees) across junction frogs.
+- **Forward Angular Continuity:** Enforces vector travel continuity (`alignment <= 0.0f`), strictly eliminating acute-angle hairpin U-turns (> 90 degrees) across switch frogs.
 - **Double-Track Crossover Penalties:** Penalizes unnecessary zigzagging across parallel mainline crossovers (`CX`, `Cross`, `Xing`), maintaining smooth right-hand running.
-- **Strict Intermediate Occupancy Avoidance:** Intermediate tracks occupied by rolling stock or parked cars are strictly rejected (`StrictlyAvoidOccupied = true`), preventing through-trains from crashing into occupied sidings.
+- **Strict Intermediate Occupancy Avoidance:** Intermediate tracks occupied by rolling stock or parked cars are strictly rejected (`StrictlyAvoidOccupied = true`), preventing through-trains from crashing into occupied passing loops or yard tracks.
 - **Passing Loops vs. Industrial Storage Yards:** Passing loops carry a minimal preference penalty (+350m) so clear mainlines are favored but empty loops are selected over blocked lines. Industrial storage tracks retain heavy transit penalties (+500,000m) to keep ambient freight from cutting through shunting yards.
 - **Dynamic Off-Route Recovery:** If an ambient train is diverted off-path (e.g. by player switch throws), the engineer dynamically recalculates an A* recovery route forward once the rear bogie clears the diverging switch.
 - **Guaranteed Obstacle Detour Routing:** Dynamic obstacle recalculation excludes blocked tracks and routes trains around stopped obstacles.
@@ -103,11 +103,11 @@ Built with cross-mod interoperability in mind:
 
 ### Diegetic Comms Radio (AI Worker Mode)
 1. Equip the **Comms Radio** from your inventory.
-2. Cycle modes until you reach **AI Worker** (indicated by a cyan targeting laser beam).
+2. Cycle modes until you reach **AI Worker Mode** (indicated by a cyan targeting laser beam).
 3. **Target Locomotive:** Aim at the locomotive you wish to dispatch. The LCD screen displays the loco ID, car count, train length (m), and total mass (t).
 4. **Select Destination:** Rotate the **Scroll Wheel** to cycle through valley stations and arrival tracks (or select `[Auto Clear Siding]` to let the AI automatically pick an empty track).
-5. **Dispatch:** Pull the **Trigger**. The system verifies route navigability, deducts the driver fee with a cash register chime, and dispatches the train!
-6. **Dismiss Driver:** To dismiss an active AI worker and regain immediate manual control, target the locomotive again and pull the trigger.
+5. **Dispatch:** Pull the **Trigger**. The system verifies route navigability, deducts the **Dispatch Fee** with a cash register chime, and dispatches the **Worker Train**!
+6. **Task Cancellation:** To cancel an active **Haul Task** and regain immediate manual control, target the locomotive again (or open **Active Fleet**), open **In-Flight Commands**, and select **Cancel Task**.
 
 ### Unity Mod Manager & HUD Overlays
 - Press <kbd>Ctrl</kbd> + <kbd>F10</kbd> to open Unity Mod Manager and configure mod settings.

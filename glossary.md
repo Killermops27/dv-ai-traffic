@@ -2,9 +2,6 @@
 
 Canonical terminology for human-agent communication in `dv_ai_traffic`, grouped by domain and sorted alphabetically within each category.
 
-> [!NOTE]
-> Entries marked **Replaces / Avoid** list retired or ambiguous terms from earlier docs and code. Remove all **Replaces / Avoid** lines from this glossary once the codebase has been refactored to the canonical terms.
-
 ## Categories
 - [Trains, Consists & Fleet](#trains-consists--fleet)
 - [Tracks, Yards & Switches](#tracks-yards--switches)
@@ -19,7 +16,6 @@ Canonical terminology for human-agent communication in `dv_ai_traffic`, grouped 
 
 ### Ambient Train
 Autonomous AI-operated **Consist** spawned by the mod to circulate along valley corridors and populate the railway network independently of the player's career economy.
-- *Replaces / Avoid:* `AI Traffic` (when distinguishing from Worker Trains), `Path A Train`, `Autonomous Train`.
 
 ### Consist
 The full coupled train operated as one unit by an AI driver. Reserved for operational train composition, distinct from Derail Valley's underlying **Trainset** physics object.
@@ -41,7 +37,6 @@ Flashing red End-of-Train lantern attached to the trailing coupler of an AI **Co
 
 ### Head-End Traction Set
 Contiguous multiple-unit (MU) coupled group of locomotives and slugs at the front of a **Consist** (the **Lead Locomotive** plus any **MU Helpers**).
-- *Replaces / Avoid:* `MU Lashup`.
 
 ### Lead Locomotive
 The front-most controlling locomotive of a **Consist** carrying the active AI driver logic.
@@ -63,7 +58,6 @@ A contiguous group of trailing wagons/cars separated from a **Consist** during a
 
 ### Worker Train
 A player-owned or player-assembled **Consist** dispatched via **AI Worker Mode** to execute a **Haul Task**; enjoys **Despawn Immunity** and active **Damage Immunity** until **Terminus Handover** or **Task Cancellation**.
-- *Replaces / Avoid:* `Path B Train`, `Hired Driver`.
 
 ---
 
@@ -80,7 +74,6 @@ Short connecting track (often named `CX`, `Cross`, or `Xing`) linking parallel t
 
 ### Double-Ended Track
 Any track connected at both ends so a **Consist** or **Head-End Traction Set** can enter from one end and exit from the other without reversing. Required for intermediate **Set-Outs**.
-- *Replaces / Avoid:* `Double-Ended Siding`, `Through Siding` (use **Passing Loop** on open lines, or **Double-Ended** **Yard Track** inside stations).
 
 ### Double-Track Corridor
 Two parallel mainline running lines outside station yards, governed by **Right-Hand Running**.
@@ -93,7 +86,6 @@ The 35.0-meter clearance envelope along the active selected branch past a **Swit
 
 ### Inbound Track
 A **Yard Track** designated for incoming/receiving deliveries (`-I` suffix).
-- *Replaces / Avoid:* `Receiving Siding`.
 
 ### Junction
 Strictly the underlying Derail Valley game object/API component representing a track split. For operational and conversational references to the track element, use **Switch**.
@@ -109,7 +101,6 @@ A **Yard Track** designated for passenger station platforms (`-P` suffix).
 
 ### Passing Loop
 Double-ended auxiliary track along an open corridor or outside industrial yards used for opposing meets, overtakes, and **Corridor Holds**.
-- *Replaces / Avoid:* `Siding`, `Passing Siding`.
 
 ### Service Track
 A **Yard Track** designated for locomotive servicing, coaling, or maintenance (`-C` suffix).
@@ -125,14 +116,12 @@ The converging ladder of **Switches** and lead tracks connecting an open corrido
 
 ### Storage Track
 A **Yard Track** designated for car storage or shunting (`-S` suffix). Never referred to as a "siding".
-- *Replaces / Avoid:* `Shunting Siding`, `Siding` (for `-S` tracks).
 
 ### Stub Track
 A dead-end **Yard Track** or **Spur** connected at only one end (buffer stop at the far end).
 
 ### Switch
 Canonical term for the physical and operational track branching point where one track splits into two or more branches. Contains a 7 m **Blade Zone** and 35 m **Frog Zone**.
-- *Replaces / Avoid:* `Turnout`, `Junction` (when referring to the physical track element rather than the DV API object).
 
 ### Through Track
 Unrestricted station mainline bypass track (not a **Yard Track**), prioritized for **Ambient Trains** passing through stations.
@@ -145,7 +134,6 @@ A **Yard Track** connected to a turntable or roundhouse (`-T` suffix).
 
 ### Yard Track
 Any track inside a station other than a **Through Track**, subdivided by suffix into **Inbound Track** (`-I`), **Outbound Track** (`-O`), **Loading Track** (`-L`), **Storage Track** (`-S`), **Service Track** (`-C`), **Turntable Track** (`-T`), and **Passenger Track** (`-P`).
-- *Replaces / Avoid:* `Station Siding`, `Arrival Siding`, `Receiving Siding`.
 
 ---
 
@@ -202,11 +190,9 @@ Strict routing rule forbidding any AI train from routing through or entering tra
 
 ### Approach Staging
 Holding outside an occupied destination **Station Throat** until the assigned receiving track is clear. May be qualified as *Ambient Approach Staging* or *Worker Approach Staging* when distinguishing the two train types.
-- *Replaces / Avoid:* `Throat Dwell`.
 
 ### Bottleneck Hold
 Holding in a multi-track section or **Passing Loop** prior to a converging single-track or **Switch** bottleneck so the train does not block switches or crossovers while awaiting downstream clearance.
-- *Replaces / Avoid:* `Yellow-Box`, `Yellow-Box Hold`.
 
 ### Co-Pilot Standby
 Paused AI driving state entered upon **Player Takeover**, where the AI yields physical cab controls to the player while keeping the **Haul Task** active until resumed (`Ctrl+A` or Comms Radio).
@@ -219,15 +205,12 @@ Multi-stage turnaround maneuver where the **Head-End Traction Set** uncouples, t
 
 ### Off-Route Recovery
 Automated reverse maneuver to back a train out from behind an unintended **Switch** onto its planned route, realign the **Switch**, and resume forward travel.
-- *Replaces / Avoid:* `Off-Route Reverse`.
 
 ### On-Sight Shunting Mode
 Cautious low-speed driving mode (<= 15 km/h) that restricts alignment to one **Switch** ahead and holds short of unaligned switches; never permits entering occupied tracks.
-- *Replaces / Avoid:* `Slow Shunting Mode`.
 
 ### Player Takeover
 Immediate yield of physical cab controls to the player upon touching any cab lever or throttle/brake control, placing the AI into **Co-Pilot Standby**.
-- *Replaces / Avoid:* `Co-Pilot Takeover`, `Co-Pilot Handover`.
 
 ### Player Yield Hold
 Patient 120-second hold at a **Main Signal** triggered when a player throws a contended downstream **Switch**, releasing downstream **Switch Locks** and **Signal Reservations** until the timer expires.
@@ -240,7 +223,6 @@ Single-switch forward/reverse pull-out maneuver used to exit a **Stub Track** or
 
 ### Terminus Handover
 Clean automatic return of 100% manual control, lighting, and non-immune vehicle status to the player upon verified **Terminus Stop** at the final destination.
-- *Replaces / Avoid:* `Player Handover` (when ambiguous with **Player Takeover** or **Task Cancellation**).
 
 ### Terminus Stop
 Final verified arrival state at a destination track (stationary >= 2.0 s with rear bogie clear on the destination track), with brakes and handbrakes secured and zero further AI control writes.
@@ -250,7 +232,6 @@ Intermediate stop at a station between **Itinerary Legs**, either for a configur
 
 ### Yield Reverse
 Multi-stage emergency protocol on a **Single-Track Corridor** where an AI train halts against an opposing standoff, sounds three horn blasts, sets marker lights, backs into the nearest clear **Passing Loop**, and holds until the corridor clears.
-- *Replaces / Avoid:* `Single-Track Reverse Protocol`, `Backup to Siding`.
 
 ---
 
@@ -276,7 +257,6 @@ Calculated throttle setting required to balance gravity and rolling resistance o
 
 ### Grade Retreat
 Stage 3 of a **Hill Launch**: intentional, controlled backward descent to a flatter grade (< 0.5% or max 200 m) after **Sanded Retry** fails, preparing for a **Momentum Run-Up**.
-- *Replaces / Avoid:* `RollbackDescent`, `Hill Rollback Descent`.
 
 ### Hill Launch
 Five-stage incline departure sequence used when starting on grades >= 0.15%: **Clean Start** -> **Sanded Retry** -> **Grade Retreat** -> **Momentum Run-Up** -> **Permanent Stall**.
@@ -329,7 +309,6 @@ Traction loss where powered locomotive drive axles spin faster than rail speed u
 
 ### 3D Dispatch Console
 Physical 3D terminal spawned on every station office desk featuring clickable buttons, a live procedural bitmap screen, and an elevated Output Tray. Supports local (`<= 600 m`) or All-Valley locomotive selection, multi-stop **Itinerary** editing (up to 6 stops), **Auto-Fill**, **Auto Clear Siding** or explicit track selection, **Waypoint Dwell** presets (`5 s`, `30 s`, `60 s`, `120 s`, or manual hold), **Set-Out** cut counts, **Async Route Preview**, and printing physical **Itinerary Sheets**.
-- *Replaces / Avoid:* `AI Dispatch Clipboard Pad`, `Desk Pad`, `3D Dispatch Terminal`.
 
 ### Active Fleet
 Valley-wide list view in Comms Radio **AI Worker Mode** showing all active **Worker Trains** for remote status monitoring and control.
@@ -354,7 +333,6 @@ Upfront wage deducted from the player's wallet when dispatching a **Worker Train
 
 ### Haul Task
 A player-paid, point-to-point or multi-stop delivery assignment executed by a **Worker Train**.
-- *Replaces / Avoid:* `Worker Job` (reserve **Job** strictly for vanilla Derail Valley jobs).
 
 ### In-Flight Commands
 Remote Comms Radio actions available for an active **Worker Train** from **Active Fleet**: Resume Run, Change Dest. Track, Hold at Next Loop, Emergency Stop, **Blocked Menu**, and **Task Cancellation**.
@@ -367,7 +345,6 @@ A single station-to-station segment within an **Itinerary**, optionally ending w
 
 ### Itinerary Sheet
 Physical, pickable/pocketable paper dispatch document printed into the **3D Dispatch Console** Output Tray (`Draft`, `Active`, `Completed`, `Cancelled` states; excluded from vanilla storage serialization). Activated by dropping/pinning inside a locomotive cab, cab Left-Click, HUD prompt, or Comms Radio **AI Worker Mode** to dispatch the **Haul Task**.
-- *Replaces / Avoid:* `Dispatch Paper`, `Worker Sheet`.
 
 ### Job
 Reserved strictly for vanilla Derail Valley procedural station jobs (never used for **Haul Tasks**).
@@ -380,4 +357,3 @@ Track-aware activation of destination station job spawning as a **Worker Train**
 
 ### Task Cancellation
 Manual abort of an active **Haul Task**, halting the train, tearing down AI worker components, returning manual control to the player, and issuing any pro-rated **Dispatch Fee** refund.
-- *Replaces / Avoid:* `Hand Over` / `AbortAndHandOver` (when referring to cancelling a task).

@@ -108,12 +108,12 @@ namespace AITraffic.Driver
         public const float MaxNetworkSpeedKmh = 120.0f;
 
         /// <summary>
-        /// Default speed in station/yard tracks (km/h).
+        /// Default speed on Yard Tracks (km/h).
         /// </summary>
         public const float DefaultYardSpeedKmh = 30.0f;
 
         /// <summary>
-        /// Default speed on main yard tracks (km/h).
+        /// Default speed on main Yard Tracks (km/h).
         /// </summary>
         public const float DefaultYardMainSpeedKmh = 50.0f;
 
@@ -134,7 +134,7 @@ namespace AITraffic.Driver
         public const float CrawlStartDistance = 120.0f;
 
         /// <summary>
-        /// Steady low crawl speed when approaching a red signal / stop target (km/h).
+        /// Steady low crawl speed when approaching a red Governing Signal / stop target (km/h).
         /// </summary>
         public const float CrawlSpeedKmh = 12.0f;
 
@@ -209,7 +209,6 @@ namespace AITraffic.Driver
             _trackSpeedCache.Clear();
         }
 
-        /// <summary>
         /// <summary>
         /// Returns Derail Valley standard track speed limit table value for a given curve radius,
         /// matching the game's official DV.Signs.SignPlacer thresholds.
@@ -375,7 +374,7 @@ namespace AITraffic.Driver
 
             float trackLimit = Mathf.Max(15.0f, Mathf.Min(signLimit, centrifugalLimit));
 
-            // 2. Mainline / Station platform tracks: capped at 80 km/h max (or curve limit if lower)
+            // 2. Through Track / Station platform tracks: capped at 80 km/h max (or curve limit if lower)
             string trackName = track.name ?? string.Empty;
             bool isPlatformTrack = trackName.StartsWith("[P]", StringComparison.OrdinalIgnoreCase) ||
                                    trackName.IndexOf("Platform", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -386,7 +385,7 @@ namespace AITraffic.Driver
                 trackLimit = Mathf.Min(trackLimit, 80.0f);
             }
 
-            // 2b. Turnout and diverging junction switches: hard 40 km/h safety ceiling
+            // 2b. Switch and diverging switch tracks: hard 40 km/h safety ceiling
             if (trackName.IndexOf("diverging", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 trackName.IndexOf("turnout", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 trackName.IndexOf("switch", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -394,7 +393,7 @@ namespace AITraffic.Driver
                 trackLimit = Mathf.Min(trackLimit, 40.0f);
             }
 
-            // 3. True storage/industrial loading tracks (only slow shunting spurs)
+            // 3. True Storage / Loading / Service Yard Tracks (only slow shunting Spurs)
             bool isStorageOrLoading = trackName.StartsWith("[L]", StringComparison.OrdinalIgnoreCase) ||
                                       trackName.StartsWith("[C]", StringComparison.OrdinalIgnoreCase);
 
@@ -521,7 +520,7 @@ namespace AITraffic.Driver
         /// <summary>
         /// Evaluates the allowed passing speed (in km/h) when traversing this signal mast.
         /// Handles m/s to km/h conversion from DVSignals AspectBaseDefinition and differentiates
-        /// between immediate signal restrictions and advance distant warnings (NEXT_).
+        /// between immediate Governing Signal restrictions and advance Distant Signal warnings (NEXT_).
         /// </summary>
         public static float ResolveAspectPassingSpeedKmh(IAspect aspect, AspectBaseDefinition def, string aspectId, float lineSpeedKmh)
         {
@@ -532,8 +531,8 @@ namespace AITraffic.Driver
 
             string id = (aspectId ?? string.Empty).ToUpperInvariant();
 
-            // 1. Pure Distant Indications (NEXT_RESTRICTED, NEXT_STOP, NEXT_CAUTION, NEXT_CLEAR)
-            // When the aspect is "NEXT_..." (without a leading RESTRICTED_), the main signal head is GREEN/CLEAR.
+            // 1. Pure Distant Signal Indications (NEXT_RESTRICTED, NEXT_STOP, NEXT_CAUTION, NEXT_CLEAR)
+            // When the aspect is "NEXT_..." (without a leading RESTRICTED_), the Main Signal head is GREEN/CLEAR.
             // The passing speed at THIS mast is full line speed; the caution applies to the subsequent block.
             if (id.StartsWith("NEXT_") || id.Contains("DISTANT") || id.Contains("REPEATER") || id.Contains("VR"))
             {
@@ -555,12 +554,12 @@ namespace AITraffic.Driver
                 return DefaultYellowSignalSpeedKmh; // 40 km/h
             }
 
-            // 4. Clear / Green / Shunting Permitted
+            // 4. Clear / Green / Shunting Signal Permitted
             return lineSpeedKmh;
         }
 
         /// <summary>
-        /// Checks if the aspect gives an advance warning for a restriction or stop at the NEXT downstream signal.
+        /// Checks if the aspect gives a Distant Signal advance warning for a restriction or stop at the NEXT downstream Governing Signal.
         /// </summary>
         public static bool TryGetDistantWarningTarget(IAspect aspect, AspectBaseDefinition def, string aspectId, out float targetSpeedKmh)
         {
@@ -609,20 +608,20 @@ namespace AITraffic.Driver
             bool disallowPassing = currentAspect.DisallowPassing || (def != null && def.DisallowPassing);
             string aspectId = currentAspect.Id ?? string.Empty;
 
-            // RED Aspect (Stop signal)
+            // RED Aspect (Governing Signal stop)
             if (disallowPassing)
             {
                 float stopSpeedMs = CalculateStopBrakingSpeed(distanceToSignal, ServiceDeceleration);
                 return MsToKmH(stopSpeedMs);
             }
 
-            // Distant advance warning
+            // Distant Signal advance warning
             float distantTargetKmh;
             if (TryGetDistantWarningTarget(currentAspect, def, aspectId, out distantTargetKmh))
             {
                 if (distantTargetKmh < lineSpeedKmh)
                 {
-                    // Distant warning applies to the NEXT signal downstream (at least 400m ahead of this signal mast)
+                    // Distant Signal warning applies to the NEXT Governing Signal downstream (at least 400m ahead of this signal mast)
                     float distantDist = distanceToSignal + 400.0f;
                     float approachSpeedMs = CalculateBrakingSpeed(KmHToMs(distantTargetKmh), distantDist, ServiceDeceleration);
                     float approachKmh = MsToKmH(approachSpeedMs);
@@ -633,7 +632,7 @@ namespace AITraffic.Driver
                 }
             }
 
-            // Main mast passing speed
+            // Main Signal / Governing Signal mast passing speed
             float passingSpeedKmh = ResolveAspectPassingSpeedKmh(currentAspect, def, aspectId, lineSpeedKmh);
             if (passingSpeedKmh < lineSpeedKmh)
             {
@@ -657,8 +656,8 @@ namespace AITraffic.Driver
         /// <param name="approachingSignal">Next signal on route (or null if none).</param>
         /// <param name="distanceToSignal">Distance in meters to the next signal (or infinity).</param>
         /// <param name="distanceToDestination">Distance in meters to final destination / buffer stop / platform (or infinity).</param>
-        /// <param name="isStationStop">True if the destination is a station platform dwell stop.</param>
-        /// <param name="isTerminusStop">True if the destination is a final terminus / buffer stop.</param>
+        /// <param name="isStationStop">True if the destination is a station platform / Waypoint Dwell stop.</param>
+        /// <param name="isTerminusStop">True if the destination is a final Terminus Stop / buffer stop.</param>
         /// <returns>SpeedProfileResult with target speeds and limiting reason.</returns>
         public SpeedProfileResult CalculateTargetSpeed(
             RailTrack currentTrack,
@@ -715,7 +714,7 @@ namespace AITraffic.Driver
 
         /// <summary>
         /// Computes the comprehensive target speed profile evaluating multi-signal lookahead,
-        /// red signal stop lines, distant warning signal deceleration, and obstacle avoidance.
+        /// red Governing Signal stop lines, Distant Signal warning deceleration, and obstacle avoidance.
         /// </summary>
         public SpeedProfileResult CalculateTargetSpeed(
             RailTrack currentTrack,
@@ -751,7 +750,7 @@ namespace AITraffic.Driver
                 ? SpeedLimitReason.CurvatureRadius 
                 : SpeedLimitReason.TrackSignLimit;
 
-            // 2. Lookahead for Upcoming Track Speed Drops (Curves / Diverging Turnouts / Yard speed drops up to 1800m ahead)
+            // 2. Lookahead for Upcoming Track Speed Drops (Curves / Diverging Switches / Yard Track speed drops up to 1800m ahead)
             if (upcomingTracks != null && upcomingTracks.Count > 0)
             {
                 // Calculate accurate remaining distance along the current track to the start of the next track
@@ -793,9 +792,9 @@ namespace AITraffic.Driver
             }
 
             // 3. Multi-Signal Constraint Evaluation
-            // - RED main signals enforce full stop curves down to 0 km/h
-            // - Warning / Distant signals (Vr 0 / Expect Stop) slow trains down to 40 km/h approach speed
-            // - Permissive shunting signals (White / Shunting Allowed) allow passage
+            // - RED Main Signals / Entry Signals / Exit Signals (Governing Signals) enforce full stop curves down to 0 km/h
+            // - Warning / Distant Signals (Vorsignal / Vr 0 / Expect Stop) slow Consists down to 40 km/h approach speed
+            // - Permissive Shunting Signals (White / Sh 1 / Shunting Allowed) allow passage
             if (upcomingSignals != null && upcomingSignals.Count > 0)
             {
                 for (int i = 0; i < upcomingSignals.Count; i++)
@@ -827,9 +826,9 @@ namespace AITraffic.Driver
                     }
                     else
                     {
-                        // 2. Distant Advance Warning (NEXT_RESTRICTED, NEXT_STOP, VR2, etc.)
-                        // A distant warning (Vorsignal) does NOT command a stop or restriction AT THIS MAST!
-                        // It announces a downstream restriction at the NEXT main/governing signal or block end.
+                        // 2. Distant Signal Advance Warning (NEXT_RESTRICTED, NEXT_STOP, VR2, etc.)
+                        // A Distant Signal (Vorsignal) warning does NOT command a stop or restriction AT THIS MAST!
+                        // It announces a downstream restriction at the NEXT Main Signal / Governing Signal or block end.
                         float distantTargetKmh;
                         if (TryGetDistantWarningTarget(aspect, def, aspectId, out distantTargetKmh))
                         {
@@ -857,7 +856,7 @@ namespace AITraffic.Driver
                                     }
                                     else
                                     {
-                                        // Standard railway distant signal spacing (minimum 400m downstream of this mast)
+                                        // Standard railway Distant Signal spacing (minimum 400m downstream of this mast)
                                         downstreamDist = distSig + 400.0f;
                                     }
                                 }
@@ -873,7 +872,7 @@ namespace AITraffic.Driver
                             }
                         }
 
-                        // 3. Main Mast Passing Speed Restriction (RESTRICTED, DIVERGING, HP2, etc.)
+                        // 3. Main Signal / Governing Signal Mast Passing Speed Restriction (RESTRICTED, DIVERGING, HP2, etc.)
                         float passSpeedKmh = ResolveAspectPassingSpeedKmh(aspect, def, aspectId, MaxNetworkSpeedKmh);
                         if (passSpeedKmh < finalTargetKmh)
                         {
@@ -890,8 +889,8 @@ namespace AITraffic.Driver
                 }
             }
 
-            // 4. Physical Track Occupancy Obstacle, Single-Track Corridor Hold & Unaligned Switch Hold
-            // Enforces strict absolute block separation while reporting the exact limiting hold category (reserving BufferStop for terminus stops).
+            // 4. Physical Zero-Tolerance Track Occupancy Obstacle, Single-Track Corridor Hold & Unaligned Switch Hold
+            // Enforces strict absolute block separation while reporting the exact limiting hold category (reserving BufferStop for Terminus Stops).
             // CRITICAL INVARIANT [AIE-17]: Zero-Distance Obstacle Hold Enforcement (distanceToObstacle >= 0.0f)
             ApplyHoldBrakingLimit(ref finalTargetKmh, ref result, distanceToObstacle, SpeedLimitReason.ObstacleHold);
             ApplyHoldBrakingLimit(ref finalTargetKmh, ref result, distanceToCorridorHold, SpeedLimitReason.CorridorHold);

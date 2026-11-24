@@ -9,9 +9,9 @@ using DVSignal = Signals.Game.Signal;
 namespace AITraffic.Navigation
 {
     /// <summary>
-    /// Information about a single turnable or junction turnout switch inside a signal block.
+    /// Information about a single Switch inside a Signal Block.
     /// </summary>
-    public struct JunctionSwitchInfo
+    public struct SwitchInfo
     {
         public Junction Junction;
         public byte RequiredBranch;
@@ -26,7 +26,7 @@ namespace AITraffic.Navigation
     }
 
     /// <summary>
-    /// Represents a dynamic signal block along the active train route (e.g. Block 1: Train to S1, Block 2: S1 to S2).
+    /// Represents a dynamic Signal Block along the active train route (e.g. Block 1: Train to S1, Block 2: S1 to S2).
     /// </summary>
     public class SignalBlockInfo
     {
@@ -37,7 +37,7 @@ namespace AITraffic.Navigation
         public float DistanceToExit;
         public float BlockLength;
         public List<RailTrack> Tracks = new List<RailTrack>();
-        public List<JunctionSwitchInfo> Switches = new List<JunctionSwitchInfo>();
+        public List<SwitchInfo> Switches = new List<SwitchInfo>();
         public bool IsClear = true;
         public bool IsPlayerOccupied = false;
         public bool AreSwitchesAligned
@@ -263,8 +263,8 @@ namespace AITraffic.Navigation
         private static readonly List<RailTrack> s_playerAheadTracksScratch = new List<RailTrack>(4);
 
         /// <summary>
-        /// Main-thread only ([RGR-03]). Returns true when a stopped player trainset (&lt; 1.5 km/h) has a
-        /// governing red/stop aspect (DisallowPassing) signal within maxSignalDistance ahead along an active facing direction.
+        /// Main-thread only ([RGR-03]). Returns true when a stopped player Trainset (&lt; 1.5 km/h) has a
+        /// Governing Signal with a red/stop aspect (DisallowPassing) within maxSignalDistance ahead along an active facing direction.
         /// Used to distinguish a signal-queued player train from a parked/mid-block obstruction.
         /// </summary>
         public static bool IsPlayerTrainWaitingAtRedSignal(
@@ -530,9 +530,9 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a junction switch or any of its connecting branches is currently occupied by the player.
+        /// Checks whether a Switch or any of its connecting branches is currently occupied by the player.
         /// </summary>
-        public static bool IsJunctionOccupiedByPlayer(Junction junction, Trainset ignoringTrainset = null)
+        public static bool IsSwitchOccupiedByPlayer(Junction junction, Trainset ignoringTrainset = null)
         {
             if (junction == null) return false;
 
@@ -560,7 +560,7 @@ namespace AITraffic.Navigation
                 }
             }
 
-            // 3. Proximity to junction stand mechanism (30m)
+            // 3. Proximity to Switch stand mechanism (30m)
             try
             {
                 if (PlayerManager.PlayerTransform != null)
@@ -813,13 +813,13 @@ namespace AITraffic.Navigation
 
         /// <summary>
         /// Checks whether a DVSignals signal acts as a Governing Signal (governs train movement / block entry / exit).
-        /// Includes Main Signals, Entry/Exit Signals, and Shunting Signals (Sperrsignale).
-        /// Filters out distant signals and repeaters.
+        /// Includes Main Signals, Entry Signals, Exit Signals, and Shunting Signals (Sperrsignale).
+        /// Filters out Distant Signals and repeaters.
         /// </summary>
         public static bool IsGoverningSignal(DVSignal signal)
         {
             if (signal == null) return false;
-            if (signal.Parent != null) return false; // Sub-distant repeater head mounted on main mast
+            if (signal.Parent != null) return false; // Sub-Distant Signal repeater head mounted on main mast
             if (!signal.AllowReserving || signal.IsShunting) return false;
 
             // 1. Controller type & flags from DVSignals
@@ -848,7 +848,7 @@ namespace AITraffic.Navigation
                 }
 
                 // NOTICE: Do NOT check signal.Controller.ActingAsDistant!
-                // In DVSignals, ActingAsDistant is true on any Main signal that has a distant repeater attached to its mast!
+                // In DVSignals, ActingAsDistant is true on any Main Signal that has a Distant Signal repeater attached to its mast!
                 string ctrlName = signal.Controller.NameOverride ?? "";
                 if (ctrlName.StartsWith("Ps ", StringComparison.OrdinalIgnoreCase) ||
                     ctrlName.StartsWith("Pp ", StringComparison.OrdinalIgnoreCase) ||
@@ -864,7 +864,7 @@ namespace AITraffic.Navigation
             // rejected above via SignalType.Distant, SignalType.Repeater and DistantSignalController. Never demote
             // station entry signals (e.g. OWC east 'A') via that definition flag -- doing so blocks reservation (Hp 0).
 
-            // 3. Signal name / prefix (DVSignals German pack uses "Ps {0}" format for distant signals / Vorsignale)
+            // 3. Signal name / prefix (DVSignals German pack uses "Ps {0}" format for Distant Signals / Vorsignale)
             string sigName = signal.NameOverride ?? "";
             if (sigName.StartsWith("Ps ", StringComparison.OrdinalIgnoreCase) ||
                 sigName.StartsWith("Pp ", StringComparison.OrdinalIgnoreCase) ||
@@ -878,8 +878,8 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a DVSignals signal is a pure distant signal (Vorsignal), sub-distant board, or repeater.
-        /// Pure distant signals do not command stops at their own mast, but give advance warning of downstream restrictions.
+        /// Checks whether a DVSignals signal is a pure Distant Signal (Vorsignal), sub-distant board, or repeater.
+        /// Pure Distant Signals do not command stops at their own mast, but give advance warning of downstream restrictions.
         /// </summary>
         // CRITICAL INVARIANT [SIG-CLS-2]: positive, type-driven definition. Do NOT collapse to '!IsGoverningSignal'
         // and do NOT normalize signal = signal.Parent first (Parent != null is Signal.DistantSignal, a mounted sub-distant head).
@@ -929,8 +929,8 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a DVSignals signal acts as a Main Signal (governs mainline block entry/exit).
-        /// Filters out shunting signals, non-reservable display plates, and distant repeaters.
+        /// Checks whether a DVSignals signal acts as a Main Signal (governs mainline Signal Block entry/exit).
+        /// Filters out Shunting Signals, non-reservable display plates, and Distant Signal repeaters.
         /// </summary>
         // CRITICAL INVARIANT [SIG-CLS-3]: a main signal is any running head a train must obey as a mainline block boundary --
         // Mainline, Entry, Exit, ExitPax, ExitMainline or Spacing. Requires AllowReserving && !IsShunting; Shunting dwarfs and
@@ -963,8 +963,8 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Finds the first governing home/main signal in the upcoming signals list, bypassing advance distant signals.
-        /// Prioritizes Main Signals over Dwarf/Shunt signals to prevent premature shunt-signal reservations.
+        /// Finds the first Governing Signal (home/Main Signal) in the upcoming signals list, bypassing advance Distant Signals.
+        /// Prioritizes Main Signals over Shunting Signals (dwarf) to prevent premature Shunting Signal reservations.
         /// </summary>
         public static DVSignal FindFirstGoverningSignal(IList<UpcomingSignal> upcomingSignals, out float distance)
         {
@@ -996,8 +996,8 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a DVSignal acts as a Station Entry Signal (E-Sig / Einfahrsignal)
-        /// or explicitly requires route reservation to display a clear aspect into a station/yard.
+        /// Checks whether a DVSignal acts as a station Entry Signal (E-Sig / Einfahrsignal)
+        /// or explicitly requires a Signal Reservation to display a clear aspect into a station/yard.
         /// </summary>
         public static bool IsEntrySignal(DVSignal signal)
         {
@@ -1055,7 +1055,7 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a DVSignal acts as a Station Exit Signal (Ausfahrsignal / Asig).
+        /// Checks whether a DVSignal acts as a station Exit Signal (Ausfahrsignal / Asig).
         /// </summary>
         public static bool IsExitSignal(DVSignal signal)
         {
@@ -1104,12 +1104,12 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a DVSignal acts as a line-authorizing governing Hauptsignal (Main/Exit/Entry/Block signal)
-        /// capable of transitioning an AI movement from Slow Shunting Mode into full Line Speed.
-        /// Filters out pure dwarf shunting signals (Sperrsignale) and distant repeaters (Vorsignale).
+        /// Checks whether a DVSignal acts as a line-authorizing Governing Signal / Main Signal (Hauptsignal: Main/Exit/Entry/Block signal)
+        /// capable of transitioning an AI movement from On-Sight Shunting Mode into full Line Speed.
+        /// Filters out pure dwarf Shunting Signals (Sperrsignale) and Distant Signals (Vorsignale).
         /// </summary>
-        // CRITICAL INVARIANT [SIG-CLS-3]: only main running signals (never standalone SignalType.Shunting dwarfs
-        // or DisplaySignals) may transition an AI train out of Slow Shunting Mode into full Line Speed.
+        // CRITICAL INVARIANT [SIG-CLS-3]: only Main Signals (never standalone SignalType.Shunting dwarfs
+        // or DisplaySignals) may transition an AI train out of On-Sight Shunting Mode into full Line Speed.
         public static bool IsLineSpeedAuthorizingSignal(DVSignal signal)
         {
             return IsMainSignal(signal);
@@ -1152,9 +1152,9 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a DVSignal requires an explicit route reservation via TrackReserver
+        /// Checks whether a DVSignal requires an explicit Signal Reservation via TrackReserver
         /// before it can show a non-Hp0 (clear) aspect.
-        /// Includes station Entry signals and Exit signals configured with SpecialRequireReservationAspect.
+        /// Includes station Entry Signals and Exit Signals configured with SpecialRequireReservationAspect.
         /// </summary>
         public static bool RequiresRouteReservation(DVSignal signal)
         {
@@ -1333,8 +1333,8 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Determines whether a signal guards or loops through a topological balloon/reverse loop.
-        /// When detected, route reservation via TrackReserver is bypassed to prevent self-locking Hp 0 deadlocks.
+        /// Determines whether a signal guards or loops through a topological Balloon Loop.
+        /// When detected, Signal Reservation via TrackReserver is bypassed to prevent self-locking Hp 0 deadlocks.
         /// </summary>
         public static bool IsBalloonLoopSignal(DVSignal signal)
         {
@@ -1462,8 +1462,8 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Attempts to reserve a DVSignal route via DVSignals TrackReserver.
-        /// This satisfies SpecialRequireReservationAspect and turns station entry/exit signals from Hp 0 to Hp 1/Hp 2.
+        /// Attempts to create a Signal Reservation on a DVSignal via DVSignals TrackReserver.
+        /// This satisfies SpecialRequireReservationAspect and turns station Entry/Exit Signals from Hp 0 to Hp 1/Hp 2.
         /// </summary>
         // CRITICAL INVARIANT [SIG-RSV-1]: Pre-check overlap and enforce per-signal cooldown on reservation failure to suppress per-tick warning storms.
         public static bool TryReserveDVSignal(DVSignal signal)
@@ -1516,7 +1516,7 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Clears an active route reservation on a DVSignal via DVSignals TrackReserver.
+        /// Clears an active Signal Reservation on a DVSignal via DVSignals TrackReserver.
         /// </summary>
         public static void ClearDVSignalReservation(DVSignal signal)
         {
@@ -1539,8 +1539,8 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Purges self-owned and orphaned DVSignal route reservations holding tracks downstream along the specified station route.
-        /// Strictly skips reservations held by other active AI trains or the player to prevent ping-pong oscillation.
+        /// Purges self-owned and orphaned DVSignal Signal Reservations holding tracks downstream along the specified station route.
+        /// Strictly skips Signal Reservations held by other active AI trains or the player to prevent ping-pong oscillation.
         /// </summary>
         public static int PurgeDownstreamRouteReservations(
             IList<RailTrack> downstreamTracks,
@@ -1600,7 +1600,7 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Retrieves the active AIEngineer holding a reservation on the given DVSignal, if any.
+        /// Retrieves the active AIEngineer holding a Signal Reservation on the given DVSignal, if any.
         /// </summary>
         public static AITraffic.Driver.AIEngineer GetEngineerHoldingSignalReservation(DVSignal signal)
         {
@@ -1622,7 +1622,7 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Looks up the governing main signal (if any) on the specified track facing the specified direction of travel.
+        /// Looks up the Governing Signal (Main Signal, if any) on the specified track facing the specified direction of travel.
         /// Returns the signal and its placement span along the track.
         /// </summary>
         public static bool TryGetGoverningMainSignal(RailTrack track, bool forward, out DVSignal mainSignal, out double signalSpan)
@@ -1654,7 +1654,7 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Looks up the primary stopping signal (exit signal, shunting signal, or non-entry governing signal)
+        /// Looks up the primary stopping signal (Exit Signal, Shunting Signal, or non-Entry Governing Signal)
         /// on a destination track facing the arriving train's direction of travel along that track.
         /// Returns the first such signal encountered along the travel direction and its distance back from
         /// the exit end of the destination track.
@@ -1742,7 +1742,7 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a DVSignal reservation is held by an active AI train.
+        /// Checks whether a DVSignal Signal Reservation is held by an active AI train.
         /// </summary>
         public static bool IsSignalReservedByAI(DVSignal signal)
         {
@@ -1764,7 +1764,7 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether a track has been reserved by a player signal route in DVSignals.
+        /// Checks whether a track has a Signal Reservation from a player signal route in DVSignals.
         /// </summary>
         public static bool IsTrackReservedByPlayerSignal(RailTrack track)
         {
@@ -1785,9 +1785,9 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Checks whether any branch connected to a junction is reserved by a player signal route in DVSignals.
+        /// Checks whether any branch connected to a Switch has a Signal Reservation from a player signal route in DVSignals.
         /// </summary>
-        public static bool IsJunctionReservedByPlayerSignal(Junction junction)
+        public static bool IsSwitchReservedByPlayerSignal(Junction junction)
         {
             if (junction == null || !ModCompatManager.IsDVSignalsLoaded) return false;
             try
@@ -1812,11 +1812,11 @@ namespace AITraffic.Navigation
             return false;
         }
 
-        // CRITICAL INVARIANT [JNC-09]: Resolve AI engineer holding DVSignals track reservation on any branch of a junction for crossover deadlock preemption
+        // CRITICAL INVARIANT [JNC-09]: Resolve AI engineer holding DVSignals Signal Reservation on any branch of a Switch for Crossover deadlock preemption
         /// <summary>
-        /// Retrieves the active AIEngineer holding a DVSignals route reservation on any branch connected to the given junction, if any.
+        /// Retrieves the active AIEngineer holding a DVSignals Signal Reservation on any branch connected to the given Switch, if any.
         /// </summary>
-        public static AITraffic.Driver.AIEngineer GetEngineerReservingJunctionSignal(Junction junction)
+        public static AITraffic.Driver.AIEngineer GetEngineerReservingSwitchSignal(Junction junction)
         {
             if (junction == null || !ModCompatManager.IsDVSignalsLoaded) return null;
             try
@@ -1851,9 +1851,9 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
-        /// Finds the connecting junction between two consecutive route tracks and determines the required branch index.
+        /// Finds the connecting Switch (DV Junction) between two consecutive route tracks and determines the required branch index.
         /// </summary>
-        public static bool TryGetJunctionBetweenTracks(RailTrack trackA, RailTrack trackB, out Junction junction, out byte requiredBranch)
+        public static bool TryGetSwitchBetweenTracks(RailTrack trackA, RailTrack trackB, out Junction junction, out byte requiredBranch)
         {
             junction = null;
             requiredBranch = 0;
@@ -1933,7 +1933,7 @@ namespace AITraffic.Navigation
         /// Calculates upcoming Signal Blocks along the active route tracks:
         /// - Block 1: From train's current track to next upcoming Main Signal (S1).
         /// - Block 2: From S1 to subsequent downstream Main Signal (S2), up to 1500m ahead.
-        /// Extracts all switches inside each block and computes clearance state.
+        /// Extracts all Switches inside each Signal Block and computes clearance state.
         /// </summary>
         private sealed class UpcomingSignalDistanceComparer : IComparer<UpcomingSignal>
         {
@@ -2111,12 +2111,12 @@ namespace AITraffic.Navigation
 
                     double rTrackLen = rTrack.curve.length;
 
-                    // Check junction switch between prevTrack and rTrack
+                    // Check Switch between prevTrack and rTrack
                     Junction junction;
                     byte requiredBranch;
-                    if (TryGetJunctionBetweenTracks(prevTrack, rTrack, out junction, out requiredBranch))
+                    if (TryGetSwitchBetweenTracks(prevTrack, rTrack, out junction, out requiredBranch))
                     {
-                        currentBlock.Switches.Add(new JunctionSwitchInfo
+                        currentBlock.Switches.Add(new SwitchInfo
                         {
                             Junction = junction,
                             RequiredBranch = requiredBranch
@@ -2386,7 +2386,7 @@ namespace AITraffic.Navigation
 
         /// <summary>
         /// Scans upcoming tracks along the active route for any other train cars (AI, player, or rolling stock)
-        /// to guarantee double-layer collision prevention. Filters out the locomotive itself and all cars in its consist.
+        /// to guarantee double-layer collision prevention. Filters out the locomotive itself and all cars in its Consist.
         /// </summary>
         public static bool TryFindUpcomingObstacle(
             RailTrack currentTrack,
