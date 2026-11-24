@@ -2165,6 +2165,7 @@ namespace AITraffic.Driver
 					}
 				}
 			}
+			float deltaTime = Time.deltaTime;
 			if (flag2)
 			{
 				HasConsistDerailed = true;
@@ -2176,9 +2177,21 @@ namespace AITraffic.Driver
 					}
 					EmergencyCrashShutdown();
 				}
+				if (deltaTime > 0f)
+				{
+					float derailedSpeedKmh = Mathf.Abs(_trainCar.GetForwardSpeed()) * 3.6f;
+					CurrentSpeedKmh = derailedSpeedKmh;
+					if (derailedSpeedKmh < 0.2f)
+					{
+						StationaryTimer += deltaTime;
+					}
+					else
+					{
+						StationaryTimer = 0f;
+					}
+				}
 				return;
 			}
-			float deltaTime = Time.deltaTime;
 			if (deltaTime <= 0f)
 			{
 				return;
@@ -9658,7 +9671,7 @@ namespace AITraffic.Driver
 			}
 			ClearTurnaroundState();
 			ClearSetOutState();
-			EnterTerminusStop();
+			EnterTerminusStop(fireArrivalEvent: false);
 		}
 
 		private void EnterTerminusStop()

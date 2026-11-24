@@ -308,7 +308,7 @@ Traction loss where powered locomotive drive axles spin faster than rail speed u
 ## Worker Tasks, Comms Radio & Station Systems
 
 ### 3D Dispatch Console
-Physical 3D terminal spawned on every station office desk featuring clickable buttons, a live procedural bitmap screen, and an elevated Output Tray. Supports local (`<= 600 m`) or All-Valley locomotive selection, multi-stop **Itinerary** editing (up to 6 stops), **Auto-Fill**, **Auto Clear Siding** or explicit track selection, **Waypoint Dwell** presets (`5 s`, `30 s`, `60 s`, `120 s`, or manual hold), **Set-Out** cut counts, **Async Route Preview**, and printing physical **Itinerary Sheets**.
+Compact desk-flush 3D terminal spawned on the left side of every station office desk featuring clickable buttons, a live procedural bitmap screen, a flush tabletop Output Tray, and a reserved booklet-exclusion strip on `jobBookletSpawnSurface`. Supports local (`<= 600 m`) or All-Valley locomotive selection, multi-stop **Itinerary** editing (up to 6 stops), **Auto-Fill**, **Auto Clear Siding** or explicit track selection, **Waypoint Dwell** presets (`5 s`, `30 s`, `60 s`, `120 s`, or manual hold), **Set-Out** cut counts, **Async Route Preview**, and printing physical **Itinerary Sheets**.
 
 ### Active Fleet
 Valley-wide list view in Comms Radio **AI Worker Mode** showing all active **Worker Trains** for remote status monitoring and control.

@@ -374,13 +374,23 @@ namespace AITraffic.Config
                 GUILayout.Label("Removes all Ambient Trains and orphaned derailed/separated AI cars from the world. Useful before saving or loading a game.", descStyle);
 
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("🧹 Purge All AI Cars in World", GUILayout.Width(300)))
+                if (GUILayout.Button("🧹 Purge All AI Cars in World", GUILayout.Width(260)))
                 {
                     if (AITraffic.Core.TrafficManager.Instance != null)
                     {
                         int purged = AITraffic.Core.TrafficManager.Instance.PurgeAllWorldAICars();
                         if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                             Main.ModEntry.Logger.Log(string.Format("Purged {0} AI cars from the world.", purged));
+                    }
+                }
+                GUILayout.Space(8);
+                if (GUILayout.Button("💥 Purge Derailed AI Cars", GUILayout.Width(220)))
+                {
+                    if (AITraffic.Core.TrafficManager.Instance != null)
+                    {
+                        int purged = AITraffic.Core.TrafficManager.Instance.PurgeDerailedGhostCars();
+                        if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+                            Main.ModEntry.Logger.Log(string.Format("Purged {0} derailed AI cars from the world.", purged));
                     }
                 }
                 GUILayout.EndHorizontal();

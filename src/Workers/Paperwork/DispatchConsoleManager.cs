@@ -16,12 +16,13 @@ using AITraffic.Navigation;
 namespace AITraffic.Workers.Paperwork
 {
     /// <summary>
-    /// Manages 3D Dispatch Consoles and elevated Output Trays on every station office desk,
+    /// Manages desk-flush 3D Dispatch Consoles and tabletop Output Trays on every station office desk,
     /// handling 1-click Auto-Fill from Coupled Jobs, non-blocking async route/turnaround/fee preview,
     /// and physical itinerary sheet printing without modal windows or input locks.
     /// </summary>
-    // CRITICAL INVARIANT [WRK-15]: Station 3D dispatch consoles never alter vanilla JobValidator or jobBookletSpawnSurface
-    // behavior, never run synchronous A* inside OnGUI, and never lock CursorManager, CustomMouseLook, or InputManager.
+    // CRITICAL INVARIANT [WRK-15]: Station 3D dispatch consoles never alter vanilla JobValidator behavior, reserve only a clean
+    // left-side desk strip on jobBookletSpawnSurface (restoring original PointOnPlane bounds on unload), never run synchronous
+    // A* inside OnGUI, and never lock CursorManager, CustomMouseLook, or InputManager.
     public class DispatchConsoleManager
     {
         private static DispatchConsoleManager s_instance;
@@ -38,8 +39,25 @@ namespace AITraffic.Workers.Paperwork
         }
 
         private static readonly FieldInfo s_jobBookletSpawnSurfaceField = AccessTools.Field(typeof(StationController), "jobBookletSpawnSurface");
+        private static readonly FieldInfo s_spawnedJobOverviewsField = AccessTools.Field(typeof(StationController), "spawnedJobOverviews");
         private static readonly FieldInfo s_jobValidatorPrinterField = AccessTools.Field(typeof(JobValidator), "bookletPrinter");
         private static readonly FieldInfo s_printerSoundField = AccessTools.Field(typeof(DV.Printers.PrinterController), "printingSound");
+
+        private const float ConsoleWidthMeters = 0.42f;
+        private const float ConsoleFaceDepthMeters = 0.34f;
+        private const float ConsoleTiltDegrees = 22f;
+        private const float OutputTrayWidthMeters = 0.24f;
+        private const float OutputTrayDepthMeters = 0.31f;
+        private const float ConsoleToTrayGapMeters = 0.02f;
+        private const float CombinedUnitWidthMeters = ConsoleWidthMeters + ConsoleToTrayGapMeters + OutputTrayWidthMeters; // 0.68m
+        private const float BookletClearanceMarginMeters = 0.10f;
+
+        private struct SavedSurfaceBounds
+        {
+            public Vector3 OriginalLocalPosition;
+            public float OriginalXSize;
+            public float OriginalZSize;
+        }
 
         private static readonly float[] DwellPresets = { 5f, 30f, 60f, 120f, -1f };
 
@@ -92,6 +110,7 @@ namespace AITraffic.Workers.Paperwork
         private readonly Dictionary<StationController, StationConsoleInstance> _spawnedConsoles = new Dictionary<StationController, StationConsoleInstance>();
         private readonly Dictionary<string, Texture2D> _sharedButtonTextures = new Dictionary<string, Texture2D>();
         private readonly Dictionary<StationController, int> _printStackCounters = new Dictionary<StationController, int>();
+        private readonly Dictionary<PointOnPlane, SavedSurfaceBounds> _originalSurfaceBounds = new Dictionary<PointOnPlane, SavedSurfaceBounds>();
         private readonly List<Material> _deskMaterials = new List<Material>();
         private readonly List<Texture2D> _deskTextures = new List<Texture2D>();
         private float _deskScanTimer;
@@ -1836,89 +1855,205 @@ namespace AITraffic.Workers.Paperwork
             float pullback = 0.04f;
             float castDist = pullback + requiredBackDist;
 
-            // 1. Console housing + tilted screen volume (x: [-0.26, +0.26], y: [0.08, 0.35])
-            Vector3 consoleCenter = deskPoint + Vector3.up * 0.215f - deskBack * pullback;
-            Vector3 consoleHalfExtents = new Vector3(0.26f, 0.135f, 0.01f);
+            // 1. Low-profile desk-flush console volume (x: [-0.21, +0.21], y: [0.01, 0.155])
+            Vector3 consoleCenter = deskPoint + Vector3.up * 0.082f - deskBack * pullback;
+            Vector3 consoleHalfExtents = new Vector3(ConsoleWidthMeters * 0.5f, 0.072f, 0.01f);
             if (!IsWallClearAlongBox(consoleCenter, consoleHalfExtents, deskBack, orientation, castDist))
             {
                 return false;
             }
 
-            // 2. Elevated Output Tray volume (x: [+0.25, +0.53], y: [0.16, 0.24])
-            Vector3 trayCenter = deskPoint + deskRight * 0.39f + Vector3.up * 0.20f - deskBack * pullback;
-            Vector3 trayHalfExtents = new Vector3(0.14f, 0.04f, 0.01f);
+            // 2. Flush tabletop Output Tray volume (x: [+0.23, +0.47], y: [0.005, 0.035])
+            Vector3 trayCenter = deskPoint + deskRight * 0.35f + Vector3.up * 0.020f - deskBack * pullback;
+            Vector3 trayHalfExtents = new Vector3(OutputTrayWidthMeters * 0.5f, 0.015f, 0.01f);
             return IsWallClearAlongBox(trayCenter, trayHalfExtents, deskBack, orientation, castDist);
         }
 
-        private static Vector3 FindConsoleDeskPose(PointOnPlane surface)
+        private static Vector3 FindConsoleDeskPose(PointOnPlane surface, SavedSurfaceBounds origBounds, out float unitLeftZ)
         {
             // In Derail Valley's station office desk prefab, PointOnPlane (jobBookletSpawnSurface) has:
             //   +X (surface.transform.right)   = desk back / top (toward wall map)
             //   +Z (surface.transform.forward) = desk left (player's left when facing table)
-            // Prioritize the top-left (back-left) corner outside jobBookletSpawnSurface, stepping forward/inward if a wall or corkboard blocks the back.
-            Vector3[] candidates = new Vector3[]
+            // Place the desk-flush console + side-by-side Output Tray on the left side of the table, seated at y = 0.
+            float halfX = origBounds.OriginalXSize * 0.5f;
+            float halfZ = origBounds.OriginalZSize * 0.5f;
+            unitLeftZ = halfZ - 0.21f;
+
+            float[] xCandidates = new float[]
             {
-                new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.5f + 0.12f),
-                new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f + 0.14f, 0.02f, surface.zSize * 0.5f + 0.12f),
-                new Vector3(surface.xSize * 0.5f + 0.14f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f + 0.10f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f + 0.06f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f + 0.02f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f - 0.02f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f - 0.06f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f - 0.10f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f - 0.14f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f + 0.02f, 0.02f, surface.zSize * 0.25f),
-                new Vector3(surface.xSize * 0.5f - 0.06f, 0.02f, surface.zSize * 0.25f),
-                new Vector3(surface.xSize * 0.5f - 0.02f, 0.02f, 0.04f)
+                halfX - 0.16f,
+                halfX - 0.20f,
+                halfX - 0.12f,
+                halfX - 0.24f,
+                0.0f
+            };
+            float[] zCandidates = new float[]
+            {
+                halfZ - 0.21f,
+                halfZ - 0.14f,
+                halfZ - 0.26f
             };
 
             float surfaceY = surface.transform.position.y;
             Vector3 deskLeft = surface.transform.forward;
             Vector3 deskBack = surface.transform.right;
             Vector3 deskRight = -deskLeft;
-            const float requiredBackClearance = 0.23f;
+            const float requiredBackClearance = 0.19f;
 
-            // Pass 1: Require pedestal support on desk surface AND full back-wall/corkboard clearance
-            for (int c = 0; c < candidates.Length; c++)
+            // Pass 1: Require full tabletop support under console + flush tray AND back-wall clearance
+            for (int zi = 0; zi < zCandidates.Length; zi++)
             {
-                Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
-                Vector3 centerHit;
-                Vector3 unusedHit;
-                if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
-                    && TryRaycastDeskSurface(worldCand + deskLeft * 0.16f, surfaceY, out unusedHit)
-                    && TryRaycastDeskSurface(worldCand + deskBack * 0.14f, surfaceY, out unusedHit)
-                    && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance))
+                for (int xi = 0; xi < xCandidates.Length; xi++)
                 {
-                    return centerHit + Vector3.up * 0.004f;
+                    Vector3 worldCand = surface.transform.TransformPoint(new Vector3(xCandidates[xi], 0.02f, zCandidates[zi]));
+                    Vector3 centerHit;
+                    Vector3 unusedHit;
+                    if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
+                        && TryRaycastDeskSurface(worldCand + deskLeft * 0.19f, surfaceY, out unusedHit)
+                        && TryRaycastDeskSurface(worldCand + deskRight * 0.44f, surfaceY, out unusedHit)
+                        && TryRaycastDeskSurface(worldCand + deskBack * 0.14f, surfaceY, out unusedHit)
+                        && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance))
+                    {
+                        unitLeftZ = zCandidates[zi];
+                        return centerHit + Vector3.up * 0.001f;
+                    }
                 }
             }
 
-            // Pass 2: Center-only desk support with full back-wall/corkboard clearance
-            for (int c = 0; c < candidates.Length; c++)
+            // Pass 2: Center-only desk support with back-wall clearance
+            for (int zi = 0; zi < zCandidates.Length; zi++)
             {
-                Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
-                Vector3 centerHit;
-                if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
-                    && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance))
+                for (int xi = 0; xi < xCandidates.Length; xi++)
                 {
-                    return centerHit + Vector3.up * 0.004f;
+                    Vector3 worldCand = surface.transform.TransformPoint(new Vector3(xCandidates[xi], 0.02f, zCandidates[zi]));
+                    Vector3 centerHit;
+                    if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
+                        && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance))
+                    {
+                        unitLeftZ = zCandidates[zi];
+                        return centerHit + Vector3.up * 0.001f;
+                    }
                 }
             }
 
-            // Pass 3: Unobstructed-wall fallback on compact desks
-            for (int c = 0; c < candidates.Length; c++)
+            // Pass 3: Compact desk fallback
+            for (int zi = 0; zi < zCandidates.Length; zi++)
             {
-                Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
-                Vector3 centerHit;
-                if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit))
+                for (int xi = 0; xi < xCandidates.Length; xi++)
                 {
-                    return centerHit + Vector3.up * 0.004f;
+                    Vector3 worldCand = surface.transform.TransformPoint(new Vector3(xCandidates[xi], 0.02f, zCandidates[zi]));
+                    Vector3 centerHit;
+                    if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit))
+                    {
+                        unitLeftZ = zCandidates[zi];
+                        return centerHit + Vector3.up * 0.001f;
+                    }
                 }
             }
 
-            return surface.transform.TransformPoint(new Vector3(surface.xSize * 0.5f, 0.004f, surface.zSize * 0.5f - 0.04f));
+            return surface.transform.TransformPoint(new Vector3(Mathf.Max(-halfX + 0.16f, halfX - 0.18f), 0.001f, unitLeftZ));
+        }
+
+        private float ReserveBookletSurfaceStrip(PointOnPlane surface, SavedSurfaceBounds origBounds, float unitLeftZ)
+        {
+            if (surface == null) return origBounds.OriginalZSize * 0.5f;
+
+            // Unit occupies console [-0.21m, +0.21m] and flush tray [+0.23m, +0.47m] along deskRight (-Z in surface space).
+            float unitRightZ = unitLeftZ - (ConsoleWidthMeters * 0.5f + ConsoleToTrayGapMeters + OutputTrayWidthMeters);
+            float reservedBoundaryZ = unitRightZ - BookletClearanceMarginMeters;
+            float origLeftEdge = origBounds.OriginalZSize * 0.5f;
+            float origRightEdge = -origLeftEdge;
+
+            // Keep at least 0.30m of vanilla/BookletOrganizer booklet surface width on the right side of the desk
+            float minSurfaceWidth = 0.30f;
+            float clampedBoundaryZ = Mathf.Clamp(reservedBoundaryZ, origRightEdge + minSurfaceWidth, origLeftEdge);
+            float newZSize = clampedBoundaryZ - origRightEdge;
+            float shiftLocalZ = -0.5f * (origLeftEdge - clampedBoundaryZ);
+
+            surface.xSize = origBounds.OriginalXSize;
+            surface.zSize = newZSize;
+            surface.transform.localPosition = origBounds.OriginalLocalPosition;
+            surface.transform.position = surface.transform.TransformPoint(new Vector3(0f, 0f, shiftLocalZ));
+            return clampedBoundaryZ;
+        }
+
+        private void RestoreAllBookletSurfaces()
+        {
+            foreach (var kvp in _originalSurfaceBounds)
+            {
+                PointOnPlane surface = kvp.Key;
+                if (surface == null) continue;
+                SavedSurfaceBounds orig = kvp.Value;
+                surface.xSize = orig.OriginalXSize;
+                surface.zSize = orig.OriginalZSize;
+                if (surface.transform != null)
+                {
+                    surface.transform.localPosition = orig.OriginalLocalPosition;
+                }
+            }
+            _originalSurfaceBounds.Clear();
+        }
+
+        private static void RelocateOverlappingBooklets(StationController station, PointOnPlane surface, SavedSurfaceBounds origBounds, float reservedBoundaryZ)
+        {
+            if (station == null || surface == null || s_spawnedJobOverviewsField == null) return;
+            try
+            {
+                var overviews = s_spawnedJobOverviewsField.GetValue(station) as List<JobOverview>;
+                if (overviews == null || overviews.Count == 0) return;
+
+                float origLeftEdge = origBounds.OriginalZSize * 0.5f;
+                float origRightEdge = -origLeftEdge;
+                if (reservedBoundaryZ >= origLeftEdge - 0.01f) return;
+
+                // Convert between original surface center and shrunk surface center
+                float shiftLocalZ = -0.5f * (origLeftEdge - reservedBoundaryZ);
+                float usableHalfZ = Mathf.Max(0.08f, surface.zSize * 0.5f - 0.08f);
+                float safeRightEdge = Mathf.Max(origRightEdge + 0.08f, reservedBoundaryZ - 0.08f);
+                Transform originShiftParent = WorldMover.OriginShiftParent;
+
+                for (int i = 0; i < overviews.Count; i++)
+                {
+                    JobOverview overview = overviews[i];
+                    if (overview == null || overview.gameObject == null) continue;
+                    Transform t = overview.transform;
+
+                    // Skip booklets currently held or stored by player/inventory
+                    InventoryItemSpec spec = overview.GetComponent<InventoryItemSpec>();
+                    if (spec != null && spec.BelongsToPlayer) continue;
+                    ItemBase itemBase = overview.GetComponent<ItemBase>();
+                    if (itemBase != null && itemBase.IsGrabbed()) continue;
+                    if (t.parent != null && t.parent != originShiftParent && t.parent != surface.transform.parent && t.parent != surface.transform && t.parent != station.transform) continue;
+
+                    Vector3 localInShrunk = surface.transform.InverseTransformPoint(t.position);
+                    if (Mathf.Abs(localInShrunk.y) > 0.25f || Mathf.Abs(localInShrunk.x) > origBounds.OriginalXSize * 0.65f)
+                    {
+                        continue; // Not resting on this station desk
+                    }
+
+                    float localInOrigZ = localInShrunk.z + shiftLocalZ;
+                    if (localInOrigZ <= reservedBoundaryZ || localInOrigZ > origLeftEdge + 0.25f)
+                    {
+                        continue; // Already clear of the console + tray footprint (or far off-desk)
+                    }
+
+                    // Proportionally remap booklets overlapping the reserved left strip into the remaining right-hand desk zone
+                    float norm = Mathf.InverseLerp(reservedBoundaryZ, origLeftEdge, localInOrigZ);
+                    float targetOrigZ = Mathf.Lerp(origRightEdge + 0.08f, safeRightEdge, norm);
+                    float targetShrunkZ = Mathf.Clamp(targetOrigZ - shiftLocalZ, -usableHalfZ, usableHalfZ);
+                    Vector3 newWorldPos = surface.transform.TransformPoint(new Vector3(localInShrunk.x, localInShrunk.y, targetShrunkZ));
+                    t.position = newWorldPos;
+
+                    Rigidbody rb = overview.GetComponent<Rigidbody>();
+                    if (rb != null)
+                    {
+                        rb.position = newWorldPos;
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                    }
+                }
+            }
+            catch { }
         }
 
         private AudioClip TryFindVanillaButtonClickClip(Vector3 worldPos)
@@ -1942,18 +2077,42 @@ namespace AITraffic.Workers.Paperwork
             return null;
         }
 
-        // CRITICAL INVARIANT [WRK-15]: Place 3D Dispatch Console outside vanilla jobBookletSpawnSurface with an elevated +0.19m
-        // Output Tray on Default layer, using native DV.CabControls.Spec.Button keys on Interactable layer (zero IMGUI modal/input locks).
+        // CRITICAL INVARIANT [WRK-15]: Place desk-flush 3D Dispatch Console & tabletop Output Tray on the left side of the desk,
+        // reserving a left strip on jobBookletSpawnSurface (without parenting to surface.transform), using native
+        // DV.CabControls.Spec.Button keys on Interactable layer (zero IMGUI modal/input locks).
         private StationConsoleInstance CreateConsoleForStation(StationController station, PointOnPlane surface)
         {
-            Vector3 worldPos = FindConsoleDeskPose(surface);
+            SavedSurfaceBounds origBounds;
+            if (!_originalSurfaceBounds.TryGetValue(surface, out origBounds))
+            {
+                origBounds = new SavedSurfaceBounds
+                {
+                    OriginalLocalPosition = surface.transform.localPosition,
+                    OriginalXSize = surface.xSize,
+                    OriginalZSize = surface.zSize
+                };
+                _originalSurfaceBounds[surface] = origBounds;
+            }
+            else
+            {
+                surface.transform.localPosition = origBounds.OriginalLocalPosition;
+                surface.xSize = origBounds.OriginalXSize;
+                surface.zSize = origBounds.OriginalZSize;
+            }
+
+            float unitLeftZ;
+            Vector3 worldPos = FindConsoleDeskPose(surface, origBounds, out unitLeftZ);
+            Quaternion deskConsoleRot = surface.transform.rotation * Quaternion.Euler(0f, 90f, 0f);
+            float reservedBoundaryZ = ReserveBookletSurfaceStrip(surface, origBounds, unitLeftZ);
+            RelocateOverlappingBooklets(station, surface, origBounds, reservedBoundaryZ);
+
             string yardId = station.stationInfo != null ? station.stationInfo.YardID : "YARD";
 
             GameObject consoleRoot = new GameObject("AITraffic_DispatchConsole_" + yardId);
             consoleRoot.SetActive(false);
-            consoleRoot.transform.SetParent(surface.transform, false);
+            consoleRoot.transform.SetParent(surface.transform.parent != null ? surface.transform.parent : station.transform, false);
             consoleRoot.transform.position = worldPos;
-            consoleRoot.transform.rotation = surface.transform.rotation * Quaternion.Euler(0f, 90f, 0f);
+            consoleRoot.transform.rotation = deskConsoleRot;
 
             int interactableLayer = LayerMask.NameToLayer("Interactable");
             if (interactableLayer < 0) interactableLayer = 13;
@@ -1975,40 +2134,33 @@ namespace AITraffic.Workers.Paperwork
             if (brassMat.HasProperty("_Metallic")) brassMat.SetFloat("_Metallic", 0.80f);
             _deskMaterials.Add(brassMat);
 
-            // 1. Pedestal base plate (Default layer 0, keep collider)
+            // 1. Desk-flush base plate seated directly on the tabletop (Default layer 0, keep collider)
             GameObject basePlate = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            basePlate.name = "PedestalBasePlate";
+            basePlate.name = "DeskBasePlate";
             basePlate.layer = 0;
             basePlate.transform.SetParent(consoleRoot.transform, false);
-            basePlate.transform.localPosition = new Vector3(0f, 0.010f, 0.02f);
-            basePlate.transform.localScale = new Vector3(0.38f, 0.020f, 0.24f);
+            basePlate.transform.localPosition = new Vector3(0f, 0.008f, 0.01f);
+            basePlate.transform.localScale = new Vector3(ConsoleWidthMeters, 0.016f, 0.28f);
             basePlate.GetComponent<MeshRenderer>().material = darkSteelMat;
 
-            // 2. Riser column (no collider)
-            GameObject riser = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            riser.name = "RiserColumn";
-            riser.layer = 0;
-            riser.transform.SetParent(consoleRoot.transform, false);
-            riser.transform.localPosition = new Vector3(0f, 0.080f, 0.04f);
-            riser.transform.localScale = new Vector3(0.24f, 0.12f, 0.14f);
-            Collider riserCol = riser.GetComponent<Collider>();
-            if (riserCol != null) UnityEngine.Object.Destroy(riserCol);
-            riser.GetComponent<MeshRenderer>().material = darkSteelMat;
+            // 2. Low-profile wedge chassis under the 22-degree tilted face (no colliders)
+            CreateCosmeticBox(consoleRoot.transform, "ConsoleMidChassis", new Vector3(0f, 0.028f, 0.055f), new Vector3(ConsoleWidthMeters - 0.01f, 0.032f, 0.19f), darkSteelMat);
+            CreateCosmeticBox(consoleRoot.transform, "ConsoleRearChassis", new Vector3(0f, 0.046f, 0.10f), new Vector3(ConsoleWidthMeters - 0.01f, 0.068f, 0.10f), darkSteelMat);
 
-            // 3. Tilted 42-degree Console Face Panel
+            // 3. Low-profile 22-degree Console Face Panel (max top edge ~0.148m above desk)
             GameObject facePanel = new GameObject("ConsoleFacePanel");
             facePanel.layer = 0;
             facePanel.transform.SetParent(consoleRoot.transform, false);
-            facePanel.transform.localPosition = new Vector3(0f, 0.195f, 0.025f);
-            facePanel.transform.localRotation = Quaternion.Euler(-42f, 0f, 0f);
+            facePanel.transform.localPosition = new Vector3(0f, 0.084f, 0.0f);
+            facePanel.transform.localRotation = Quaternion.Euler(-ConsoleTiltDegrees, 0f, 0f);
 
             // Console housing (destroy collider so button raycasts remain unobstructed)
             GameObject housing = GameObject.CreatePrimitive(PrimitiveType.Cube);
             housing.name = "ConsoleHousing";
             housing.layer = 0;
             housing.transform.SetParent(facePanel.transform, false);
-            housing.transform.localPosition = new Vector3(0f, -0.012f, 0f);
-            housing.transform.localScale = new Vector3(0.50f, 0.024f, 0.40f);
+            housing.transform.localPosition = new Vector3(0f, -0.010f, 0f);
+            housing.transform.localScale = new Vector3(ConsoleWidthMeters, 0.020f, ConsoleFaceDepthMeters);
             Collider housingCol = housing.GetComponent<Collider>();
             if (housingCol != null) UnityEngine.Object.Destroy(housingCol);
             housing.GetComponent<MeshRenderer>().material = housingMat;
@@ -2018,8 +2170,8 @@ namespace AITraffic.Workers.Paperwork
             topTrim.name = "TopBrassTrim";
             topTrim.layer = 0;
             topTrim.transform.SetParent(facePanel.transform, false);
-            topTrim.transform.localPosition = new Vector3(0f, 0.001f, 0.196f);
-            topTrim.transform.localScale = new Vector3(0.50f, 0.006f, 0.008f);
+            topTrim.transform.localPosition = new Vector3(0f, 0.001f, 0.166f);
+            topTrim.transform.localScale = new Vector3(ConsoleWidthMeters, 0.005f, 0.007f);
             Collider topTrimCol = topTrim.GetComponent<Collider>();
             if (topTrimCol != null) UnityEngine.Object.Destroy(topTrimCol);
             topTrim.GetComponent<MeshRenderer>().material = brassMat;
@@ -2028,13 +2180,13 @@ namespace AITraffic.Workers.Paperwork
             botTrim.name = "BottomBrassTrim";
             botTrim.layer = 0;
             botTrim.transform.SetParent(facePanel.transform, false);
-            botTrim.transform.localPosition = new Vector3(0f, 0.001f, -0.196f);
-            botTrim.transform.localScale = new Vector3(0.50f, 0.006f, 0.008f);
+            botTrim.transform.localPosition = new Vector3(0f, 0.001f, -0.166f);
+            botTrim.transform.localScale = new Vector3(ConsoleWidthMeters, 0.005f, 0.007f);
             Collider botTrimCol = botTrim.GetComponent<Collider>();
             if (botTrimCol != null) UnityEngine.Object.Destroy(botTrimCol);
             botTrim.GetComponent<MeshRenderer>().material = brassMat;
 
-            // Live 1024x512 Display Screen (no collider)
+            // Live 1024x512 Display Screen (scaled cleanly to compact 0.39m x 0.19m panel area, no collider)
             Texture2D screenTex = new Texture2D(1024, 512, TextureFormat.RGBA32, false);
             screenTex.wrapMode = TextureWrapMode.Clamp;
             screenTex.filterMode = FilterMode.Bilinear;
@@ -2056,9 +2208,9 @@ namespace AITraffic.Workers.Paperwork
             GameObject screenGo = new GameObject("ConsoleDisplayScreen");
             screenGo.layer = 0;
             screenGo.transform.SetParent(facePanel.transform, false);
-            screenGo.transform.localPosition = new Vector3(0f, 0.002f, 0.080f);
+            screenGo.transform.localPosition = new Vector3(0f, 0.002f, 0.068f);
             screenGo.transform.localRotation = Quaternion.identity;
-            screenGo.transform.localScale = Vector3.one;
+            screenGo.transform.localScale = new Vector3(0.39f / 0.46f, 1f, 0.19f / 0.22f);
             MeshFilter screenMf = screenGo.AddComponent<MeshFilter>();
             screenMf.sharedMesh = ItinerarySheetRenderer.GetOrCreateConsoleScreenMesh();
             MeshRenderer screenMr = screenGo.AddComponent<MeshRenderer>();
@@ -2074,7 +2226,7 @@ namespace AITraffic.Workers.Paperwork
                 ScreenTexture = screenTex
             };
 
-            // 4. Physical 3D DV.CabControls.Spec.Button keys (3 rows, >=8mm gaps)
+            // 4. Physical 3D DV.CabControls.Spec.Button keys (3 compact rows fitting 0.42m x 0.34m housing)
             AudioClip clickClip = TryFindVanillaButtonClickClip(worldPos);
             Color32 stdBg = new Color32(34, 48, 66, 255);
             Color32 stdBorder = new Color32(92, 130, 170, 255);
@@ -2096,53 +2248,34 @@ namespace AITraffic.Workers.Paperwork
             Color32 printBorder = new Color32(78, 224, 128, 255);
 
             Material unusedMat;
-            // Row 1 (z = -0.062f, depth = 0.032f)
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.LocoPrev, "LOCO <", null, -0.195f, -0.062f, 0.068f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.LocoNext, "LOCO >", null, -0.118f, -0.062f, 0.068f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.ToggleAllValley, "ALL", "VALLEY", -0.025f, -0.062f, 0.092f, 0.032f, cyanBg, cyanBorder, stdText, stdShader, interactableLayer, clickClip, out console.AllValleyButtonMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.Refresh, "REFRESH", null, 0.075f, -0.062f, 0.088f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.AutoFill, "AUTO-", "FILL", 0.180f, -0.062f, 0.102f, 0.032f, amberBg, amberBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            // Row 1 (z = -0.052f, depth = 0.028f)
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.LocoPrev, "LOCO <", null, -0.164f, -0.052f, 0.058f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.LocoNext, "LOCO >", null, -0.100f, -0.052f, 0.058f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.ToggleAllValley, "ALL", "VALLEY", -0.021f, -0.052f, 0.078f, 0.028f, cyanBg, cyanBorder, stdText, stdShader, interactableLayer, clickClip, out console.AllValleyButtonMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.Refresh, "REFRESH", null, 0.064f, -0.052f, 0.074f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.AutoFill, "AUTO-", "FILL", 0.153f, -0.052f, 0.086f, 0.028f, amberBg, amberBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
 
-            // Row 2 (z = -0.108f, depth = 0.032f)
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StopPrev, "STOP <", null, -0.190f, -0.108f, 0.066f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StopNext, "STOP >", null, -0.114f, -0.108f, 0.066f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.AddStop, "+ STOP", null, -0.038f, -0.108f, 0.066f, 0.032f, tealBg, tealBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.RemoveStop, "- STOP", null, 0.038f, -0.108f, 0.066f, 0.032f, crimsonBg, crimsonBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StationPrev, "STN <", null, 0.114f, -0.108f, 0.066f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StationNext, "STN >", null, 0.190f, -0.108f, 0.066f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            // Row 2 (z = -0.092f, depth = 0.028f)
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StopPrev, "STOP <", null, -0.160f, -0.092f, 0.056f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StopNext, "STOP >", null, -0.096f, -0.092f, 0.056f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.AddStop, "+ STOP", null, -0.032f, -0.092f, 0.056f, 0.028f, tealBg, tealBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.RemoveStop, "- STOP", null, 0.032f, -0.092f, 0.056f, 0.028f, crimsonBg, crimsonBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StationPrev, "STN <", null, 0.096f, -0.092f, 0.056f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.StationNext, "STN >", null, 0.160f, -0.092f, 0.056f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
 
-            // Row 3 (z = -0.154f, depth = 0.032f)
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.TrackPrev, "TRK <", null, -0.197f, -0.154f, 0.056f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.TrackNext, "TRK >", null, -0.133f, -0.154f, 0.056f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.CycleDwell, "DWELL", null, -0.061f, -0.154f, 0.072f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.SetOutDec, "CUT -", null, 0.011f, -0.154f, 0.054f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.SetOutInc, "CUT +", null, 0.073f, -0.154f, 0.054f, 0.032f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
-            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.PrintSheet, "PRINT", "SHEET", 0.168f, -0.154f, 0.118f, 0.032f, printBg, printBorder, stdText, stdShader, interactableLayer, clickClip, out console.PrintButtonMat);
+            // Row 3 (z = -0.132f, depth = 0.028f)
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.TrackPrev, "TRK <", null, -0.166f, -0.132f, 0.048f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.TrackNext, "TRK >", null, -0.112f, -0.132f, 0.048f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.CycleDwell, "DWELL", null, -0.051f, -0.132f, 0.062f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.SetOutDec, "CUT -", null, 0.010f, -0.132f, 0.046f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.SetOutInc, "CUT +", null, 0.062f, -0.132f, 0.046f, 0.028f, stdBg, stdBorder, stdText, stdShader, interactableLayer, clickClip, out unusedMat);
+            CreateConsoleButton(console, facePanel.transform, ConsoleButtonAction.PrintSheet, "PRINT", "SHEET", 0.143f, -0.132f, 0.100f, 0.028f, printBg, printBorder, stdText, stdShader, interactableLayer, clickClip, out console.PrintButtonMat);
 
-            // 5. Integrated Elevated Physical Output Tray (y = +0.19m above desk level)
-            float traySideSign = 1f;
-            Vector3 probeStart = consoleRoot.transform.TransformPoint(new Vector3(0.24f, 0.22f, 0.02f));
-            if (Physics.Raycast(probeStart, consoleRoot.transform.right, 0.32f, ~0, QueryTriggerInteraction.Ignore))
-            {
-                traySideSign = -1f;
-            }
-
-            // Cantilever support arm (no collider)
-            GameObject arm = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            arm.name = "OutputTrayCantileverArm";
-            arm.layer = 0;
-            arm.transform.SetParent(consoleRoot.transform, false);
-            arm.transform.localPosition = new Vector3(traySideSign * 0.24f, 0.175f, 0.02f);
-            arm.transform.localScale = new Vector3(0.26f, 0.016f, 0.06f);
-            Collider armCol = arm.GetComponent<Collider>();
-            if (armCol != null) UnityEngine.Object.Destroy(armCol);
-            arm.GetComponent<MeshRenderer>().material = darkSteelMat;
-
-            // Unscaled tray container at (traySideSign * 0.39f, 0.190f, 0.02f)
+            // 5. Flush Tabletop Physical Output Tray immediately beside the console (+X = +0.35m, y = +0.006m)
             GameObject trayRoot = new GameObject("OutputTrayRoot");
             trayRoot.layer = 0;
             trayRoot.transform.SetParent(consoleRoot.transform, false);
-            trayRoot.transform.localPosition = new Vector3(traySideSign * 0.39f, 0.190f, 0.02f);
+            trayRoot.transform.localPosition = new Vector3(0.35f, 0.006f, 0f);
             trayRoot.transform.localRotation = Quaternion.identity;
             trayRoot.transform.localScale = Vector3.one;
 
@@ -2152,13 +2285,13 @@ namespace AITraffic.Workers.Paperwork
             trayDeck.layer = 0;
             trayDeck.transform.SetParent(trayRoot.transform, false);
             trayDeck.transform.localPosition = Vector3.zero;
-            trayDeck.transform.localScale = new Vector3(0.26f, 0.012f, 0.33f);
+            trayDeck.transform.localScale = new Vector3(OutputTrayWidthMeters, 0.012f, OutputTrayDepthMeters);
             trayDeck.GetComponent<MeshRenderer>().material = housingMat;
 
             // Cosmetic rim rails (back, left, right — NO colliders, front -Z open)
-            CreateCosmeticBox(trayRoot.transform, "TrayRimBack", new Vector3(0f, 0.010f, 0.162f), new Vector3(0.26f, 0.014f, 0.008f), darkSteelMat);
-            CreateCosmeticBox(trayRoot.transform, "TrayRimLeft", new Vector3(-0.127f, 0.010f, 0f), new Vector3(0.008f, 0.014f, 0.33f), darkSteelMat);
-            CreateCosmeticBox(trayRoot.transform, "TrayRimRight", new Vector3(0.127f, 0.010f, 0f), new Vector3(0.008f, 0.014f, 0.33f), darkSteelMat);
+            CreateCosmeticBox(trayRoot.transform, "TrayRimBack", new Vector3(0f, 0.010f, OutputTrayDepthMeters * 0.5f - 0.004f), new Vector3(OutputTrayWidthMeters, 0.014f, 0.008f), darkSteelMat);
+            CreateCosmeticBox(trayRoot.transform, "TrayRimLeft", new Vector3(-OutputTrayWidthMeters * 0.5f + 0.004f, 0.010f, 0f), new Vector3(0.008f, 0.014f, OutputTrayDepthMeters), darkSteelMat);
+            CreateCosmeticBox(trayRoot.transform, "TrayRimRight", new Vector3(OutputTrayWidthMeters * 0.5f - 0.004f, 0.010f, 0f), new Vector3(0.008f, 0.014f, OutputTrayDepthMeters), darkSteelMat);
 
             // Front OUTPUT TRAY nameplate strip (no collider)
             Texture2D trayLabelTex;
@@ -2179,15 +2312,15 @@ namespace AITraffic.Workers.Paperwork
             GameObject trayPlate = new GameObject("OutputTrayNameplate");
             trayPlate.layer = 0;
             trayPlate.transform.SetParent(trayRoot.transform, false);
-            trayPlate.transform.localPosition = new Vector3(0f, -0.002f, -0.168f);
+            trayPlate.transform.localPosition = new Vector3(0f, -0.001f, -OutputTrayDepthMeters * 0.5f - 0.003f);
             trayPlate.transform.localRotation = Quaternion.Euler(-70f, 0f, 0f);
-            trayPlate.transform.localScale = new Vector3(0.18f, 0.003f, 0.032f);
+            trayPlate.transform.localScale = new Vector3(0.17f, 0.003f, 0.030f);
             MeshFilter trayPlateMf = trayPlate.AddComponent<MeshFilter>();
             trayPlateMf.sharedMesh = ItinerarySheetRenderer.GetOrCreateUnitCardMesh();
             MeshRenderer trayPlateMr = trayPlate.AddComponent<MeshRenderer>();
             trayPlateMr.material = trayLabelMat;
 
-            // Exact sheet spawn anchor (world y = +0.200m in consoleRoot space)
+            // Exact sheet spawn anchor on flush tabletop tray
             GameObject trayAnchor = new GameObject("OutputTrayAnchor");
             trayAnchor.layer = 0;
             trayAnchor.transform.SetParent(trayRoot.transform, false);
@@ -2364,6 +2497,7 @@ namespace AITraffic.Workers.Paperwork
             }
             _spawnedConsoles.Clear();
             _printStackCounters.Clear();
+            RestoreAllBookletSurfaces();
 
             foreach (var kvp in _sharedButtonTextures)
             {

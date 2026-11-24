@@ -669,6 +669,16 @@ namespace AITraffic.Compat
             }
         }
 
+        // CRITICAL INVARIANT [FLT-16]: Cars spawned for Ambient Trains must retain their AI tags while alive in AllCars.
+        public static bool IsCarStillLiveInWorld(TrainCar car)
+        {
+            return car != null &&
+                   car.gameObject != null &&
+                   CarSpawner.Instance != null &&
+                   CarSpawner.Instance.AllCars != null &&
+                   CarSpawner.Instance.AllCars.Contains(car);
+        }
+
         /// <summary>
         /// Untags a <see cref="Trainset"/> when it is despawned or returned to the normal pool.
         /// </summary>
@@ -685,6 +695,9 @@ namespace AITraffic.Compat
                     {
                         var car = trainset.cars[i];
                         if (car == null) continue;
+
+                        // CRITICAL INVARIANT [FLT-16]: Never strip AI tags from a car still alive in CarSpawner.Instance.AllCars.
+                        if (IsCarStillLiveInWorld(car)) continue;
 
                         if (car.gameObject != null)
                         {
@@ -731,6 +744,10 @@ namespace AITraffic.Compat
                     for (int i = 0; i < cars.Count; i++)
                     {
                         var car = cars[i];
+
+                        // CRITICAL INVARIANT [FLT-16]: Never strip AI tags from a car still alive in CarSpawner.Instance.AllCars.
+                        if (IsCarStillLiveInWorld(car)) continue;
+
                         string carGuid = (preCapturedGuids != null && i < preCapturedGuids.Count) ? preCapturedGuids[i] : GetCarGuid(car);
                         if (!string.IsNullOrEmpty(carGuid))
                         {
@@ -781,6 +798,11 @@ namespace AITraffic.Compat
                 string carGuid = GetCarGuid(car);
                 if (s_aiCars.Contains(car) || (!string.IsNullOrEmpty(carGuid) && s_aiCarGuids.Contains(carGuid)))
                     return true;
+            }
+
+            if (car.gameObject != null && car.gameObject.GetComponent<AITrafficCarMarker>() != null)
+            {
+                return true;
             }
 
             // CRITICAL INVARIANT [WRK-13]: Uncoupled parked Worker Train wagons during Locomotive Run-Around remain protected under

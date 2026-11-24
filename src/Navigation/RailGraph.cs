@@ -531,6 +531,11 @@ namespace AITraffic.Navigation
         private static bool IsTurntableTrackName(string trackName)
         {
             if (string.IsNullOrEmpty(trackName)) return false;
+            if (trackName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                trackName.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return false;
+            }
             return trackName.IndexOf("Turntable", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trackName.IndexOf("[T]", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    trackName.EndsWith("-T]", StringComparison.OrdinalIgnoreCase);

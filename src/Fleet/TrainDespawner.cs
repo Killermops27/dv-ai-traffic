@@ -500,45 +500,73 @@ namespace AITraffic.Fleet
                 }
             }
 
-            if (batchSucceeded)
-            {
-                ModCompatManager.UntagCars(validCars, preCapturedGuids, preCapturedIds);
-            }
+            // 3. Fallback to per-car deletion if batch failed or left any car live in CarSpawner.Instance.AllCars
+            List<TrainCar> deletedCars = new List<TrainCar>();
+            List<string> deletedGuids = new List<string>();
+            List<string> deletedIds = new List<string>();
 
-            // 3. Fallback to per-car deletion if batch failed
-            if (!batchSucceeded)
+            for (int i = 0; i < validCars.Count; i++)
             {
-                for (int i = 0; i < validCars.Count; i++)
+                var car = validCars[i];
+                if (car == null) continue;
+
+                bool stillInWorld = ModCompatManager.IsCarStillLiveInWorld(car);
+                if (!batchSucceeded || stillInWorld)
                 {
-                    var car = validCars[i];
-                    if (car == null || car.gameObject == null) continue;
-
-                    try
+                    if (car.gameObject != null)
                     {
-                        if (car.logicCar != null)
+                        try
                         {
-                            CarSpawner.Instance.DeleteCar(car);
+                            if (car.logicCar != null)
+                            {
+                                CarSpawner.Instance.DeleteCar(car);
+                            }
+                            else
+                            {
+                                UnityEngine.Object.Destroy(car.gameObject);
+                            }
                         }
-                        else
+                        catch (Exception singleEx)
                         {
-                            // Missing logicCar causes vanilla NRE; destroy GameObject directly
-                            UnityEngine.Object.Destroy(car.gameObject);
+                            if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+                            {
+                                Main.ModEntry.Logger.Warning(string.Format("[TrainDespawner] Single CarSpawner.DeleteCar failed for car '{0}' ({1}). Destroying GameObject directly.", preCapturedIds[i], singleEx.Message));
+                            }
+                            if (car.gameObject != null)
+                            {
+                                UnityEngine.Object.Destroy(car.gameObject);
+                            }
                         }
                     }
-                    catch (Exception singleEx)
+
+                    stillInWorld = ModCompatManager.IsCarStillLiveInWorld(car);
+                    if (stillInWorld && car.gameObject != null)
                     {
-                        if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+                        UnityEngine.Object.Destroy(car.gameObject);
+                        if (CarSpawner.Instance != null && CarSpawner.Instance.AllCars != null)
                         {
-                            Main.ModEntry.Logger.Warning(string.Format("[TrainDespawner] Single CarSpawner.DeleteCar failed for car '{0}' ({1}). Destroying GameObject directly.", ModCompatManager.GetCarId(car), singleEx.Message));
+                            CarSpawner.Instance.AllCars.Remove(car);
                         }
-                        if (car.gameObject != null)
-                        {
-                            UnityEngine.Object.Destroy(car.gameObject);
-                        }
+                        stillInWorld = ModCompatManager.IsCarStillLiveInWorld(car);
                     }
                 }
 
-                ModCompatManager.UntagCars(validCars, preCapturedGuids, preCapturedIds);
+                // CRITICAL INVARIANT [FLT-16]: Never strip AI tags from a car that survived deletion in CarSpawner.Instance.AllCars.
+                if (!stillInWorld)
+                {
+                    deletedCars.Add(car);
+                    deletedGuids.Add(preCapturedGuids[i]);
+                    deletedIds.Add(preCapturedIds[i]);
+                }
+                else
+                {
+                    Main.LogWarning(string.Format("[TrainDespawner] Car '{0}' survived deletion in AllCars; retaining AI tags.", preCapturedIds[i]));
+                }
+            }
+
+            if (deletedCars.Count > 0)
+            {
+                ModCompatManager.UntagCars(deletedCars, deletedGuids, deletedIds);
             }
         }
 

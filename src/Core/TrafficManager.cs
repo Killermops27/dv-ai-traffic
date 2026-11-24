@@ -672,7 +672,70 @@ namespace AITraffic.Core
 
                 float distToPlayer = playerPos != Vector3.zero ? Vector3.Distance(engineer.TrainCar.transform.position, playerPos) : 0f;
 
-                // 1. Terminus / Completed Route Despawning:
+                bool emergencyDespawnEnabled = _settings == null || _settings.EmergencyDespawnStuckTrains;
+                float emergencyTimeoutSeconds = (_settings != null && _settings.EmergencyDespawnMinutes > 0f)
+                    ? _settings.EmergencyDespawnMinutes * 60f
+                    : 300f;
+
+                bool isPlayerAboard = false;
+                TrainCar playerCar = PlayerManager.Car;
+                if (playerCar != null)
+                {
+                    if (engineer.TrainCar == playerCar)
+                    {
+                        isPlayerAboard = true;
+                    }
+                    else if (engineer.RegisteredConsistCars != null && engineer.RegisteredConsistCars.Contains(playerCar))
+                    {
+                        isPlayerAboard = true;
+                    }
+                    else if (engineer.TrainCar != null && engineer.TrainCar.trainset != null && engineer.TrainCar.trainset.cars != null && engineer.TrainCar.trainset.cars.Contains(playerCar))
+                    {
+                        isPlayerAboard = true;
+                    }
+                }
+
+                // 1. Derailed / Crashed Consist Despawning (evaluated BEFORE TerminusStop because EmergencyCrashShutdown enters TerminusStop)
+                // Clear after 60s once >500m from player and outside camera frustum, OR force-clear at Deadlock Despawn timeout even near player (unless player is aboard).
+                if (engineer.HasConsistDerailed || engineer.TrainCar.derailed)
+                {
+                    if (!isPlayerAboard && emergencyDespawnEnabled && engineer.StationaryTimer >= emergencyTimeoutSeconds)
+                    {
+                        if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+                        {
+                            Main.ModEntry.Logger.Warning(string.Format("[TrafficManager] Deadlock Despawn: force-clearing derailed Ambient Train '{0}' (stationary {1:F0}s >= timeout {2:F0}s, player distance: {3:F0}m).",
+                                ModCompatManager.GetCarId(engineer.TrainCar), engineer.StationaryTimer, emergencyTimeoutSeconds, distToPlayer));
+                        }
+
+                        PruneStationLocationCache(engineer.TrainCar);
+                        if (engineer.RegisteredConsistCars != null) PruneStationLocationCache(engineer.RegisteredConsistCars);
+                        _activeEngineers.RemoveAt(i);
+                        UnregisterStalledAmbientEngineer(engineer);
+                        TrainDespawner.DespawnTrain(engineer, forceInstant: true);
+                        continue;
+                    }
+
+                    if (!isPlayerAboard && engineer.StationaryTimer >= 60f)
+                    {
+                        float derailedFrustumDist = Mathf.Max(configuredDespawnDist, TrainDespawner.DefaultTerminusFrustumDistance);
+                        if (TrainDespawner.CanDespawnSafely(engineer, minDistance: 500f, frustumDistance: derailedFrustumDist))
+                        {
+                            if (Main.IsDebugLoggingEnabled)
+                                Main.LogDebug(string.Format("[TrafficManager] Despawning derailed AI consist '{0}' ({1} cars, stationary {2:F0}s, player distance: {3:F0}m >= 500m).",
+                                    ModCompatManager.GetCarId(engineer.TrainCar), engineer.RegisteredConsistCars != null ? engineer.RegisteredConsistCars.Count : 0, engineer.StationaryTimer, distToPlayer));
+
+                            PruneStationLocationCache(engineer.TrainCar);
+                            if (engineer.RegisteredConsistCars != null) PruneStationLocationCache(engineer.RegisteredConsistCars);
+                            _activeEngineers.RemoveAt(i);
+                            UnregisterStalledAmbientEngineer(engineer);
+                            TrainDespawner.DespawnTrain(engineer, forceInstant: true);
+                            continue;
+                        }
+                    }
+                    continue;
+                }
+
+                // 2. Terminus / Completed Route Despawning:
                 // A train stopped at terminus with engine shut down is ready to be cleared ONLY after:
                 // 1. It has genuinely entered final parking (State == EngineState.TerminusStop and CurrentSpeedKmh < 0.2f)
                 // 2. It has dwelled at terminus for a realistic duration (>= 120s)
@@ -704,39 +767,15 @@ namespace AITraffic.Core
                     continue;
                 }
 
-                // 2. Deadlock Despawn: Stuck / Deadlocked Ambient Train Despawning
+                // 3. Deadlock Despawn: Stuck / Deadlocked Ambient Train Despawning
                 // If an Ambient Train is stationary for >= deadlock timeout (default 5 min / 300s),
                 // force-delete it with NO regard for distance to player or camera view frustum.
                 // The only exceptions:
                 // - Worker Trains (checked above)
                 // - Terminus trains arrived at destination track (checked above)
                 // - Trains where the player is currently aboard / riding in any car
-                bool emergencyDespawnEnabled = _settings == null || _settings.EmergencyDespawnStuckTrains;
-                float emergencyTimeoutSeconds = (_settings != null && _settings.EmergencyDespawnMinutes > 0f)
-                    ? _settings.EmergencyDespawnMinutes * 60f
-                    : 300f;
-
                 if (emergencyDespawnEnabled && engineer.State != EngineState.TerminusStop && engineer.StationaryTimer >= emergencyTimeoutSeconds)
                 {
-                    // Check if player is currently aboard any car of this consist
-                    bool isPlayerAboard = false;
-                    TrainCar playerCar = PlayerManager.Car;
-                    if (playerCar != null)
-                    {
-                        if (engineer.TrainCar == playerCar)
-                        {
-                            isPlayerAboard = true;
-                        }
-                        else if (engineer.RegisteredConsistCars != null && engineer.RegisteredConsistCars.Contains(playerCar))
-                        {
-                            isPlayerAboard = true;
-                        }
-                        else if (engineer.TrainCar != null && engineer.TrainCar.trainset != null && engineer.TrainCar.trainset.cars != null && engineer.TrainCar.trainset.cars.Contains(playerCar))
-                        {
-                            isPlayerAboard = true;
-                        }
-                    }
-
                     if (!isPlayerAboard)
                     {
                         if (Main.ModEntry != null && Main.ModEntry.Logger != null)
@@ -752,28 +791,6 @@ namespace AITraffic.Core
                         TrainDespawner.DespawnTrain(engineer, forceInstant: true);
                         continue;
                     }
-                }
-
-                // 3. Derailed / Crashed Consist Despawning
-                // If an AI train has suffered a derailment/collision across any car in its consist, has come to a stop, and dwelled for >= 60s outside player range
-                if (engineer.HasConsistDerailed || engineer.TrainCar.derailed)
-                {
-                    if (engineer.StationaryTimer >= 60f && distToPlayer > configuredDespawnDist)
-                    {
-                        if (TrainDespawner.CanDespawnSafely(engineer, minDistance: configuredDespawnDist, frustumDistance: configuredDespawnDist))
-                        {
-                            if (Main.IsDebugLoggingEnabled)
-                                Main.LogDebug(string.Format("[TrafficManager] Despawning derailed AI consist '{0}' ({1} cars, player distance: {2:F0}m >= setting {3:F0}m).",
-                                    ModCompatManager.GetCarId(engineer.TrainCar), engineer.RegisteredConsistCars.Count, distToPlayer, configuredDespawnDist));
-
-                            PruneStationLocationCache(engineer.TrainCar);
-                            if (engineer.RegisteredConsistCars != null) PruneStationLocationCache(engineer.RegisteredConsistCars);
-                            _activeEngineers.RemoveAt(i);
-                            TrainDespawner.DespawnTrain(engineer, forceInstant: true);
-                            continue;
-                        }
-                    }
-                    continue;
                 }
 
                 // 4. Active En-Route Train Rules:
@@ -1008,7 +1025,10 @@ namespace AITraffic.Core
                     _activeEngineers.RemoveAt(i);
                     TrainDespawner.DespawnTrain(engineer, forceInstant: true);
                 }
-                _activeEngineers.Clear();
+                if (forceAll)
+                {
+                    _activeEngineers.Clear();
+                }
 
                 // 2. Scan CarSpawner for any remaining ambient AI cars or orphaned markers
                 if (CarSpawner.Instance != null && CarSpawner.Instance.AllCars != null)
@@ -1115,6 +1135,7 @@ namespace AITraffic.Core
                 TrainCar playerCar = PlayerManager.Car;
                 var allCars = CarSpawner.Instance.AllCars;
                 List<TrainCar> toDelete = new List<TrainCar>();
+                HashSet<Trainset> derailedAiTrainsets = new HashSet<Trainset>();
 
                 for (int i = 0; i < allCars.Count; i++)
                 {
@@ -1133,23 +1154,87 @@ namespace AITraffic.Core
                     if (HasActiveOrPendingJob(car))
                         continue;
 
-                    // Only target AI-related ghost cars that derailed:
-                    // Strictly require AITrafficCarMarker or ambient registration. Never target playerSpawnedCar heuristic so museum demonstrators are never deleted.
-                    string cId = ModCompatManager.GetCarId(car);
+                    // CRITICAL INVARIANT [FLT-16]: Strictly require explicit AI Ambient tagging; never purge untagged cars.
                     bool isAiGhost = (car.gameObject != null && car.gameObject.GetComponent<AITrafficCarMarker>() != null) ||
-                                     ModCompatManager.IsAmbientTrain(car) ||
-                                     (!string.IsNullOrEmpty(cId) && ModCompatManager.IsAmbientTrainId(cId));
+                                     ModCompatManager.IsAmbientTrain(car);
 
-                    // Target cars that are physically derailed and identified as AI ghost cars
-                    if (car.derailed && isAiGhost)
+                    bool isCarDerailed = car.derailed ||
+                                         (car.FrontBogie != null && car.FrontBogie.HasDerailed) ||
+                                         (car.RearBogie != null && car.RearBogie.HasDerailed);
+
+                    if (isCarDerailed && isAiGhost)
                     {
-                        toDelete.Add(car);
+                        if (!toDelete.Contains(car))
+                        {
+                            toDelete.Add(car);
+                        }
+                        if (car.trainset != null)
+                        {
+                            derailedAiTrainsets.Add(car.trainset);
+                        }
+                    }
+                }
+
+                // Expand to any coupled tagged Ambient Train cars in the same derailed Trainset (e.g. upright lead loco or trailing wagons)
+                foreach (var ts in derailedAiTrainsets)
+                {
+                    if (ts == null || ts.cars == null) continue;
+                    for (int i = 0; i < ts.cars.Count; i++)
+                    {
+                        var coupled = ts.cars[i];
+                        if (coupled == null || toDelete.Contains(coupled)) continue;
+                        if (playerCar != null && (coupled == playerCar || ts.cars.Contains(playerCar))) continue;
+                        if (ModCompatManager.IsWorkerTrain(coupled) || WorkerManager.IsTrainCarInAnyWorkerTask(coupled)) continue;
+                        if (HasActiveOrPendingJob(coupled)) continue;
+
+                        bool coupledIsAi = (coupled.gameObject != null && coupled.gameObject.GetComponent<AITrafficCarMarker>() != null) ||
+                                           ModCompatManager.IsAmbientTrain(coupled);
+                        if (coupledIsAi)
+                        {
+                            toDelete.Add(coupled);
+                        }
+                    }
+                }
+
+                // Expand across registered consist cars of any derailed or overlapping non-worker AIEngineer (catches uncoupled upright survivors)
+                for (int e = 0; e < _activeEngineers.Count; e++)
+                {
+                    var eng = _activeEngineers[e];
+                    if (eng == null || eng.IsWorkerDriven || eng.RegisteredConsistCars == null) continue;
+
+                    bool matchesDerailed = eng.HasConsistDerailed || (eng.TrainCar != null && eng.TrainCar.derailed);
+                    if (!matchesDerailed)
+                    {
+                        for (int cIdx = 0; cIdx < eng.RegisteredConsistCars.Count; cIdx++)
+                        {
+                            if (toDelete.Contains(eng.RegisteredConsistCars[cIdx]))
+                            {
+                                matchesDerailed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matchesDerailed) continue;
+
+                    for (int cIdx = 0; cIdx < eng.RegisteredConsistCars.Count; cIdx++)
+                    {
+                        var regCar = eng.RegisteredConsistCars[cIdx];
+                        if (regCar == null || toDelete.Contains(regCar)) continue;
+                        if (playerCar != null && (regCar == playerCar || (regCar.trainset != null && regCar.trainset.cars != null && regCar.trainset.cars.Contains(playerCar)))) continue;
+                        if (ModCompatManager.IsWorkerTrain(regCar) || WorkerManager.IsTrainCarInAnyWorkerTask(regCar)) continue;
+                        if (HasActiveOrPendingJob(regCar)) continue;
+
+                        bool regIsAi = (regCar.gameObject != null && regCar.gameObject.GetComponent<AITrafficCarMarker>() != null) ||
+                                       ModCompatManager.IsAmbientTrain(regCar);
+                        if (regIsAi)
+                        {
+                            toDelete.Add(regCar);
+                        }
                     }
                 }
 
                 if (toDelete.Count > 0)
                 {
-                    purgedCount = toDelete.Count;
                     PruneStationLocationCache(toDelete);
 
                     var preCapturedGuids = new List<string>(toDelete.Count);
@@ -1159,12 +1244,40 @@ namespace AITraffic.Core
                         var c = toDelete[i];
                         preCapturedGuids.Add(c != null ? ModCompatManager.GetCarGuid(c) : string.Empty);
                         preCapturedIds.Add(c != null ? ModCompatManager.GetCarId(c) : string.Empty);
+                        if (c == null) continue;
+
+                        var eng = c.GetComponent<AIEngineer>();
+                        if (eng != null)
+                        {
+                            eng.EmergencyBrake();
+                            eng.ReleaseAllSignalReservations();
+                            UnregisterEngineer(eng);
+                            UnregisterStalledAmbientEngineer(eng);
+                            if (AITraffic.Navigation.SwitchController.Instance != null)
+                                AITraffic.Navigation.SwitchController.Instance.ReleaseAllLocksFor(eng);
+                            if (AITraffic.Navigation.RailGraph.Instance != null)
+                                AITraffic.Navigation.RailGraph.Instance.ReleaseAllReservationsFor(eng);
+                            UnityEngine.Object.Destroy(eng);
+                        }
+                        if (AITraffic.Navigation.SwitchController.Instance != null)
+                            AITraffic.Navigation.SwitchController.Instance.ReleaseAllLocksFor(c);
+                        if (AITraffic.Navigation.RailGraph.Instance != null)
+                            AITraffic.Navigation.RailGraph.Instance.ReleaseAllReservationsFor(c);
                     }
 
                     // CRITICAL INVARIANT [FLT-04]: Use SafeDeleteCars to prevent corrupted logicCar NREs (See GRAVEYARD.md)
                     // CRITICAL INVARIANT [FLT-06]: Untag AFTER SafeDeleteCars so OnCarDestroyed debt hooks see ambient markers.
+                    // CRITICAL INVARIANT [FLT-16]: UntagCars skips any car still live in CarSpawner.Instance.AllCars.
                     AITraffic.Fleet.TrainDespawner.SafeDeleteCars(toDelete, true);
                     ModCompatManager.UntagCars(toDelete, preCapturedGuids, preCapturedIds);
+
+                    for (int i = 0; i < toDelete.Count; i++)
+                    {
+                        if (!ModCompatManager.IsCarStillLiveInWorld(toDelete[i]))
+                        {
+                            purgedCount++;
+                        }
+                    }
                 }
 
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)

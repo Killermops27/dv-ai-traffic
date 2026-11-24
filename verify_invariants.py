@@ -1644,8 +1644,11 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "ResetForWorldUnload()",
                 "AutoFillFromCoupledJobs()",
                 "BeginAsyncWorkerTurnaroundSearch(",
-                "Pathfinder.FindPathAsync("],
-               [], "WRK-15")
+                "Pathfinder.FindPathAsync(",
+                "ReserveBookletSurfaceStrip(",
+                "RestoreAllBookletSurfaces()",
+                "RelocateOverlappingBooklets("],
+               ["RiserColumn", "OutputTrayCantileverArm"], "WRK-15")
     check_file("Workers/WorkerManager.cs",
                ["public bool ActivateItinerarySheet(",
                 "ItinerarySheet.NotifyTaskFinished(",
@@ -1680,11 +1683,22 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                [],
                ['"HB-D"', '"HB_D"', '"MF-C"', '"MF_C"', '"[MA"'], "FLT-11")
     check_file("Navigation/RailGraph.cs",
-               ["WeldExplicitTrackConnections()", "public string StationYardId"],
+               ["WeldExplicitTrackConnections()", "public string StationYardId", "\"doubletrack\""],
                [], "RGR-12")
     check_file("Core/TrafficScheduler.cs",
                ["DoesTrackBelongToYard(", "DoesRouteTraverseDisallowedYardTrack("],
                [], "FLT-11")
+
+    # FLT-16: Strict Live-Tag Retention & Consist-Wide Derailed Purge
+    check_file("Compat/ModCompatManager.cs",
+               ["public static bool IsCarStillLiveInWorld(", "if (IsCarStillLiveInWorld(car)) continue;"],
+               [], "FLT-16")
+    check_file("Fleet/TrainDespawner.cs",
+               ["ModCompatManager.IsCarStillLiveInWorld(car)"],
+               [], "FLT-16")
+    check_file("Core/TrafficManager.cs",
+               ["derailedAiTrainsets", "UnregisterStalledAmbientEngineer(engineer);"],
+               [], "FLT-16")
 
     return len(errors) == 0, errors
 
