@@ -1810,26 +1810,66 @@ namespace AITraffic.Workers.Paperwork
             return false;
         }
 
+        private static bool HasBackWallClearance(Vector3 deskPoint, Vector3 deskBack, Vector3 deskRight, float requiredBackDist)
+        {
+            float[] heights = { 0.12f, 0.21f, 0.32f };
+            float[] lateralOffsets = { -0.22f, 0.0f, 0.22f, 0.46f };
+            float rayPullback = 0.04f;
+            float rayLen = rayPullback + requiredBackDist;
+
+            for (int h = 0; h < heights.Length; h++)
+            {
+                for (int l = 0; l < lateralOffsets.Length; l++)
+                {
+                    Vector3 origin = deskPoint + Vector3.up * heights[h] + deskRight * lateralOffsets[l] - deskBack * rayPullback;
+                    RaycastHit[] hits = Physics.RaycastAll(origin, deskBack, rayLen, ~0, QueryTriggerInteraction.Ignore);
+                    if (hits == null || hits.Length == 0) continue;
+
+                    for (int i = 0; i < hits.Length; i++)
+                    {
+                        Collider col = hits[i].collider;
+                        if (col == null) continue;
+                        if (col.GetComponentInParent<TrainCar>() != null
+                            || col.GetComponentInParent<ItemBase>() != null
+                            || col.GetComponentInParent<JobOverview>() != null)
+                        {
+                            continue;
+                        }
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
         private static Vector3 FindConsoleDeskPose(PointOnPlane surface)
         {
             // In Derail Valley's station office desk prefab, PointOnPlane (jobBookletSpawnSurface) has:
             //   +X (surface.transform.right)   = desk back / top (toward wall map)
             //   +Z (surface.transform.forward) = desk left (player's left when facing table)
-            // Prioritize the top-left (back-left) corner outside jobBookletSpawnSurface, stepping inward if needed.
+            // Prioritize the top-left (back-left) corner outside jobBookletSpawnSurface, stepping forward/inward if a wall or corkboard blocks the back.
             Vector3[] candidates = new Vector3[]
             {
                 new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.5f + 0.12f),
                 new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.5f - 0.04f),
-                new Vector3(surface.xSize * 0.5f + 0.14f, 0.02f, surface.zSize * 0.5f - 0.16f),
-                new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.25f),
-                new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, 0.04f)
+                new Vector3(surface.xSize * 0.5f + 0.12f, 0.02f, surface.zSize * 0.5f + 0.12f),
+                new Vector3(surface.xSize * 0.5f + 0.12f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f + 0.06f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f,         0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f - 0.06f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f - 0.10f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f,         0.02f, surface.zSize * 0.25f),
+                new Vector3(surface.xSize * 0.5f - 0.06f, 0.02f, surface.zSize * 0.25f),
+                new Vector3(surface.xSize * 0.5f,         0.02f, 0.04f)
             };
 
             float surfaceY = surface.transform.position.y;
             Vector3 deskLeft = surface.transform.forward;
             Vector3 deskBack = surface.transform.right;
+            Vector3 deskRight = -deskLeft;
+            const float requiredBackClearance = 0.20f;
 
-            // Pass 1: Require center + left & back pedestal support points to rest on the desk surface
+            // Pass 1: Require pedestal support on desk surface AND full back-wall/corkboard clearance
             for (int c = 0; c < candidates.Length; c++)
             {
                 Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
@@ -1837,13 +1877,26 @@ namespace AITraffic.Workers.Paperwork
                 Vector3 unusedHit;
                 if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
                     && TryRaycastDeskSurface(worldCand + deskLeft * 0.16f, surfaceY, out unusedHit)
-                    && TryRaycastDeskSurface(worldCand + deskBack * 0.10f, surfaceY, out unusedHit))
+                    && TryRaycastDeskSurface(worldCand + deskBack * 0.14f, surfaceY, out unusedHit)
+                    && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance))
                 {
                     return centerHit + Vector3.up * 0.004f;
                 }
             }
 
-            // Pass 2: Center-only fallback for unusually compact desks
+            // Pass 2: Center-only desk support with full back-wall/corkboard clearance
+            for (int c = 0; c < candidates.Length; c++)
+            {
+                Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
+                Vector3 centerHit;
+                if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
+                    && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance))
+                {
+                    return centerHit + Vector3.up * 0.004f;
+                }
+            }
+
+            // Pass 3: Unobstructed-wall fallback on compact desks
             for (int c = 0; c < candidates.Length; c++)
             {
                 Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
@@ -1854,7 +1907,7 @@ namespace AITraffic.Workers.Paperwork
                 }
             }
 
-            return surface.transform.TransformPoint(new Vector3(surface.xSize * 0.5f + 0.18f, 0.004f, surface.zSize * 0.5f - 0.04f));
+            return surface.transform.TransformPoint(new Vector3(surface.xSize * 0.5f, 0.004f, surface.zSize * 0.5f - 0.04f));
         }
 
         private AudioClip TryFindVanillaButtonClickClip(Vector3 worldPos)
