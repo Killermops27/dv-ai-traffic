@@ -1784,43 +1784,77 @@ namespace AITraffic.Workers.Paperwork
             }
         }
 
+        private static bool TryRaycastDeskSurface(Vector3 worldPoint, float surfaceY, out Vector3 hitPoint)
+        {
+            hitPoint = worldPoint;
+            RaycastHit[] hits = Physics.RaycastAll(worldPoint + Vector3.up * 0.30f, Vector3.down, 0.70f, ~0, QueryTriggerInteraction.Ignore);
+            if (hits == null || hits.Length == 0) return false;
+
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            for (int h = 0; h < hits.Length; h++)
+            {
+                Collider col = hits[h].collider;
+                if (col == null) continue;
+                if (col.GetComponentInParent<TrainCar>() != null
+                    || col.GetComponentInParent<ItemBase>() != null
+                    || col.GetComponentInParent<JobOverview>() != null)
+                {
+                    continue;
+                }
+                if (Mathf.Abs(hits[h].point.y - surfaceY) <= 0.15f)
+                {
+                    hitPoint = hits[h].point;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private static Vector3 FindConsoleDeskPose(PointOnPlane surface)
         {
+            // In Derail Valley's station office desk prefab, PointOnPlane (jobBookletSpawnSurface) has:
+            //   +X (surface.transform.right)   = desk back / top (toward wall map)
+            //   +Z (surface.transform.forward) = desk left (player's left when facing table)
+            // Prioritize the top-left (back-left) corner outside jobBookletSpawnSurface, stepping inward if needed.
             Vector3[] candidates = new Vector3[]
             {
-                new Vector3( surface.xSize * 0.5f + 0.24f, 0.02f,  0.04f),
-                new Vector3(-surface.xSize * 0.5f - 0.24f, 0.02f,  0.04f),
-                new Vector3( surface.xSize * 0.5f + 0.16f, 0.02f,  surface.zSize * 0.5f + 0.14f),
-                new Vector3( 0f,                           0.02f,  surface.zSize * 0.5f + 0.16f),
-                new Vector3( surface.xSize * 0.5f + 0.10f, 0.02f, -surface.zSize * 0.10f)
+                new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.5f + 0.12f),
+                new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.5f - 0.04f),
+                new Vector3(surface.xSize * 0.5f + 0.14f, 0.02f, surface.zSize * 0.5f - 0.16f),
+                new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, surface.zSize * 0.25f),
+                new Vector3(surface.xSize * 0.5f + 0.18f, 0.02f, 0.04f)
             };
 
             float surfaceY = surface.transform.position.y;
+            Vector3 deskLeft = surface.transform.forward;
+            Vector3 deskBack = surface.transform.right;
+
+            // Pass 1: Require center + left & back pedestal support points to rest on the desk surface
             for (int c = 0; c < candidates.Length; c++)
             {
                 Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
-                RaycastHit[] hits = Physics.RaycastAll(worldCand + Vector3.up * 0.30f, Vector3.down, 0.70f, ~0, QueryTriggerInteraction.Ignore);
-                if (hits == null || hits.Length == 0) continue;
-
-                Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
-                for (int h = 0; h < hits.Length; h++)
+                Vector3 centerHit;
+                Vector3 unusedHit;
+                if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
+                    && TryRaycastDeskSurface(worldCand + deskLeft * 0.16f, surfaceY, out unusedHit)
+                    && TryRaycastDeskSurface(worldCand + deskBack * 0.10f, surfaceY, out unusedHit))
                 {
-                    Collider col = hits[h].collider;
-                    if (col == null) continue;
-                    if (col.GetComponentInParent<TrainCar>() != null
-                        || col.GetComponentInParent<ItemBase>() != null
-                        || col.GetComponentInParent<JobOverview>() != null)
-                    {
-                        continue;
-                    }
-                    if (Mathf.Abs(hits[h].point.y - surfaceY) <= 0.15f)
-                    {
-                        return hits[h].point + Vector3.up * 0.004f;
-                    }
+                    return centerHit + Vector3.up * 0.004f;
                 }
             }
 
-            return surface.transform.TransformPoint(new Vector3(surface.xSize * 0.5f + 0.12f, 0.004f, 0.04f));
+            // Pass 2: Center-only fallback for unusually compact desks
+            for (int c = 0; c < candidates.Length; c++)
+            {
+                Vector3 worldCand = surface.transform.TransformPoint(candidates[c]);
+                Vector3 centerHit;
+                if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit))
+                {
+                    return centerHit + Vector3.up * 0.004f;
+                }
+            }
+
+            return surface.transform.TransformPoint(new Vector3(surface.xSize * 0.5f + 0.18f, 0.004f, surface.zSize * 0.5f - 0.04f));
         }
 
         private AudioClip TryFindVanillaButtonClickClip(Vector3 worldPos)
@@ -1855,7 +1889,7 @@ namespace AITraffic.Workers.Paperwork
             consoleRoot.SetActive(false);
             consoleRoot.transform.SetParent(surface.transform, false);
             consoleRoot.transform.position = worldPos;
-            consoleRoot.transform.rotation = surface.transform.rotation;
+            consoleRoot.transform.rotation = surface.transform.rotation * Quaternion.Euler(0f, 90f, 0f);
 
             int interactableLayer = LayerMask.NameToLayer("Interactable");
             if (interactableLayer < 0) interactableLayer = 13;
