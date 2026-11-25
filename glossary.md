@@ -200,6 +200,9 @@ Paused AI driving state entered upon **Player Takeover**, where the AI yields ph
 ### Corridor Hold
 Waiting at a **Passing Loop** or multi-track boundary because the single-track corridor ahead is claimed by a **Corridor Token** or occupied by conflicting traffic.
 
+### Cut Handbrake
+The single mechanical handbrake applied to the **front car** of a **Wagon Cut** or **Consist** whenever it is secured (parking, holding, **Locomotive Run-Around**, or **Set-Out**). Exactly one per cut/consist; **Emergency Stop** is the sole permitted multi-car exception.
+
 ### Locomotive Run-Around
 Multi-stage turnaround maneuver where the **Head-End Traction Set** uncouples, traverses an unoccupied parallel loop around its **Wagon Cut**, recouples to the opposite end, recharges the brake pipe, and departs pulling forward.
 
@@ -225,7 +228,7 @@ Single-switch forward/reverse pull-out maneuver used to exit a **Stub Track** or
 Clean automatic return of 100% manual control, lighting, and non-immune vehicle status to the player upon verified **Terminus Stop** at the final destination.
 
 ### Terminus Stop
-Final verified arrival state at a destination track (stationary >= 2.0 s with rear bogie clear on the destination track), with brakes and handbrakes secured and zero further AI control writes.
+Final verified arrival state at a destination track (stationary >= 2.0 s with rear bogie clear on the destination track), with brakes and a single handbrake secured and zero further AI control writes.
 
 ### Waypoint Dwell
 Intermediate stop at a station between **Itinerary Legs**, either for a configured timer or an indefinite hold awaiting player resume via Comms Radio **In-Flight Commands**.
@@ -350,7 +353,7 @@ Physical, pickable/pocketable paper dispatch document printed into the **3D Disp
 Reserved strictly for vanilla Derail Valley procedural station jobs (never used for **Haul Tasks**).
 
 ### Set-Out
-Intermediate **Itinerary Leg** operation in which a **Worker Train** enters a **Double-Ended Track**, secures handbrakes on a trailing **Wagon Cut**, uncouples it clear of switches, verifies retained brake pipe pressure, and continues with the remaining cars.
+Intermediate **Itinerary Leg** operation in which a **Worker Train** enters a **Double-Ended Track**, secures a single handbrake on a trailing **Wagon Cut**, uncouples it clear of switches, verifies retained brake pipe pressure, and continues with the remaining cars.
 
 ### Station Wake-Up
 Track-aware activation of destination station job spawning as a **Worker Train** approaches (~1,200 m), while protecting tracks occupied by AI equipment from vanilla cleanup.

@@ -2546,7 +2546,6 @@ namespace AITraffic.Workers
                 if (controls.DynamicBrake != null) controls.DynamicBrake.Set(0.0f);
                 if (controls.Brake != null) controls.Brake.Set(1.0f);
                 if (controls.IndependentBrake != null) controls.IndependentBrake.Set(1.0f);
-                if (controls.Handbrake != null) controls.Handbrake.Set(1.0f);
                 if (controls.Reverser != null) controls.Reverser.Set(0.5f);
                 if (controls.Starter != null) controls.Starter.Set(0.0f);
                 if (controls.PowerOff != null) controls.PowerOff.Set(1.0f);
@@ -2555,10 +2554,7 @@ namespace AITraffic.Workers
                 if (controls.CabLight != null) controls.CabLight.Set(0.0f);
                 if (controls.Wipers != null) controls.Wipers.Set(0.0f);
             }
-            if (loco.brakeSystem != null)
-            {
-                loco.brakeSystem.SetHandbrakePosition(1.0f, true);
-            }
+            // CRITICAL INVARIANT [WRK-14] (D6): helpers get NO handbrake — the Lead Locomotive's single brake is the one-and-only consist brake.
         }
 
         public void CancelTask(HaulTask task)
@@ -2636,7 +2632,7 @@ namespace AITraffic.Workers
                         }
                         leftUncoupledWagons = remEng.AbortTurnaroundForCancel();
                         if (remEng.AbortSetOutForCancel()) leftUncoupledWagons = true;
-                        remEng.EmergencyStop();
+                        remEng.EmergencyStop(false);
                         remEng.ShutdownEngine();
                         TrafficManager.Instance.UnregisterEngineer(remEng);
                         UnityEngine.Object.Destroy(remEng);
@@ -2670,7 +2666,7 @@ namespace AITraffic.Workers
                 CompletedTasks.Add(task);
                 ItinerarySheet.NotifyTaskFinished(task, false);
 
-                string wagonNote = leftUncoupledWagons ? " Parked wagons remain secured with handbrakes." : string.Empty;
+                string wagonNote = leftUncoupledWagons ? " Parked wagon remains secured with a handbrake." : string.Empty;
                 if (refund > 0.0)
                 {
                     ShowToast(string.Format("Worker Task cancelled. Refunded ${0:N0} to wallet. Control returned to player.{1}", refund, wagonNote));

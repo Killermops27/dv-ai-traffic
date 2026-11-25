@@ -10074,6 +10074,18 @@ namespace AITraffic.Driver
 				{
 					_trainCar.brakeSystem.SetHandbrakePosition(1f, true);
 				}
+				// CRITICAL INVARIANT [WRK-14] (D3/D4): only a genuine Emergency Stop may exceed one handbrake; Hold-at-Next-Loop stays lead-only.
+				if (_isEmergencyStop && _trainCar != null && _trainCar.trainset != null && _trainCar.trainset.cars != null)
+				{
+					for (int i = 0; i < _trainCar.trainset.cars.Count; i++)
+					{
+						TrainCar ec = _trainCar.trainset.cars[i];
+						if (ec != null && ec.brakeSystem != null)
+						{
+							ec.brakeSystem.SetHandbrakePosition(1f, true);
+						}
+					}
+				}
 			}
 			else if (_controlsOverrider.Handbrake != null && State != EngineState.TerminusStop && !IsSetOutActive && _yieldReverseStage != YieldReverseStage.SecuredInPassingLoop && _runAroundStage != RunAroundStage.SecureConsist && _runAroundStage != RunAroundStage.UncoupleLocomotive)
 			{
@@ -10236,6 +10248,7 @@ namespace AITraffic.Driver
 					_controlsOverrider.PowerOff.Set(1f);
 				}
 			}
+			// CRITICAL INVARIANT [WRK-14]: exactly ONE handbrake per consist — the lead loco only (never a per-car sweep).
 			if (_trainCar.brakeSystem != null)
 			{
 				_trainCar.brakeSystem.SetHandbrakePosition(1f);
@@ -10261,10 +10274,6 @@ namespace AITraffic.Driver
 					{
 						controlsOverrider.IndependentBrake.Set(1f);
 					}
-					if (controlsOverrider.Handbrake != null)
-					{
-						controlsOverrider.Handbrake.Set(1f);
-					}
 					if (controlsOverrider.Reverser != null)
 					{
 						controlsOverrider.Reverser.Set(0.5f);
@@ -10289,10 +10298,6 @@ namespace AITraffic.Driver
 					{
 						controlsOverrider.PowerOff.Set(1f);
 					}
-				}
-				if (car != null && car != _trainCar && car.brakeSystem != null)
-				{
-					car.brakeSystem.SetHandbrakePosition(1f);
 				}
 			}
 		}
@@ -10345,7 +10350,7 @@ namespace AITraffic.Driver
 		}
 
 		// CRITICAL INVARIANT [WRK-08]: EmergencyStop respects [AIE-03] while moving (>= 0.2 km/h) and clamps all 3 brakes once stopped
-		public void EmergencyStop()
+		public void EmergencyStop(bool secureAllCars = true)
 		{
 			_isEmergencyStop = true;
 			_holdAtNextLoopRequested = false;
@@ -10383,6 +10388,19 @@ namespace AITraffic.Driver
 			{
 				_trainCar.brakeSystem.SetHandbrakePosition(1f, true);
 			}
+			// CRITICAL INVARIANT [WRK-14] (D3/D5): ONLY a genuine Emergency Stop may exceed one handbrake. When secureAllCars,
+			// every car is mechanically braked; Resume() must release them all (via ReleaseAllConsistHandbrakes).
+			if (secureAllCars && isStopped && _trainCar != null && _trainCar.trainset != null && _trainCar.trainset.cars != null)
+			{
+				for (int i = 0; i < _trainCar.trainset.cars.Count; i++)
+				{
+					TrainCar ec = _trainCar.trainset.cars[i];
+					if (ec != null && ec.brakeSystem != null)
+					{
+						ec.brakeSystem.SetHandbrakePosition(1f, true);
+					}
+				}
+			}
 		}
 
 		public void EmergencyBrake()
@@ -10411,6 +10429,11 @@ namespace AITraffic.Driver
 				_workerAltCandidatesReady = false;
 			}
 			AuditWorkerApproachCongestion(0f);
+			// CRITICAL INVARIANT [WRK-14] (D7): an E-stop braked every car — release them all exactly once before clearing the latch.
+			if (_isEmergencyStop)
+			{
+				ReleaseAllConsistHandbrakes();
+			}
 			_isEmergencyStop = false;
 			_holdAtNextLoopRequested = false;
 			_isHoldingAtLoop = false;
@@ -12198,9 +12221,10 @@ namespace AITraffic.Driver
 			bool hadUncoupledParkedCut = (_runAroundStage != RunAroundStage.None && _runAroundUncoupled && _runAroundParkedCars.Count > 0);
 			if (hadUncoupledParkedCut)
 			{
-				for (int i = 0; i < _runAroundParkedCars.Count; i++)
+				// CRITICAL INVARIANT [WRK-14]: the already-separated cut carries exactly ONE handbrake — front wagon (index [0]).
+				if (_runAroundParkedCars.Count > 0)
 				{
-					var c = _runAroundParkedCars[i];
+					var c = _runAroundParkedCars[0];
 					if (c != null && c.brakeSystem != null)
 					{
 						c.brakeSystem.SetHandbrakePosition(1f, true);
@@ -13105,9 +13129,10 @@ namespace AITraffic.Driver
 					// Only apply parked-wagon handbrakes once completely stationary (< 0.2 km/h)
 					if (CurrentSpeedKmh < 0.2f)
 					{
-						for (int i = 0; i < _runAroundParkedCars.Count; i++)
+						// CRITICAL INVARIANT [WRK-14]: exactly ONE handbrake per cut — the front wagon (index [0]) only.
+						if (_runAroundParkedCars.Count > 0)
 						{
-							var w = _runAroundParkedCars[i];
+							var w = _runAroundParkedCars[0];
 							if (w != null && w.brakeSystem != null)
 							{
 								w.brakeSystem.SetHandbrakePosition(1f, true);
@@ -13130,9 +13155,10 @@ namespace AITraffic.Driver
 					ApplyTurnaroundDriveControl(_runAroundInitialPullingReverser, 0f, dt, false);
 					if (CurrentSpeedKmh >= 0.2f) break;
 
-					for (int i = 0; i < _runAroundParkedCars.Count; i++)
+					// CRITICAL INVARIANT [WRK-14]: re-assert exactly ONE handbrake — front wagon (index [0]).
+					if (_runAroundParkedCars.Count > 0)
 					{
-						var w = _runAroundParkedCars[i];
+						var w = _runAroundParkedCars[0];
 						if (w != null && w.brakeSystem != null) w.brakeSystem.SetHandbrakePosition(1f, true);
 					}
 
@@ -14153,20 +14179,18 @@ namespace AITraffic.Driver
 
 		private static void ApplyHandbrakesToCars(IList<TrainCar> cars, float position)
 		{
-			if (cars == null) return;
-			for (int i = 0; i < cars.Count; i++)
+			// CRITICAL INVARIANT [WRK-14]: exactly ONE handbrake per cut — the front car (index [0]) only, never a per-car sweep.
+			if (cars == null || cars.Count == 0) return;
+			TrainCar c = cars[0];
+			if (c == null) return;
+			if (c.brakeSystem != null)
 			{
-				TrainCar c = cars[i];
-				if (c == null) continue;
-				if (c.brakeSystem != null)
-				{
-					c.brakeSystem.SetHandbrakePosition(position, true);
-				}
-				BaseControlsOverrider ctrl = (c.SimController != null) ? c.SimController.controlsOverrider : c.GetComponent<BaseControlsOverrider>();
-				if (ctrl != null && ctrl.Handbrake != null)
-				{
-					ctrl.Handbrake.Set(position);
-				}
+				c.brakeSystem.SetHandbrakePosition(position, true);
+			}
+			BaseControlsOverrider ctrl = (c.SimController != null) ? c.SimController.controlsOverrider : c.GetComponent<BaseControlsOverrider>();
+			if (ctrl != null && ctrl.Handbrake != null)
+			{
+				ctrl.Handbrake.Set(position);
 			}
 		}
 
@@ -14227,7 +14251,7 @@ namespace AITraffic.Driver
 						ResetWorkerBlockedAlertState(0f);
 					}
 
-					// Runaway prevention: 100% mechanical handbrakes on all dropped cars BEFORE releasing coupler
+					// Runaway prevention: one mechanical handbrake (front dropped car) BEFORE releasing coupler
 					ApplyHandbrakesToCars(_setOutDroppedCars, 1f);
 					_setOutStageTimer += dt;
 					if (_setOutStageTimer >= 1.0f)
