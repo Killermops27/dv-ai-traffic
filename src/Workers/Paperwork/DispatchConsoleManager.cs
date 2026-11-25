@@ -85,6 +85,7 @@ namespace AITraffic.Workers.Paperwork
         private sealed class StationConsoleInstance
         {
             public StationController Station;
+            public PointOnPlane Surface;
             public GameObject RootGo;
             public Transform ConsoleTransform;
             public Transform OutputTrayAnchor;
@@ -93,6 +94,7 @@ namespace AITraffic.Workers.Paperwork
             public Texture2D ScreenTexture;
             public Material AllValleyButtonMat;
             public Material PrintButtonMat;
+            public bool HasVerifiedDeskSurface;
             public readonly List<DispatchConsoleButtonTrigger> Triggers = new List<DispatchConsoleButtonTrigger>();
         }
 
@@ -207,8 +209,8 @@ namespace AITraffic.Workers.Paperwork
             _deskScanTimer -= deltaTime;
             if (_deskScanTimer <= 0f)
             {
-                _deskScanTimer = 5.0f;
                 EnsureConsolesSpawned();
+                _deskScanTimer = HasNearbyUnverifiedConsole() ? 1.0f : 5.0f;
             }
 
             _proximityScanTimer -= deltaTime;
@@ -354,6 +356,10 @@ namespace AITraffic.Workers.Paperwork
         private void ActivateConsole(StationConsoleInstance console, TrainCar preferredLoco = null)
         {
             if (console == null) return;
+            if (!console.HasVerifiedDeskSurface)
+            {
+                TryReseatConsoleOnDesk(console);
+            }
             StationConsoleInstance prev = _activeConsole;
             _activeConsole = console;
             _openedFromStation = console.Station;
@@ -1771,9 +1777,28 @@ namespace AITraffic.Workers.Paperwork
             catch { }
         }
 
+        private bool HasNearbyUnverifiedConsole()
+        {
+            if (PlayerManager.PlayerTransform == null) return false;
+            Vector3 playerPos = PlayerManager.PlayerTransform.position;
+            foreach (var kvp in _spawnedConsoles)
+            {
+                StationConsoleInstance inst = kvp.Value;
+                if (inst == null || inst.RootGo == null || inst.ConsoleTransform == null || inst.HasVerifiedDeskSurface) continue;
+                if ((inst.ConsoleTransform.position - playerPos).sqrMagnitude <= 250f * 250f)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private void EnsureConsolesSpawned()
         {
             if (StationController.allStations == null || s_jobBookletSpawnSurfaceField == null) return;
+
+            bool hasPlayer = PlayerManager.PlayerTransform != null;
+            Vector3 playerPos = hasPlayer ? PlayerManager.PlayerTransform.position : Vector3.zero;
 
             for (int i = 0; i < StationController.allStations.Count; i++)
             {
@@ -1783,7 +1808,15 @@ namespace AITraffic.Workers.Paperwork
                 StationConsoleInstance existing;
                 if (_spawnedConsoles.TryGetValue(station, out existing))
                 {
-                    if (existing != null && existing.RootGo != null) continue;
+                    if (existing != null && existing.RootGo != null)
+                    {
+                        if (!existing.HasVerifiedDeskSurface
+                            && (!hasPlayer || existing.ConsoleTransform == null || (existing.ConsoleTransform.position - playerPos).sqrMagnitude <= 250f * 250f))
+                        {
+                            TryReseatConsoleOnDesk(existing);
+                        }
+                        continue;
+                    }
                     if (existing != null)
                     {
                         if (existing.ScreenTexture != null) UnityEngine.Object.Destroy(existing.ScreenTexture);
@@ -1803,24 +1836,117 @@ namespace AITraffic.Workers.Paperwork
             }
         }
 
+        private void TryReseatConsoleOnDesk(StationConsoleInstance console)
+        {
+            if (console == null || console.RootGo == null || console.Station == null) return;
+            PointOnPlane surface = console.Surface ?? (s_jobBookletSpawnSurfaceField != null ? s_jobBookletSpawnSurfaceField.GetValue(console.Station) as PointOnPlane : null);
+            if (surface == null || !surface.gameObject.activeInHierarchy) return;
+            console.Surface = surface;
+
+            SavedSurfaceBounds origBounds;
+            if (!_originalSurfaceBounds.TryGetValue(surface, out origBounds))
+            {
+                origBounds = new SavedSurfaceBounds
+                {
+                    OriginalLocalPosition = surface.transform.localPosition,
+                    OriginalXSize = surface.xSize,
+                    OriginalZSize = surface.zSize
+                };
+                _originalSurfaceBounds[surface] = origBounds;
+            }
+            else
+            {
+                surface.transform.localPosition = origBounds.OriginalLocalPosition;
+                surface.xSize = origBounds.OriginalXSize;
+                surface.zSize = origBounds.OriginalZSize;
+            }
+
+            float unitLeftZ;
+            bool verifiedDeskSurface;
+            Vector3 worldPos = FindConsoleDeskPose(surface, origBounds, out unitLeftZ, out verifiedDeskSurface);
+            if (verifiedDeskSurface)
+            {
+                console.RootGo.transform.position = worldPos;
+                console.RootGo.transform.rotation = ResolveDeskConsoleRotation(surface);
+                console.HasVerifiedDeskSurface = true;
+            }
+
+            float reservedBoundaryZ = ReserveBookletSurfaceStrip(surface, origBounds, unitLeftZ);
+            RelocateOverlappingBooklets(console.Station, surface, origBounds, reservedBoundaryZ);
+        }
+
+        private static Quaternion ResolveDeskConsoleRotation(PointOnPlane surface)
+        {
+            Vector3 deskBack = Vector3.ProjectOnPlane(surface.transform.right, Vector3.up);
+            if (deskBack.sqrMagnitude > 0.0001f)
+            {
+                return Quaternion.LookRotation(deskBack.normalized, Vector3.up);
+            }
+            return surface.transform.rotation * Quaternion.Euler(0f, 90f, 0f);
+        }
+
+        private static bool IsIgnoredDeskProbeCollider(Collider col)
+        {
+            if (col == null) return true;
+            if (col is CharacterController) return true;
+            if (PlayerManager.PlayerTransform != null && col.transform.IsChildOf(PlayerManager.PlayerTransform)) return true;
+            if (col.GetComponentInParent<TrainCar>() != null
+                || col.GetComponentInParent<ItemBase>() != null
+                || col.GetComponentInParent<JobOverview>() != null
+                || col.GetComponentInParent<ItinerarySheet>() != null)
+            {
+                return true;
+            }
+
+            Transform t = col.transform;
+            while (t != null)
+            {
+                if (t.name.StartsWith("AITraffic_DispatchConsole_", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+                t = t.parent;
+            }
+            return false;
+        }
+
         private static bool TryRaycastDeskSurface(Vector3 worldPoint, float surfaceY, out Vector3 hitPoint)
         {
             hitPoint = worldPoint;
-            RaycastHit[] hits = Physics.RaycastAll(worldPoint + Vector3.up * 0.30f, Vector3.down, 0.70f, ~0, QueryTriggerInteraction.Ignore);
+            RaycastHit[] hits = Physics.RaycastAll(worldPoint + Vector3.up * 0.35f, Vector3.down, 0.90f, ~0, QueryTriggerInteraction.Ignore);
             if (hits == null || hits.Length == 0) return false;
 
             Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
             for (int h = 0; h < hits.Length; h++)
             {
                 Collider col = hits[h].collider;
-                if (col == null) continue;
-                if (col.GetComponentInParent<TrainCar>() != null
-                    || col.GetComponentInParent<ItemBase>() != null
-                    || col.GetComponentInParent<JobOverview>() != null)
+                if (IsIgnoredDeskProbeCollider(col)) continue;
+                if (hits[h].normal.y < 0.90f) continue;
+
+                float hitY = hits[h].point.y;
+                if (hitY <= surfaceY + 0.12f && hitY >= surfaceY - 0.50f)
                 {
-                    continue;
+                    hitPoint = hits[h].point;
+                    return true;
                 }
-                if (Mathf.Abs(hits[h].point.y - surfaceY) <= 0.15f)
+            }
+            return false;
+        }
+
+        private static bool TryRaycastDeskAtTableHeight(Vector3 worldPoint, float tableTopY, out Vector3 hitPoint)
+        {
+            hitPoint = worldPoint;
+            RaycastHit[] hits = Physics.RaycastAll(new Vector3(worldPoint.x, tableTopY + 0.20f, worldPoint.z), Vector3.down, 0.35f, ~0, QueryTriggerInteraction.Ignore);
+            if (hits == null || hits.Length == 0) return false;
+
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            for (int h = 0; h < hits.Length; h++)
+            {
+                Collider col = hits[h].collider;
+                if (IsIgnoredDeskProbeCollider(col)) continue;
+                if (hits[h].normal.y < 0.90f) continue;
+
+                if (Mathf.Abs(hits[h].point.y - tableTopY) <= 0.03f)
                 {
                     hitPoint = hits[h].point;
                     return true;
@@ -1836,11 +1962,7 @@ namespace AITraffic.Workers.Paperwork
 
             for (int i = 0; i < hits.Length; i++)
             {
-                Collider col = hits[i].collider;
-                if (col == null) continue;
-                if (col.GetComponentInParent<TrainCar>() != null
-                    || col.GetComponentInParent<ItemBase>() != null
-                    || col.GetComponentInParent<JobOverview>() != null)
+                if (IsIgnoredDeskProbeCollider(hits[i].collider))
                 {
                     continue;
                 }
@@ -1855,103 +1977,252 @@ namespace AITraffic.Workers.Paperwork
             float pullback = 0.04f;
             float castDist = pullback + requiredBackDist;
 
-            // 1. Low-profile desk-flush console volume (x: [-0.21, +0.21], y: [0.01, 0.155])
-            Vector3 consoleCenter = deskPoint + Vector3.up * 0.082f - deskBack * pullback;
-            Vector3 consoleHalfExtents = new Vector3(ConsoleWidthMeters * 0.5f, 0.072f, 0.01f);
+            // 1. Low-profile desk-flush console volume (x: [-0.21, +0.21], y: [0.02, 0.155])
+            Vector3 consoleCenter = deskPoint + Vector3.up * 0.088f - deskBack * pullback;
+            Vector3 consoleHalfExtents = new Vector3(ConsoleWidthMeters * 0.5f, 0.068f, 0.01f);
             if (!IsWallClearAlongBox(consoleCenter, consoleHalfExtents, deskBack, orientation, castDist))
             {
                 return false;
             }
 
-            // 2. Flush tabletop Output Tray volume (x: [+0.23, +0.47], y: [0.005, 0.035])
-            Vector3 trayCenter = deskPoint + deskRight * 0.35f + Vector3.up * 0.020f - deskBack * pullback;
-            Vector3 trayHalfExtents = new Vector3(OutputTrayWidthMeters * 0.5f, 0.015f, 0.01f);
+            // 2. Flush tabletop Output Tray volume (x: [+0.23, +0.47], y: [0.02, 0.045])
+            Vector3 trayCenter = deskPoint + deskRight * 0.35f + Vector3.up * 0.032f - deskBack * pullback;
+            Vector3 trayHalfExtents = new Vector3(OutputTrayWidthMeters * 0.5f, 0.012f, 0.01f);
             return IsWallClearAlongBox(trayCenter, trayHalfExtents, deskBack, orientation, castDist);
         }
 
-        private static Vector3 FindConsoleDeskPose(PointOnPlane surface, SavedSurfaceBounds origBounds, out float unitLeftZ)
+        private static bool HasConsoleVolumeClearance(Vector3 deskPoint, Vector3 deskBack, Vector3 deskRight)
+        {
+            Quaternion orientation = Quaternion.LookRotation(deskBack, Vector3.up);
+            Vector3 consoleCenter = deskPoint + Vector3.up * 0.085f;
+            Vector3 consoleHalf = new Vector3(ConsoleWidthMeters * 0.5f - 0.01f, 0.065f, 0.14f);
+            Collider[] hits = Physics.OverlapBox(consoleCenter, consoleHalf, orientation, ~0, QueryTriggerInteraction.Ignore);
+            if (hits != null)
+            {
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    if (!IsIgnoredDeskProbeCollider(hits[i])) return false;
+                }
+            }
+
+            Vector3 trayCenter = deskPoint + deskRight * 0.35f + Vector3.up * 0.030f;
+            Vector3 trayHalf = new Vector3(OutputTrayWidthMeters * 0.5f - 0.01f, 0.010f, OutputTrayDepthMeters * 0.5f - 0.01f);
+            hits = Physics.OverlapBox(trayCenter, trayHalf, orientation, ~0, QueryTriggerInteraction.Ignore);
+            if (hits != null)
+            {
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    if (!IsIgnoredDeskProbeCollider(hits[i])) return false;
+                }
+            }
+            return true;
+        }
+
+        private static Vector3 FindConsoleDeskPose(PointOnPlane surface, SavedSurfaceBounds origBounds, out float unitLeftZ, out bool verifiedDeskSurface)
         {
             // In Derail Valley's station office desk prefab, PointOnPlane (jobBookletSpawnSurface) has:
             //   +X (surface.transform.right)   = desk back / top (toward wall map)
             //   +Z (surface.transform.forward) = desk left (player's left when facing table)
-            // Place the desk-flush console + side-by-side Output Tray on the left side of the table, seated at y = 0.
+            // Probe past jobBookletSpawnSurface's inset left edge onto the physical desk collider so the
+            // desk-flush console sits at tableTopY on the far left-hand side of the table.
             float halfX = origBounds.OriginalXSize * 0.5f;
             float halfZ = origBounds.OriginalZSize * 0.5f;
             unitLeftZ = halfZ - 0.21f;
 
-            float[] xCandidates = new float[]
+            Vector3 surfaceOrigin = surface.transform.position;
+            float surfaceY = surfaceOrigin.y;
+            Vector3 deskLeft = Vector3.ProjectOnPlane(surface.transform.forward, Vector3.up);
+            if (deskLeft.sqrMagnitude < 0.0001f) deskLeft = surface.transform.forward;
+            deskLeft.Normalize();
+
+            Vector3 deskBack = Vector3.ProjectOnPlane(surface.transform.right, Vector3.up);
+            if (deskBack.sqrMagnitude < 0.0001f) deskBack = surface.transform.right;
+            deskBack.Normalize();
+
+            Vector3 deskRight = -deskLeft;
+            float scaleZ = Mathf.Abs(surface.transform.lossyScale.z);
+            float invScaleZ = scaleZ > 0.01f ? (1.0f / scaleZ) : 1.0f;
+
+            // Step 1: Locate physical tabletop Y under jobBookletSpawnSurface (handles floating PointOnPlane > 0.15m)
+            bool hasTableTop = false;
+            float tableTopY = surfaceY;
+            Vector3[] tableSeedOffsets = new Vector3[]
             {
-                halfX - 0.16f,
-                halfX - 0.20f,
-                halfX - 0.12f,
-                halfX - 0.24f,
-                0.0f
+                Vector3.zero,
+                -deskBack * Mathf.Min(0.15f, halfX * 0.35f),
+                deskLeft * Mathf.Min(0.20f, halfZ * 0.40f),
+                deskRight * Mathf.Min(0.20f, halfZ * 0.40f),
+                deskBack * Mathf.Min(0.15f, halfX * 0.35f)
             };
+            for (int i = 0; i < tableSeedOffsets.Length; i++)
+            {
+                Vector3 seedHit;
+                if (TryRaycastDeskSurface(surfaceOrigin + tableSeedOffsets[i], surfaceY, out seedHit))
+                {
+                    tableTopY = seedHit.y;
+                    hasTableTop = true;
+                    break;
+                }
+            }
+
+            if (!hasTableTop)
+            {
+                verifiedDeskSurface = false;
+                return surface.transform.TransformPoint(new Vector3(Mathf.Max(-halfX + 0.16f, halfX - 0.18f), 0.001f, unitLeftZ));
+            }
+
+            verifiedDeskSurface = true;
+            Vector3 unusedHit;
+
+            // Step 2: Walk outward along deskLeft (+Z) to locate the true physical left edge of the table
+            float maxTableLeftOffset = halfZ;
+            float maxLeftScan = halfZ + 1.20f;
+            float lastHitLeft = 0.0f;
+            bool foundLeftWalk = false;
+            for (float zProbe = 0.0f; zProbe <= maxLeftScan; zProbe += 0.025f)
+            {
+                if (TryRaycastDeskAtTableHeight(surfaceOrigin + deskLeft * zProbe, tableTopY, out unusedHit))
+                {
+                    lastHitLeft = zProbe;
+                    foundLeftWalk = true;
+                }
+                else if (foundLeftWalk)
+                {
+                    break;
+                }
+            }
+            if (foundLeftWalk)
+            {
+                maxTableLeftOffset = lastHitLeft;
+            }
+
+            float idealLeftCenterZ = maxTableLeftOffset - (ConsoleWidthMeters * 0.5f + 0.02f);
+
+            // Step 3: Walk backward along deskBack (+X) near idealLeftCenterZ to find the physical back edge
+            float maxTableBackOffset = halfX;
+            float maxBackScan = halfX + 0.60f;
+            float lastHitBack = 0.0f;
+            bool foundBackWalk = false;
+            Vector3 backProbeLineBase = surfaceOrigin + deskLeft * idealLeftCenterZ;
+            for (float xProbe = 0.0f; xProbe <= maxBackScan; xProbe += 0.025f)
+            {
+                if (TryRaycastDeskAtTableHeight(backProbeLineBase + deskBack * xProbe, tableTopY, out unusedHit))
+                {
+                    lastHitBack = xProbe;
+                    foundBackWalk = true;
+                }
+                else if (foundBackWalk)
+                {
+                    break;
+                }
+            }
+            if (foundBackWalk)
+            {
+                maxTableBackOffset = lastHitBack;
+            }
+
             float[] zCandidates = new float[]
             {
-                halfZ - 0.21f,
-                halfZ - 0.14f,
-                halfZ - 0.26f
+                idealLeftCenterZ,
+                idealLeftCenterZ - 0.03f,
+                idealLeftCenterZ - 0.06f,
+                idealLeftCenterZ - 0.09f,
+                idealLeftCenterZ - 0.12f,
+                idealLeftCenterZ - 0.16f,
+                idealLeftCenterZ - 0.22f,
+                halfZ - 0.21f
+            };
+            float[] xCandidates = new float[]
+            {
+                maxTableBackOffset - 0.17f,
+                maxTableBackOffset - 0.21f,
+                maxTableBackOffset - 0.25f,
+                maxTableBackOffset - 0.30f,
+                halfX - 0.18f,
+                0.0f,
+                -0.10f
             };
 
-            float surfaceY = surface.transform.position.y;
-            Vector3 deskLeft = surface.transform.forward;
-            Vector3 deskBack = surface.transform.right;
-            Vector3 deskRight = -deskLeft;
             const float requiredBackClearance = 0.19f;
+            Vector3 tableAnchor = new Vector3(surfaceOrigin.x, tableTopY, surfaceOrigin.z);
 
-            // Pass 1: Require full tabletop support under console + flush tray AND back-wall clearance
+            // Pass 1: Full console + tray tabletop footprint, back-wall clearance, and volume clearance
             for (int zi = 0; zi < zCandidates.Length; zi++)
             {
                 for (int xi = 0; xi < xCandidates.Length; xi++)
                 {
-                    Vector3 worldCand = surface.transform.TransformPoint(new Vector3(xCandidates[xi], 0.02f, zCandidates[zi]));
+                    Vector3 worldCand = tableAnchor + deskBack * xCandidates[xi] + deskLeft * zCandidates[zi];
                     Vector3 centerHit;
-                    Vector3 unusedHit;
-                    if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
-                        && TryRaycastDeskSurface(worldCand + deskLeft * 0.19f, surfaceY, out unusedHit)
-                        && TryRaycastDeskSurface(worldCand + deskRight * 0.44f, surfaceY, out unusedHit)
-                        && TryRaycastDeskSurface(worldCand + deskBack * 0.14f, surfaceY, out unusedHit)
-                        && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance))
+                    if (TryRaycastDeskAtTableHeight(worldCand, tableTopY, out centerHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskLeft * 0.19f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskRight * 0.45f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskBack * 0.13f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand - deskBack * 0.13f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskRight * 0.35f + deskBack * 0.13f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskRight * 0.35f - deskBack * 0.13f, tableTopY, out unusedHit)
+                        && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance)
+                        && HasConsoleVolumeClearance(centerHit, deskBack, deskRight))
                     {
-                        unitLeftZ = zCandidates[zi];
+                        unitLeftZ = zCandidates[zi] * invScaleZ;
                         return centerHit + Vector3.up * 0.001f;
                     }
                 }
             }
 
-            // Pass 2: Center-only desk support with back-wall clearance
+            // Pass 2: Full tabletop footprint + volume clearance (no extra back-wall buffer)
             for (int zi = 0; zi < zCandidates.Length; zi++)
             {
                 for (int xi = 0; xi < xCandidates.Length; xi++)
                 {
-                    Vector3 worldCand = surface.transform.TransformPoint(new Vector3(xCandidates[xi], 0.02f, zCandidates[zi]));
+                    Vector3 worldCand = tableAnchor + deskBack * xCandidates[xi] + deskLeft * zCandidates[zi];
                     Vector3 centerHit;
-                    if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit)
-                        && HasBackWallClearance(centerHit, deskBack, deskRight, requiredBackClearance))
+                    if (TryRaycastDeskAtTableHeight(worldCand, tableTopY, out centerHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskLeft * 0.19f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskRight * 0.45f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskBack * 0.13f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand - deskBack * 0.13f, tableTopY, out unusedHit)
+                        && HasConsoleVolumeClearance(centerHit, deskBack, deskRight))
                     {
-                        unitLeftZ = zCandidates[zi];
+                        unitLeftZ = zCandidates[zi] * invScaleZ;
                         return centerHit + Vector3.up * 0.001f;
                     }
                 }
             }
 
-            // Pass 3: Compact desk fallback
+            // Pass 3: Core console + tray horizontal span support at tableTopY
             for (int zi = 0; zi < zCandidates.Length; zi++)
             {
                 for (int xi = 0; xi < xCandidates.Length; xi++)
                 {
-                    Vector3 worldCand = surface.transform.TransformPoint(new Vector3(xCandidates[xi], 0.02f, zCandidates[zi]));
+                    Vector3 worldCand = tableAnchor + deskBack * xCandidates[xi] + deskLeft * zCandidates[zi];
                     Vector3 centerHit;
-                    if (TryRaycastDeskSurface(worldCand, surfaceY, out centerHit))
+                    if (TryRaycastDeskAtTableHeight(worldCand, tableTopY, out centerHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskLeft * 0.19f, tableTopY, out unusedHit)
+                        && TryRaycastDeskAtTableHeight(worldCand + deskRight * 0.45f, tableTopY, out unusedHit))
                     {
-                        unitLeftZ = zCandidates[zi];
+                        unitLeftZ = zCandidates[zi] * invScaleZ;
                         return centerHit + Vector3.up * 0.001f;
                     }
                 }
             }
 
-            return surface.transform.TransformPoint(new Vector3(Mathf.Max(-halfX + 0.16f, halfX - 0.18f), 0.001f, unitLeftZ));
+            // Pass 4: Single-point flush tabletop seating at tableTopY (never float when tabletop exists)
+            for (int zi = 0; zi < zCandidates.Length; zi++)
+            {
+                for (int xi = 0; xi < xCandidates.Length; xi++)
+                {
+                    Vector3 worldCand = tableAnchor + deskBack * xCandidates[xi] + deskLeft * zCandidates[zi];
+                    Vector3 centerHit;
+                    if (TryRaycastDeskAtTableHeight(worldCand, tableTopY, out centerHit))
+                    {
+                        unitLeftZ = zCandidates[zi] * invScaleZ;
+                        return centerHit + Vector3.up * 0.001f;
+                    }
+                }
+            }
+
+            unitLeftZ = idealLeftCenterZ * invScaleZ;
+            return tableAnchor + deskLeft * idealLeftCenterZ + Vector3.up * 0.001f;
         }
 
         private float ReserveBookletSurfaceStrip(PointOnPlane surface, SavedSurfaceBounds origBounds, float unitLeftZ)
@@ -2101,8 +2372,9 @@ namespace AITraffic.Workers.Paperwork
             }
 
             float unitLeftZ;
-            Vector3 worldPos = FindConsoleDeskPose(surface, origBounds, out unitLeftZ);
-            Quaternion deskConsoleRot = surface.transform.rotation * Quaternion.Euler(0f, 90f, 0f);
+            bool verifiedDeskSurface;
+            Vector3 worldPos = FindConsoleDeskPose(surface, origBounds, out unitLeftZ, out verifiedDeskSurface);
+            Quaternion deskConsoleRot = ResolveDeskConsoleRotation(surface);
             float reservedBoundaryZ = ReserveBookletSurfaceStrip(surface, origBounds, unitLeftZ);
             RelocateOverlappingBooklets(station, surface, origBounds, reservedBoundaryZ);
 
@@ -2219,11 +2491,13 @@ namespace AITraffic.Workers.Paperwork
             StationConsoleInstance console = new StationConsoleInstance
             {
                 Station = station,
+                Surface = surface,
                 RootGo = consoleRoot,
                 ConsoleTransform = consoleRoot.transform,
                 ScreenRenderer = screenMr,
                 ScreenMaterial = screenMat,
-                ScreenTexture = screenTex
+                ScreenTexture = screenTex,
+                HasVerifiedDeskSurface = verifiedDeskSurface
             };
 
             // 4. Physical 3D DV.CabControls.Spec.Button keys (3 compact rows fitting 0.42m x 0.34m housing)
@@ -2312,7 +2586,7 @@ namespace AITraffic.Workers.Paperwork
             GameObject trayPlate = new GameObject("OutputTrayNameplate");
             trayPlate.layer = 0;
             trayPlate.transform.SetParent(trayRoot.transform, false);
-            trayPlate.transform.localPosition = new Vector3(0f, -0.001f, -OutputTrayDepthMeters * 0.5f - 0.003f);
+            trayPlate.transform.localPosition = new Vector3(0f, 0.009f, -OutputTrayDepthMeters * 0.5f - 0.003f);
             trayPlate.transform.localRotation = Quaternion.Euler(-70f, 0f, 0f);
             trayPlate.transform.localScale = new Vector3(0.17f, 0.003f, 0.030f);
             MeshFilter trayPlateMf = trayPlate.AddComponent<MeshFilter>();
