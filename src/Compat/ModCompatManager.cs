@@ -987,35 +987,149 @@ namespace AITraffic.Compat
             return false;
         }
 
-        public static void ShutdownThirdPartyNetworkListeners()
+        private static bool TryCloseHttpListener(object listenerObj, out bool wasListening)
+        {
+            wasListening = false;
+            if (listenerObj == null) return false;
+
+            var httpListener = listenerObj as System.Net.HttpListener;
+            if (httpListener != null)
+            {
+                try { wasListening = httpListener.IsListening; } catch { }
+                try { if (httpListener.IsListening) httpListener.Stop(); } catch { }
+                try { httpListener.Prefixes.Clear(); } catch { }
+                try { httpListener.Abort(); } catch { }
+                try { httpListener.Close(); } catch { }
+                return true;
+            }
+
+            bool invoked = false;
+            var listenerType = listenerObj.GetType();
+            var isListeningProp = AccessTools.Property(listenerType, "IsListening");
+            if (isListeningProp != null)
+            {
+                try { wasListening = Convert.ToBoolean(isListeningProp.GetValue(listenerObj, null)); } catch { }
+            }
+            foreach (string methodName in new[] { "Stop", "Abort", "Close" })
+            {
+                var method = AccessTools.Method(listenerType, methodName, Type.EmptyTypes);
+                if (method != null)
+                {
+                    try
+                    {
+                        method.Invoke(listenerObj, null);
+                        invoked = true;
+                    }
+                    catch { }
+                }
+            }
+            return invoked;
+        }
+
+        private static void ShutdownCommunityMapLocation()
+        {
+            var cmlType = AccessTools.TypeByName("CommunityMapLocation.Main");
+            if (cmlType == null) return;
+
+            var apiServerField = AccessTools.Field(cmlType, "apiServer");
+            if (apiServerField == null || !apiServerField.IsStatic) return;
+
+            var apiServer = apiServerField.GetValue(null);
+            bool wasListening;
+            if (TryCloseHttpListener(apiServer, out wasListening) && wasListening && Main.ModEntry != null && Main.ModEntry.Logger != null)
+            {
+                Main.ModEntry.Logger.Log("[ModCompatManager] Stopped unclosed CommunityMapLocation HttpListener on exit to prevent Steam process hang.");
+            }
+        }
+
+        private static void ShutdownRemoteDispatch()
+        {
+            var rdHttpType = AccessTools.TypeByName("DvMod.RemoteDispatch.HttpServer");
+            var rdMainType = AccessTools.TypeByName("DvMod.RemoteDispatch.Main");
+            if (rdHttpType == null && rdMainType == null) return;
+
+            bool stoppedAny = false;
+            bool rdActive = false;
+            if (rdHttpType != null)
+            {
+                UnityEngine.Component serverComponent = null;
+                var rootField = AccessTools.Field(rdHttpType, "rootObject");
+                var rootGo = (rootField != null && rootField.IsStatic) ? (rootField.GetValue(null) as UnityEngine.GameObject) : null;
+                if (rootGo != null)
+                {
+                    serverComponent = rootGo.GetComponent(rdHttpType);
+                }
+                if (serverComponent == null)
+                {
+                    serverComponent = UnityEngine.Object.FindObjectOfType(rdHttpType) as UnityEngine.Component;
+                }
+
+                if (serverComponent != null)
+                {
+                    rdActive = true;
+                    var listenerField = AccessTools.Field(rdHttpType, "listener");
+                    object listenerObj = (listenerField != null && !listenerField.IsStatic) ? listenerField.GetValue(serverComponent) : null;
+                    bool wasListening;
+                    if (TryCloseHttpListener(listenerObj, out wasListening) && wasListening)
+                    {
+                        stoppedAny = true;
+                    }
+                }
+            }
+
+            if (rdMainType != null && (rdActive || stoppedAny))
+            {
+                var stopMethod = AccessTools.Method(rdMainType, "Stop", Type.EmptyTypes);
+                if (stopMethod != null && stopMethod.IsStatic)
+                {
+                    try
+                    {
+                        stopMethod.Invoke(null, null);
+                    }
+                    catch { }
+                }
+            }
+
+            if (stoppedAny && Main.ModEntry != null && Main.ModEntry.Logger != null)
+            {
+                Main.ModEntry.Logger.Log("[ModCompatManager] Stopped and closed RemoteDispatch HttpListener on exit to prevent Steam process hang.");
+            }
+        }
+
+        private static void ShutdownDVSeasonsGraphicsSampler()
+        {
+            var ngsType = AccessTools.TypeByName("DVSeasons.Mod.NvidiaGraphicsSample");
+            if (ngsType == null) return;
+
+            var stopMethod = AccessTools.Method(ngsType, "Stop", Type.EmptyTypes);
+            if (stopMethod != null && stopMethod.IsStatic)
+            {
+                try { stopMethod.Invoke(null, null); } catch { }
+            }
+        }
+
+        private static void InvokeShutdownSafely(string targetName, Action shutdownAction)
         {
             try
             {
-                var cmlType = AccessTools.TypeByName("CommunityMapLocation.Main");
-                if (cmlType != null)
-                {
-                    var apiServerField = AccessTools.Field(cmlType, "apiServer");
-                    if (apiServerField != null)
-                    {
-                        var apiServer = apiServerField.GetValue(null);
-                        if (apiServer != null)
-                        {
-                            var stopMethod = AccessTools.Method(apiServer.GetType(), "Stop");
-                            if (stopMethod != null)
-                            {
-                                stopMethod.Invoke(apiServer, null);
-                                if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                                    Main.ModEntry.Logger.Log("[ModCompatManager] Stopped unclosed CommunityMapLocation HttpListener on exit to prevent Steam process hang.");
-                            }
-                        }
-                    }
-                }
+                shutdownAction();
             }
             catch (Exception ex)
             {
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
-                    Main.ModEntry.Logger.Warning(string.Format("[ModCompatManager] Error stopping third-party network listeners: {0}", ex));
+                    Main.ModEntry.Logger.Warning(string.Format("[ModCompatManager] Error stopping {0} on exit: {1}", targetName, ex));
             }
+        }
+
+        /// <summary>
+        /// Idempotently closes third-party HTTP listeners and external diagnostic helper processes on application exit
+        /// so Mono/Steam shutdown cannot hang waiting on listening sockets or child processes.
+        /// </summary>
+        public static void ShutdownThirdPartyNetworkListeners()
+        {
+            InvokeShutdownSafely("CommunityMapLocation", ShutdownCommunityMapLocation);
+            InvokeShutdownSafely("RemoteDispatch", ShutdownRemoteDispatch);
+            InvokeShutdownSafely("DVSeasons", ShutdownDVSeasonsGraphicsSampler);
         }
 
         #endregion

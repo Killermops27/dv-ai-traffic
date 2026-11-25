@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using UnityEngine;
 using DV.Logic.Job;
@@ -505,14 +506,10 @@ namespace AITraffic.Diagnostics
                     Main.ModEntry.Logger.Log(string.Format("[TopologyMapExporter] Vector map successfully exported to: {0}", outputPath));
                 }
 
-                // 10. Automatically launch default web browser
+                // 10. Automatically launch default web browser outside DV's process tree so Steam does not track the browser under DV
                 try
                 {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = outputPath,
-                        UseShellExecute = true
-                    });
+                    LaunchFileDetached(outputPath);
                 }
                 catch (Exception pEx)
                 {
@@ -525,6 +522,58 @@ namespace AITraffic.Diagnostics
                 if (Main.ModEntry != null && Main.ModEntry.Logger != null)
                     Main.ModEntry.Logger.Error("[TopologyMapExporter] Error during vector map export: " + ex);
             }
+        }
+
+        /// <summary>
+        /// Launches the exported HTML file via WMI Win32_Process.Create so the browser is parented
+        /// under WmiPrvSE instead of DerailValley.exe, preventing Steam's overlay/job tracker from
+        /// keeping AppID 588030 marked as running until the browser closes.
+        /// </summary>
+        private static void LaunchFileDetached(string filePath)
+        {
+            if (string.IsNullOrEmpty(filePath)) return;
+
+            try
+            {
+                Type locatorType = Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
+                if (locatorType != null)
+                {
+                    object locator = Activator.CreateInstance(locatorType);
+                    object services = locatorType.InvokeMember(
+                        "ConnectServer",
+                        BindingFlags.InvokeMethod,
+                        null,
+                        locator,
+                        new object[] { ".", @"root\cimv2" });
+                    object processClass = services.GetType().InvokeMember(
+                        "Get",
+                        BindingFlags.InvokeMethod,
+                        null,
+                        services,
+                        new object[] { "Win32_Process" });
+                    string safePath = filePath.Replace("\"", string.Empty);
+                    object result = processClass.GetType().InvokeMember(
+                        "Create",
+                        BindingFlags.InvokeMethod,
+                        null,
+                        processClass,
+                        new object[] { string.Format("explorer.exe \"{0}\"", safePath), null, null, null });
+                    if (result != null && Convert.ToInt32(result) == 0)
+                    {
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to shell launch below if WMI is unavailable.
+            }
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = filePath,
+                UseShellExecute = true
+            });
         }
     }
 }

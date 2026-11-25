@@ -130,8 +130,10 @@ namespace AITraffic
                 var harmony = new Harmony(modEntry.Info.Id);
                 harmony.PatchAll(Assembly.GetExecutingAssembly());
 
-                // Subscribe to World Loading event
+                // Subscribe to World Loading and Application Quitting events
                 WorldStreamingInit.LoadingFinished += OnWorldLoaded;
+                UnityEngine.Application.quitting -= OnApplicationQuitting;
+                UnityEngine.Application.quitting += OnApplicationQuitting;
 
                 // Register Comms Radio mode via CommsRadioAPI
                 try
@@ -261,6 +263,15 @@ namespace AITraffic
             }
 
             return true;
+        }
+
+        private static void OnApplicationQuitting()
+        {
+            try
+            {
+                ModCompatManager.ShutdownThirdPartyNetworkListeners();
+            }
+            catch { }
         }
     }
 }
