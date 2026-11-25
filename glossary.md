@@ -42,7 +42,7 @@ Contiguous multiple-unit (MU) coupled group of locomotives and slugs at the fron
 The front-most controlling locomotive of a **Consist** carrying the active AI driver logic.
 
 ### Military Base Gating
-Career-license lock (`Military1`) preventing **Ambient Trains**, **Worker Trains**, and pathfinding routes from entering or spawning inside Military Base, Harbor Military Base, or Machine Factory Military Base until unlocked by the player.
+Career-license lock (`Military1`) preventing **Ambient Trains**, **Worker Trains**, and pathfinding routes from entering or spawning inside Military Base, Harbor Military Base, or Machine Factory Military Base until unlocked by the player. Applies to base station tracks and topologically enclosed lead tracks only; DoubleTrack-split mainline tracks named `"Road N MA/MB"` are ordinary Through Tracks and are never gated.
 
 ### MU Helper
 Any trailing locomotive or slug in a **Head-End Traction Set** operating under multiple-unit control from the **Lead Locomotive**, configured with cut-out brake valve, zero **Independent Brake**, and neutral headlights.

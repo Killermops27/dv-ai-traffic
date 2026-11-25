@@ -1138,8 +1138,8 @@ def verify_flt06_guards(src_dir: Path) -> Tuple[bool, List[str]]:
 def verify_flt11_guards(src_dir: Path) -> Tuple[bool, List[str]]:
     """
     [FLT-11] Verifies:
-    1. TrainSpawner.cs contains EndsWith(" MA", EndsWith(" MB", IsMilitaryTrackDirect(, and edge.IsGatedMilitaryTrack
-    2. Pathfinder.cs contains EndsWith(" MA", EndsWith(" MB", and IsGatedMilitaryTrackDirect(
+    1. TrainSpawner.cs contains _[MB]_ token, IsMilitaryTrackDirect(, and edge.IsGatedMilitaryTrack, and NO " MA"/" MB" suffix gating
+    2. Pathfinder.cs contains _[MB]_ token and IsGatedMilitaryTrackDirect(, and NO " MA"/" MB" suffix gating
     3. RailGraph.cs contains !edge.IsGatedMilitaryTrack and PropagateGatedMilitaryEnclosures(
     4. TrafficScheduler.cs contains edge.IsGatedMilitaryTrack || TrainSpawner.IsMilitaryTrack
     """
@@ -1151,29 +1151,31 @@ def verify_flt11_guards(src_dir: Path) -> Tuple[bool, List[str]]:
     if spawner_path.exists():
         with open(spawner_path, "r", encoding="utf-8", errors="replace") as f:
             spawner_content = f.read()
-        if ('name.EndsWith(" MA"' not in spawner_content or
-                'name.EndsWith(" MB"' not in spawner_content or
+        if ('name.IndexOf("_[MB]_"' not in spawner_content or
                 'IsMilitaryTrackDirect(' not in spawner_content or
-                'edge.IsGatedMilitaryTrack' not in spawner_content):
-            err = f"{red('[FAIL]')} Missing MA/MB tokens or RailGraph-backed IsMilitaryTrackDirect/edge.IsGatedMilitaryTrack in Fleet/TrainSpawner.cs [FLT-11]"
+                'edge.IsGatedMilitaryTrack' not in spawner_content or
+                'name.EndsWith(" MA"' in spawner_content or
+                'name.EndsWith(" MB"' in spawner_content):
+            err = f"{red('[FAIL]')} Missing _[MB]_ token / RailGraph-backed IsMilitaryTrackDirect, or forbidden MA/MB name-suffix gating in Fleet/TrainSpawner.cs [FLT-11]"
             errors.append(err)
             print(f"  {err}")
         else:
-            print(f"  {green('[PASS]')} Standalone MA/MB tokens & RailGraph-backed gating verified in Fleet/TrainSpawner.cs [FLT-11]")
+            print(f"  {green('[PASS]')} Base station tokens (no MA/MB suffix gating) & RailGraph-backed gating verified in Fleet/TrainSpawner.cs [FLT-11]")
 
     # 2. Pathfinder.cs
     pathfinder_path = src_dir / "Navigation" / "Pathfinder.cs"
     if pathfinder_path.exists():
         with open(pathfinder_path, "r", encoding="utf-8", errors="replace") as f:
             pf_content = f.read()
-        if ('tName.EndsWith(" MA"' not in pf_content or
-                'tName.EndsWith(" MB"' not in pf_content or
-                'IsGatedMilitaryTrackDirect(' not in pf_content):
-            err = f"{red('[FAIL]')} Missing MA/MB tokens or IsGatedMilitaryTrackDirect( in Navigation/Pathfinder.cs [FLT-11]"
+        if ('tName.IndexOf("_[MB]_"' not in pf_content or
+                'IsGatedMilitaryTrackDirect(' not in pf_content or
+                'tName.EndsWith(" MA"' in pf_content or
+                'tName.EndsWith(" MB"' in pf_content):
+            err = f"{red('[FAIL]')} Missing _[MB]_ token / IsGatedMilitaryTrackDirect(, or forbidden MA/MB name-suffix gating in Navigation/Pathfinder.cs [FLT-11]"
             errors.append(err)
             print(f"  {err}")
         else:
-            print(f"  {green('[PASS]')} Standalone MA/MB tokens & RailGraph-backed gating verified in Navigation/Pathfinder.cs [FLT-11]")
+            print(f"  {green('[PASS]')} Base station tokens (no MA/MB suffix gating) & RailGraph-backed gating verified in Navigation/Pathfinder.cs [FLT-11]")
 
     # 3. RailGraph.cs
     rg_path = src_dir / "Navigation" / "RailGraph.cs"
@@ -1678,10 +1680,14 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
     # Slice 1 routing & FLT-11 civilian yard regression guards
     check_file("Fleet/TrainSpawner.cs",
                [],
-               ['"HB-D"', '"HB_D"', '"MF-C"', '"MF_C"', '"[MA"'], "FLT-11")
+               ['"HB-D"', '"HB_D"', '"MF-C"', '"MF_C"', '"[MA"',
+                'EndsWith(" MB"', 'EndsWith("-MB"', 'EndsWith("_MB"', 'EndsWith(" MA"', 'EndsWith("-MA"', 'EndsWith("_MA"',
+                'IndexOf(" MB "', 'IndexOf(" MA "'], "FLT-11")
     check_file("Navigation/Pathfinder.cs",
                [],
-               ['"HB-D"', '"HB_D"', '"MF-C"', '"MF_C"', '"[MA"'], "FLT-11")
+               ['"HB-D"', '"HB_D"', '"MF-C"', '"MF_C"', '"[MA"',
+                'EndsWith(" MB"', 'EndsWith("-MB"', 'EndsWith("_MB"', 'EndsWith(" MA"', 'EndsWith("-MA"', 'EndsWith("_MA"',
+                'IndexOf(" MB "', 'IndexOf(" MA "'], "FLT-11")
     check_file("Navigation/RailGraph.cs",
                ["WeldExplicitTrackConnections()", "public string StationYardId", "\"doubletrack\""],
                [], "RGR-12")

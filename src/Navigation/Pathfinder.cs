@@ -3218,8 +3218,8 @@ namespace AITraffic.Navigation
         /// Harbor Military Base ("HMB") / Harbor Town ("HB") military spur tracks, or
         /// Machine Factory Military Base ("MFMB") / Machine Factory ("MF") northeast military section.
         /// </summary>
-        // CRITICAL INVARIANT [FLT-11]: Gate all three military bases (MB, HMB, MFMB), generic "Road ... MA/MB" tracks,
-        // and topologically enclosed military compound tracks behind Military1 license (See GRAVEYARD.md)
+        // CRITICAL INVARIANT [FLT-11]: Gate all three military bases (MB, HMB, MFMB) and topologically enclosed military
+        // compound tracks behind Military1 license; never gate DoubleTrack-split "Road N MA/MB" mainline tracks by name suffix (See GRAVEYARD.md)
         public static bool IsGatedMilitaryTrack(RailTrack track)
         {
             if (track == null) return false;
@@ -3272,7 +3272,8 @@ namespace AITraffic.Navigation
             }
 
             // 2. Track GameObject name heuristics
-            // Military Base ("MB" / "MA") including generic "Road 6 MA" / "Road 6b MB" tracks
+            // Military Base ("MB" / "MA") station tracks only. Generic lead/connecting tracks are enclosed topologically by
+            // RailGraph.PropagateGatedMilitaryEnclosures - never by name suffix (DoubleTrack "Road N MA/MB" tracks are mainline).
             if (tName.StartsWith("[MB", StringComparison.OrdinalIgnoreCase) ||
                 tName.IndexOf("_[MB]_", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("[MA]", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3281,15 +3282,7 @@ namespace AITraffic.Navigation
                 tName.IndexOf("MilitaryBase", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("Military", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf("[MB-", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                tName.EndsWith(" MB", StringComparison.OrdinalIgnoreCase) ||
-                tName.EndsWith("-MB", StringComparison.OrdinalIgnoreCase) ||
-                tName.EndsWith("_MB", StringComparison.OrdinalIgnoreCase) ||
-                tName.EndsWith(" MA", StringComparison.OrdinalIgnoreCase) ||
-                tName.EndsWith("-MA", StringComparison.OrdinalIgnoreCase) ||
-                tName.EndsWith("_MA", StringComparison.OrdinalIgnoreCase) ||
-                tName.IndexOf(" MB ", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf(" MB]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                tName.IndexOf(" MA ", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 tName.IndexOf(" MA]", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;

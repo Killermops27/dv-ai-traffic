@@ -175,8 +175,8 @@ namespace AITraffic.Fleet
         /// 2. Harbor Military Base (HMB) / Harbor Town (HB) military spur
         /// 3. Machine Factory Military Base (MFMB) / Machine Factory (MF) gated military section
         /// </summary>
-        // CRITICAL INVARIANT [FLT-11]: Gate all three military bases (MB, HMB, MFMB), generic "Road ... MA/MB" tracks,
-        // and topologically enclosed military compound tracks behind Military1 license (See GRAVEYARD.md)
+        // CRITICAL INVARIANT [FLT-11]: Gate all three military bases (MB, HMB, MFMB) and topologically enclosed military
+        // compound tracks behind Military1 license; never gate DoubleTrack-split "Road N MA/MB" mainline tracks by name suffix (See GRAVEYARD.md)
         public static bool IsMilitaryTrack(RailTrack track)
         {
             if (track == null) return false;
@@ -228,15 +228,9 @@ namespace AITraffic.Fleet
                 name.IndexOf("_MB_", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("-MA-", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("_MA_", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.EndsWith(" MB", StringComparison.OrdinalIgnoreCase) ||
-                name.EndsWith("-MB", StringComparison.OrdinalIgnoreCase) ||
-                name.EndsWith("_MB", StringComparison.OrdinalIgnoreCase) ||
-                name.EndsWith(" MA", StringComparison.OrdinalIgnoreCase) ||
-                name.EndsWith("-MA", StringComparison.OrdinalIgnoreCase) ||
-                name.EndsWith("_MA", StringComparison.OrdinalIgnoreCase) ||
-                name.IndexOf(" MB ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                // CRITICAL INVARIANT [FLT-11]: No " MA"/" MB" name-suffix tokens: DoubleTrack-split "Road 17 MB" / "Road 6 MB" are
+                // open-country mainline cycles; base lead tracks are gated by PropagateGatedMilitaryEnclosures instead.
                 name.IndexOf(" MB]", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf(" MA ", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf(" MA]", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return true;
