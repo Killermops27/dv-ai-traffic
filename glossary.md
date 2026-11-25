@@ -195,7 +195,7 @@ Holding outside an occupied destination **Station Throat** until the assigned re
 Holding in a multi-track section or **Passing Loop** prior to a converging single-track or **Switch** bottleneck so the train does not block switches or crossovers while awaiting downstream clearance.
 
 ### Co-Pilot Standby
-Paused AI driving state entered upon **Player Takeover**, where the AI yields physical cab controls to the player while keeping the **Haul Task** active until resumed (`Ctrl+A` or Comms Radio).
+Paused AI driving state entered upon **Player Takeover**, where the AI yields physical cab controls to the player while keeping the **Haul Task** active until resumed (`Ctrl+A` or **Comms Radio**).
 
 ### Corridor Hold
 Waiting at a **Passing Loop** or multi-track boundary because the single-track corridor ahead is claimed by a **Corridor Token** or occupied by conflicting traffic.
@@ -231,7 +231,7 @@ Clean automatic return of 100% manual control, lighting, and non-immune vehicle 
 Final verified arrival state at a destination track (stationary >= 2.0 s with rear bogie clear on the destination track), with brakes and a single handbrake secured and zero further AI control writes.
 
 ### Waypoint Dwell
-Intermediate stop at a station between **Itinerary Legs**, either for a configured timer or an indefinite hold awaiting player resume via Comms Radio **In-Flight Commands**.
+Intermediate stop at a station between **Itinerary Legs**, either for a configured timer or an indefinite hold awaiting player resume via **Comms Radio** **In-Flight Commands**.
 
 ### Yield Reverse
 Multi-stage emergency protocol on a **Single-Track Corridor** where an AI train halts against an opposing standoff, sounds three horn blasts, sets marker lights, backs into the nearest clear **Passing Loop**, and holds until the corridor clears.
@@ -314,22 +314,25 @@ Traction loss where powered locomotive drive axles spin faster than rail speed u
 Compact desk-flush 3D terminal spawned on the left side of every station office desk featuring clickable buttons, a live procedural bitmap screen, a flush tabletop Output Tray, and a reserved booklet-exclusion strip on `jobBookletSpawnSurface`. Supports local (`<= 600 m`) or All-Valley locomotive selection, multi-stop **Itinerary** editing (up to 6 stops), **Auto-Fill**, **Auto Clear Siding** or explicit track selection, **Waypoint Dwell** presets (`5 s`, `30 s`, `60 s`, `120 s`, or manual hold), **Set-Out** cut counts, **Async Route Preview**, and printing physical **Itinerary Sheets**.
 
 ### Active Fleet
-Valley-wide list view in Comms Radio **AI Worker Mode** showing all active **Worker Trains** for remote status monitoring and control.
+Valley-wide list view in **Comms Radio** **AI Worker Mode** showing all active **Worker Trains** for remote status monitoring and control.
 
 ### AI Worker Mode
-Diegetic Comms Radio mode used to inspect player **Consists**, dispatch **Worker Trains** on **Haul Tasks**, activate **Itinerary Sheets**, view the **Active Fleet**, and issue **In-Flight Commands**.
+Diegetic **Comms Radio** mode used to inspect player **Consists**, dispatch **Worker Trains** on **Haul Tasks**, activate **Itinerary Sheets**, view the **Active Fleet**, and issue **In-Flight Commands**.
 
 ### Async Route Preview
 Non-blocking background pathfinding, turnaround badge (`RUN-AROUND` / `SHOVING`), **Auto Clear Siding** track resolution, distance, and **Dispatch Fee** calculation displayed on the **3D Dispatch Console** before printing an **Itinerary Sheet**.
 
 ### Auto Clear Siding
-Automatic destination track selection mode on the **3D Dispatch Console** and in Comms Radio **AI Worker Mode** that evaluates candidate receiving (**Inbound Track**, `-I`) and **Storage Track** (`-S`) tracks sorted by proximity to the station office, requiring consist length + 25 m clearance and **Zero-Tolerance Track Occupancy**.
+Automatic destination track selection mode on the **3D Dispatch Console** and in **Comms Radio** **AI Worker Mode** that evaluates candidate receiving (**Inbound Track**, `-I`) and **Storage Track** (`-S`) tracks sorted by proximity to the station office, requiring consist length + 25 m clearance and **Zero-Tolerance Track Occupancy**.
 
 ### Auto-Fill
 One-click **3D Dispatch Console** function that inspects coupled trailing wagons' active vanilla **Jobs**, groups contiguous rear-to-front **Wagon Cuts** by destination station and track (respecting **Military Base Gating**), and populates **Itinerary Legs** and **Set-Out** cut counts automatically.
 
 ### Blocked Menu
-Escalation menu in Comms Radio **AI Worker Mode** triggered when a **Worker Train** is obstructed for more than 30 seconds, offering timed waits, bypass reroutes, backup to a **Passing Loop**, or **Task Cancellation**.
+Escalation menu in **Comms Radio** **AI Worker Mode** triggered when a **Worker Train** is obstructed for more than 30 seconds, offering timed waits, bypass reroutes, backup to a **Passing Loop**, or **Task Cancellation**.
+
+### Comms Radio
+Vanilla Derail Valley handheld laser-pointer radio device used for remote world actions (such as throwing **Switches**, spawning/clearing rolling stock, and rerailing). In `dv_ai_traffic`, `CommsRadioAPI` adds the cyan-laser `AI WORKER` channel (**AI Worker Mode**), enabling consist inspection, **Itinerary Sheet** activation, **Worker Train** dispatch, and remote **Active Fleet** / **In-Flight Commands**; the mod also reuses its warning chime for worker alert pings and respects its switch-setter beam against **Switch Locks** (triggering **Player Yield Hold** only on actual throws, never on hover).
 
 ### Dispatch Fee
 Upfront wage deducted from the player's wallet when dispatching a **Worker Train** (\$300 base + \$0.06/m + \$0.35/t per leg, using projected post-**Set-Out** consist length and mass), with a 10 s / 25 m 100% grace-period refund and pro-rated variable/pending-leg refunds upon **Task Cancellation**.
@@ -338,16 +341,16 @@ Upfront wage deducted from the player's wallet when dispatching a **Worker Train
 A player-paid, point-to-point or multi-stop delivery assignment executed by a **Worker Train**.
 
 ### In-Flight Commands
-Remote Comms Radio actions available for an active **Worker Train** from **Active Fleet**: Resume Run, Change Dest. Track, Hold at Next Loop, Emergency Stop, **Blocked Menu**, and **Task Cancellation**.
+Remote **Comms Radio** actions available for an active **Worker Train** from **Active Fleet**: Resume Run, Change Dest. Track, Hold at Next Loop, Emergency Stop, **Blocked Menu**, and **Task Cancellation**.
 
 ### Itinerary
-Multi-stop route plan for a **Haul Task** (planned via the **3D Dispatch Console** onto an **Itinerary Sheet**, or via Comms Radio), composed of sequential **Itinerary Legs**.
+Multi-stop route plan for a **Haul Task** (planned via the **3D Dispatch Console** onto an **Itinerary Sheet**, or via **Comms Radio**), composed of sequential **Itinerary Legs**.
 
 ### Itinerary Leg
 A single station-to-station segment within an **Itinerary**, optionally ending with a **Waypoint Dwell** or a **Set-Out** (manually configured or populated via **Auto-Fill**).
 
 ### Itinerary Sheet
-Physical, pickable/pocketable paper dispatch document printed into the **3D Dispatch Console** Output Tray (`Draft`, `Active`, `Completed`, `Cancelled` states; excluded from vanilla storage serialization). Activated by dropping/pinning inside a locomotive cab, cab Left-Click, HUD prompt, or Comms Radio **AI Worker Mode** to dispatch the **Haul Task**.
+Physical, pickable/pocketable paper dispatch document printed into the **3D Dispatch Console** Output Tray (`Draft`, `Active`, `Completed`, `Cancelled` states; excluded from vanilla storage serialization). Activated by dropping/pinning inside a locomotive cab, cab Left-Click, HUD prompt, or **Comms Radio** **AI Worker Mode** to dispatch the **Haul Task**.
 
 ### Job
 Reserved strictly for vanilla Derail Valley procedural station jobs (never used for **Haul Tasks**).
