@@ -1569,6 +1569,85 @@ namespace AITraffic.Workers
         #region Worker Dispatch & Task Management
 
         /// <summary>
+        /// Shared mechanical preparation for any AI-driven consist: air hoses/angle cocks, handbrake policy, damage immunity,
+        /// licence-zone blockers, helper-locomotive initialisation and MU cabling. Used by Haul Tasks and Standalone Run-Around Orders.
+        /// </summary>
+        // CRITICAL INVARIANT [WRK-13, WRK-16]: exactly ONE preparation path — never duplicate the handbrake/MU/immunity rules.
+        private static void PrepareConsistForWorkerDrive(TrainCar leadLoco, List<TrainCar> consist, bool preserveWagonHandbrakes)
+        {
+            if (leadLoco == null || consist == null) return;
+
+            // Ensure couplers connected and angle cocks open across all consist cars
+            TrainSpawner.ConfigureConsistCouplers(consist);
+
+            // Release handbrakes across consist (preserve wagon handbrakes when starting a Run-Around)
+            for (int i = 0; i < consist.Count; i++)
+            {
+                var car = consist[i];
+                if (car == null) continue;
+
+                bool keepWagonHandbrake = preserveWagonHandbrakes && !AIEngineer.IsHeadEndTractionUnit(car, leadLoco);
+                if (!keepWagonHandbrake)
+                {
+                    if (car.brakeSystem != null)
+                    {
+                        car.brakeSystem.SetHandbrakePosition(0f, true);
+                    }
+
+                    BaseControlsOverrider controls = null;
+                    if (car.SimController != null) controls = car.SimController.controlsOverrider;
+                    if (controls == null) controls = car.GetComponent<BaseControlsOverrider>();
+                    if (controls != null && controls.Handbrake != null)
+                    {
+                        controls.Handbrake.Set(0f);
+                    }
+                }
+
+                if (Main.Settings != null && Main.Settings.AIDamageImmunity)
+                {
+                    TrainSpawner.ApplyAIDamageImmunity(car, true);
+                }
+
+                if (car.IsLoco)
+                {
+                    TrainSpawner.RemoveLocoZoneBlockers(car);
+                }
+            }
+
+            // CRITICAL INVARIANT [FLT-14]: Initialize trailing helper locomotives BEFORE connecting MU cables and BEFORE initializing leadLoco
+            // so trailing headlight/brake/reverser resets never back-propagate over MU cables and extinguish leadLoco headlights.
+            for (int i = 0; i < consist.Count; i++)
+            {
+                var car = consist[i];
+                if (car != null && car.IsLoco && car != leadLoco)
+                {
+                    TrainSpawner.InitializeLocomotive(car, false);
+                    var locoControls = (car.SimController != null) ? car.SimController.controlsOverrider : car.GetComponent<BaseControlsOverrider>();
+                    if (locoControls != null)
+                    {
+                        if (locoControls.BrakeCutout != null) locoControls.BrakeCutout.Set(0f);
+                        if (locoControls.IndependentBrake != null) locoControls.IndependentBrake.Set(0f);
+                        if (locoControls.Handbrake != null) locoControls.Handbrake.Set(0f);
+                    }
+                }
+            }
+
+            // Connect Multiple Unit (MU) cables between all adjacent MU-capable locomotives/slugs
+            for (int i = 0; i < consist.Count - 1; i++)
+            {
+                var carA = consist[i];
+                var carB = consist[i + 1];
+                if (carA != null && carB != null && carA.IsMultipleUnit && carB.IsMultipleUnit)
+                {
+                    TrainSpawner.ConnectMUCablesBetween(carA, carB);
+                }
+            }
+
+            // Initialize lead locomotive after MU cables are connected so lead settings propagate authoritatively to helpers
+            TrainSpawner.InitializeLocomotive(leadLoco, true);
+        }
+
+        /// <summary>
         /// Dispatches a Worker Train for the specified consist and initiates an autonomous A-to-B haul.
         /// </summary>
         public bool DispatchWorkerForHaul(TrainCar leadLoco, StationController destStation, RailTrack specificDestTrack, out string statusMessage, TurnaroundPlan precomputedPlan = null, RailTrack precomputedAutoTrack = null)
@@ -1601,6 +1680,13 @@ namespace AITraffic.Workers
                     statusMessage = "This locomotive already has an active Worker Task assigned!";
                     return false;
                 }
+            }
+
+            // CRITICAL INVARIANT [WRK-16]: a Standalone Run-Around Order owns the consist until it parks; no haul may hijack it.
+            if (HasStandaloneRunAround(leadLoco))
+            {
+                statusMessage = "This locomotive is executing a Standalone Run-Around Order!";
+                return false;
             }
 
             // 1. Determine consist metrics
@@ -1711,75 +1797,8 @@ namespace AITraffic.Workers
             }
 
             // 7. Mechanical configuration
-            // Ensure couplers connected and angle cocks open across all consist cars
-            TrainSpawner.ConfigureConsistCouplers(consist);
-
             bool isRunAroundDispatch = (turnaroundPlan != null && turnaroundPlan.Kind == TurnaroundKind.RunAround);
-            // Release handbrakes across consist (preserve wagon handbrakes when starting a Run-Around)
-            for (int i = 0; i < consist.Count; i++)
-            {
-                var car = consist[i];
-                if (car == null) continue;
-
-                bool keepWagonHandbrake = isRunAroundDispatch && !AIEngineer.IsHeadEndTractionUnit(car, leadLoco);
-                if (!keepWagonHandbrake)
-                {
-                    if (car.brakeSystem != null)
-                    {
-                        car.brakeSystem.SetHandbrakePosition(0f, true);
-                    }
-
-                    BaseControlsOverrider controls = null;
-                    if (car.SimController != null) controls = car.SimController.controlsOverrider;
-                    if (controls == null) controls = car.GetComponent<BaseControlsOverrider>();
-                    if (controls != null && controls.Handbrake != null)
-                    {
-                        controls.Handbrake.Set(0f);
-                    }
-                }
-
-                if (Main.Settings != null && Main.Settings.AIDamageImmunity)
-                {
-                    TrainSpawner.ApplyAIDamageImmunity(car, true);
-                }
-
-                if (car.IsLoco)
-                {
-                    TrainSpawner.RemoveLocoZoneBlockers(car);
-                }
-            }
-
-            // CRITICAL INVARIANT [FLT-14]: Initialize trailing helper locomotives BEFORE connecting MU cables and BEFORE initializing leadLoco
-            // so trailing headlight/brake/reverser resets never back-propagate over MU cables and extinguish leadLoco headlights.
-            for (int i = 0; i < consist.Count; i++)
-            {
-                var car = consist[i];
-                if (car != null && car.IsLoco && car != leadLoco)
-                {
-                    TrainSpawner.InitializeLocomotive(car, false);
-                    var locoControls = (car.SimController != null) ? car.SimController.controlsOverrider : car.GetComponent<BaseControlsOverrider>();
-                    if (locoControls != null)
-                    {
-                        if (locoControls.BrakeCutout != null) locoControls.BrakeCutout.Set(0f);
-                        if (locoControls.IndependentBrake != null) locoControls.IndependentBrake.Set(0f);
-                        if (locoControls.Handbrake != null) locoControls.Handbrake.Set(0f);
-                    }
-                }
-            }
-
-            // Connect Multiple Unit (MU) cables between all adjacent MU-capable locomotives/slugs
-            for (int i = 0; i < consist.Count - 1; i++)
-            {
-                var carA = consist[i];
-                var carB = consist[i + 1];
-                if (carA != null && carB != null && carA.IsMultipleUnit && carB.IsMultipleUnit)
-                {
-                    TrainSpawner.ConnectMUCablesBetween(carA, carB);
-                }
-            }
-
-            // Initialize lead locomotive after MU cables are connected so lead settings propagate authoritatively to helpers
-            TrainSpawner.InitializeLocomotive(leadLoco, true);
+            PrepareConsistForWorkerDrive(leadLoco, consist, isRunAroundDispatch);
 
             // 8. Attach and initialize AIEngineer
             var engineer = leadLoco.gameObject.GetComponent<AIEngineer>();
@@ -1911,6 +1930,13 @@ namespace AITraffic.Workers
                     statusMessage = "This locomotive already has an active Worker Task assigned!";
                     return false;
                 }
+            }
+
+            // CRITICAL INVARIANT [WRK-16]: see E11 — the order must finish (or be cancelled) before any haul is dispatched.
+            if (HasStandaloneRunAround(leadLoco))
+            {
+                statusMessage = "This locomotive is executing a Standalone Run-Around Order!";
+                return false;
             }
 
             List<TrainCar> consist;
@@ -2715,6 +2741,10 @@ namespace AITraffic.Workers
                 }
             }
 
+            // CRITICAL INVARIANT [WRK-16]: a Standalone Run-Around Order consist must keep switch-interlocking and
+            // ambient-classification parity with an active Worker Train for the whole maneuver.
+            if (Instance.HasStandaloneRunAround(car)) return true;
+
             return false;
         }
 
@@ -2757,6 +2787,9 @@ namespace AITraffic.Workers
                     if (task.DroppedCars != null && task.DroppedCars.Contains(car)) return true;
                 }
             }
+
+            // CRITICAL INVARIANT [WRK-16]: also protects the consist from despawn / orphan-purge / yard job refresh sweeps.
+            if (Instance.HasStandaloneRunAround(car)) return true;
 
             return false;
         }
@@ -3998,6 +4031,468 @@ namespace AITraffic.Workers
 
         #endregion
 
+        #region Standalone Run-Around Orders ([WRK-16])
+
+        /// <summary>
+        /// A player-ordered Standalone Locomotive Run-Around (no Haul Task, no destination): the AI loops the Head-End
+        /// Traction Set around its Wagon Cut, recouples, parks the consist and returns manual control ([WRK-16]).
+        /// </summary>
+        private sealed class StandaloneRunAroundSession
+        {
+            public TrainCar LeadLocomotive;
+            public List<TrainCar> Consist;
+            public AIEngineer Engineer;
+            public float StartTime;
+            public double FeeCharged;
+            public bool BlockedAlertBroadcast;
+        }
+
+        private readonly List<StandaloneRunAroundSession> _standaloneRunAroundSessions = new List<StandaloneRunAroundSession>();
+
+        /// <summary>Flat Standalone Run-Around Order fee from the INI [Economy] section (default 150.00, never refunded).</summary>
+        public static double GetStandaloneRunAroundFee()
+        {
+            var econ = (AITraffic.Config.IniConfigManager.Instance != null && AITraffic.Config.IniConfigManager.Instance.Economy != null)
+                ? AITraffic.Config.IniConfigManager.Instance.Economy
+                : new AITraffic.Config.EconomyConfig();
+            return Math.Max(0.0, econ.RunAroundFee);
+        }
+
+        public bool HasStandaloneRunAround(TrainCar car)
+        {
+            return FindStandaloneRunAroundSession(car) != null;
+        }
+
+        public AIEngineer GetStandaloneRunAroundEngineer(TrainCar car)
+        {
+            var session = FindStandaloneRunAroundSession(car);
+            return (session != null) ? session.Engineer : null;
+        }
+
+        private StandaloneRunAroundSession FindStandaloneRunAroundSession(TrainCar car)
+        {
+            if (car == null || _standaloneRunAroundSessions.Count == 0) return null;
+            for (int i = 0; i < _standaloneRunAroundSessions.Count; i++)
+            {
+                var s = _standaloneRunAroundSessions[i];
+                if (s == null) continue;
+                if (s.LeadLocomotive == car) return s;
+                if (s.Consist != null && s.Consist.Contains(car)) return s;
+            }
+            return null;
+        }
+
+        // CRITICAL INVARIANT [WRK-16]: the order is a worker function — never hijack Ambient AI, never touch a Haul-Task consist,
+        // and never offer it without a locomotive plus at least one wagon.
+        public bool CanOrderStandaloneRunAround(TrainCar leadLoco, out string reason)
+        {
+            reason = string.Empty;
+            if (leadLoco == null)
+            {
+                reason = "No locomotive selected!";
+                return false;
+            }
+            if (!leadLoco.IsLoco || !TrainSpawner.IsSupportedAILocomotive(leadLoco))
+            {
+                reason = string.Format("Locomotive '{0}' is not supported for autonomous driving.", ModCompatManager.GetCarId(leadLoco));
+                return false;
+            }
+            if (HasStandaloneRunAround(leadLoco))
+            {
+                reason = "A Run-Around Order is already running on this consist.";
+                return false;
+            }
+
+            List<TrainCar> consist;
+            float totalLength;
+            float totalMass;
+            GetConsistMetrics(leadLoco, out consist, out totalLength, out totalMass);
+            if (GetActiveTask(leadLoco) != null)
+            {
+                reason = "This locomotive has an active Worker Task.";
+                return false;
+            }
+            for (int i = 0; i < consist.Count; i++)
+            {
+                var c = consist[i];
+                if (c != null && c != leadLoco && GetActiveTask(c) != null)
+                {
+                    reason = "A car of this consist has an active Worker Task.";
+                    return false;
+                }
+            }
+
+            var existingEngineer = leadLoco.GetComponent<AIEngineer>();
+            if (existingEngineer != null && !existingEngineer.IsWorkerDriven)
+            {
+                reason = "Locomotive is under Ambient AI control.";
+                return false;
+            }
+            if (GetCurrentTrack(leadLoco) == null)
+            {
+                reason = "Locomotive is not sitting on a valid rail track.";
+                return false;
+            }
+
+            var locoSet = new List<TrainCar>();
+            var wagons = new List<TrainCar>();
+            Coupler locoCoupler, wagonCoupler, tailFreeCoupler;
+            TrainCar tailWagon;
+            if (!AIEngineer.TryExtractHeadEndTractionSet(leadLoco, locoSet, wagons, out locoCoupler, out wagonCoupler, out tailWagon, out tailFreeCoupler)
+                || wagons.Count == 0)
+            {
+                reason = "Order needs a locomotive coupled to at least one wagon.";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Starts the non-blocking [RGR-03] standalone loop search (reuses Pathfinder.TryFindRunAroundPlan with destTrack == null).
+        /// </summary>
+        // CRITICAL INVARIANT [RGR-03, WRK-16]: all Unity/RailGraph snapshots are taken on the Main Thread inside the Pathfinder helper.
+        public System.Threading.Tasks.Task<RunAroundPlan> BeginAsyncStandaloneRunAroundSearch(TrainCar leadLoco, RailTrack originTrack, PathfinderOptions baseOptions)
+        {
+            if (leadLoco == null || originTrack == null)
+                return System.Threading.Tasks.Task.FromResult<RunAroundPlan>(null);
+
+            List<TrainCar> consist;
+            float totalLength;
+            float totalMass;
+            GetConsistMetrics(leadLoco, out consist, out totalLength, out totalMass);
+
+            RailTrack consistFrontTrack, consistRearTrack;
+            bool pullingFwdOnFront;
+            HashSet<RailTrack> consistTracks;
+            float locoSetLen;
+            bool hasAnyWagon;
+            bool canRunAround;
+            ResolveConsistOuterTracks(leadLoco, originTrack, consist,
+                out consistFrontTrack, out consistRearTrack, out pullingFwdOnFront,
+                out consistTracks, out locoSetLen, out hasAnyWagon, out canRunAround);
+
+            if (!hasAnyWagon || !canRunAround)
+                return System.Threading.Tasks.Task.FromResult<RunAroundPlan>(null);
+
+            HashSet<Junction> fouledSwitches = BuildFouledSwitchesForConsist(consist, consistTracks);
+            return Pathfinder.FindStandaloneRunAroundAsync(
+                consistFrontTrack,
+                consistRearTrack,
+                pullingFwdOnFront,
+                consistTracks,
+                totalLength,
+                locoSetLen,
+                baseOptions,
+                fouledSwitches);
+        }
+
+        // CRITICAL INVARIANT [WRK-16]: the flat fee is charged only once the maneuver has genuinely started and is NEVER refunded;
+        // wagon handbrakes are preserved (PrepareConsistForWorkerDrive(..., true)) exactly like a Haul-Task run-around dispatch.
+        public bool DispatchStandaloneRunAround(TrainCar leadLoco, RunAroundPlan plan, out string statusMessage)
+        {
+            statusMessage = string.Empty;
+
+            string reason;
+            if (!CanOrderStandaloneRunAround(leadLoco, out reason))
+            {
+                statusMessage = reason;
+                return false;
+            }
+
+            List<TrainCar> consist;
+            float totalLength;
+            float totalMass;
+            GetConsistMetrics(leadLoco, out consist, out totalLength, out totalMass);
+
+            RailTrack originTrack = GetCurrentTrack(leadLoco);
+            if (originTrack == null)
+            {
+                statusMessage = "Locomotive is not sitting on a valid rail track!";
+                return false;
+            }
+
+            if (plan == null || plan.LoopPath == null || plan.FrontSwitch == null || plan.RearSwitch == null)
+            {
+                statusMessage = "No clear run-around loop found (an unoccupied parallel loop is required)!";
+                return false;
+            }
+
+            // CRITICAL INVARIANT [WRK-13, WRK-16]: never start a maneuver whose switches are already fouled by the cut.
+            if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, plan))
+            {
+                statusMessage = "Consist fouls the run-around switches (22 m clearance required)!";
+                return false;
+            }
+
+            double fee = GetStandaloneRunAroundFee();
+            double playerMoney = Inventory.Instance != null ? Inventory.Instance.PlayerMoney : 0.0;
+            if (playerMoney < fee)
+            {
+                statusMessage = string.Format("Insufficient funds! Run-Around costs ${0:N0} (Wallet: ${1:N0})", fee, playerMoney);
+                return false;
+            }
+
+            PrepareConsistForWorkerDrive(leadLoco, consist, true);
+
+            var engineer = leadLoco.GetComponent<AIEngineer>();
+            if (engineer == null)
+            {
+                engineer = leadLoco.gameObject.AddComponent<AIEngineer>();
+            }
+
+            engineer.IsWorkerDriven = true;
+            engineer.RegisterConsistCars(consist);
+            engineer.IsStationDestination = false;
+            engineer.IsTerminusDestination = false;
+
+            float pullingReverser = IsPullingAlongLocoForward(leadLoco) ? 1.0f : -1.0f;
+            if (!engineer.InitiateStandaloneRunAround(plan, pullingReverser))
+            {
+                statusMessage = "Run-Around could not start: the Head-End Traction Set could not be isolated!";
+                return false;
+            }
+
+            if (Inventory.Instance != null && fee > 0.0)
+            {
+                Inventory.Instance.RemoveMoney(fee);
+            }
+
+            // CRITICAL INVARIANT [AIE-23]: arm the 3.0 s takeover grace window in the SAME frame as the attach.
+            engineer.BeginWorkerCoPilotSession();
+
+            var leadLighting = AILocomotiveLighting.GetOrCreate(leadLoco, engineer);
+            if (leadLighting != null)
+            {
+                leadLighting.UpdateLightingInstant();
+            }
+
+            engineer.OnStandaloneRunAroundCompleted += HandleStandaloneRunAroundCompleted;
+            if (TrafficManager.Instance != null)
+            {
+                TrafficManager.Instance.RegisterEngineer(engineer);
+            }
+
+            var session = new StandaloneRunAroundSession
+            {
+                LeadLocomotive = leadLoco,
+                Consist = new List<TrainCar>(consist),
+                Engineer = engineer,
+                StartTime = Time.time,
+                FeeCharged = fee,
+                BlockedAlertBroadcast = false
+            };
+            _standaloneRunAroundSessions.Add(session);
+
+            string locoId = ModCompatManager.GetCarId(leadLoco);
+            ShowToast(string.Format("Run-Around ordered for {0} (${1:N0}). Traction set will loop around {2} car(s) and park.", locoId, fee, consist.Count));
+            if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+            {
+                Main.ModEntry.Logger.Log(string.Format("[WorkerManager] Standalone Run-Around ordered on '{0}' ({1} car(s), loop={2:F0}m, fee=${3:N0}).",
+                    locoId, consist.Count, plan.LoopPath != null ? plan.LoopPath.TotalDistance : 0f, fee));
+            }
+
+            statusMessage = "Standalone Run-Around ordered!";
+            return true;
+        }
+
+        // CRITICAL INVARIANT [WRK-03, WRK-16]: identical handover contract to a Haul Task Terminus Handover — the engineer has
+        // already parked via EnterTerminusStop(false) and released [WRK-04] switch locks before this callback fires.
+        private void HandleStandaloneRunAroundCompleted(AIEngineer engineer)
+        {
+            var session = FindStandaloneRunAroundSession(engineer != null ? engineer.TrainCar : null);
+            if (session == null) return;
+
+            _standaloneRunAroundSessions.Remove(session);
+
+            if (engineer != null)
+            {
+                engineer.OnStandaloneRunAroundCompleted -= HandleStandaloneRunAroundCompleted;
+            }
+
+            SecureStandaloneRunAroundConsist(session);
+            CleanupStandaloneRunAroundArtifacts(session);
+
+            if (engineer != null)
+            {
+                if (TrafficManager.Instance != null)
+                {
+                    TrafficManager.Instance.UnregisterEngineer(engineer);
+                }
+                UnityEngine.Object.Destroy(engineer);
+            }
+
+            string locoId = session.LeadLocomotive != null ? ModCompatManager.GetCarId(session.LeadLocomotive) : "Consist";
+            ShowToast(string.Format("Run-Around complete: {0} parked with the traction set at the far end. Control returned to player.", locoId));
+            if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+            {
+                Main.ModEntry.Logger.Log(string.Format("[WorkerManager] Standalone Run-Around on '{0}' complete after {1:F1}s (fee=${2:N0}).",
+                    locoId, Time.time - session.StartTime, session.FeeCharged));
+            }
+        }
+
+        // CRITICAL INVARIANT [WRK-16]: the player must always be able to recapture the consist; the flat fee is NOT refunded.
+        public bool CancelStandaloneRunAround(TrainCar car, out string message)
+        {
+            message = string.Empty;
+            var session = FindStandaloneRunAroundSession(car);
+            if (session == null)
+            {
+                message = "No Run-Around Order is active on this consist.";
+                return false;
+            }
+
+            _standaloneRunAroundSessions.Remove(session);
+
+            var engineer = session.Engineer;
+            if (engineer != null)
+            {
+                engineer.OnStandaloneRunAroundCompleted -= HandleStandaloneRunAroundCompleted;
+                engineer.AbortTurnaroundForCancel();
+                engineer.EmergencyStop();
+                engineer.ShutdownEngine();
+                if (TrafficManager.Instance != null)
+                {
+                    TrafficManager.Instance.UnregisterEngineer(engineer);
+                }
+                UnityEngine.Object.Destroy(engineer);
+            }
+
+            SecureStandaloneRunAroundConsist(session);
+            CleanupStandaloneRunAroundArtifacts(session);
+
+            string locoId = session.LeadLocomotive != null ? ModCompatManager.GetCarId(session.LeadLocomotive) : "Consist";
+            message = string.Format("Run-Around cancelled on {0}. Control returned to player.", locoId);
+            ShowToast(message, "[AI Worker Dispatcher]", 8f);
+            if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+            {
+                Main.ModEntry.Logger.Log(string.Format("[WorkerManager] Standalone Run-Around cancelled on '{0}' (fee=${1:N0}, not refunded).", locoId, session.FeeCharged));
+            }
+            return true;
+        }
+
+        // CRITICAL INVARIANT [WRK-16]: Standalone Run-Around supervision — surface the [WRK-13] 30 s blocked latch as an
+        // audible alert, self-abort into a park when the maneuver loses its plan, and never leak a dead session.
+        private void TickStandaloneRunArounds(float deltaTime)
+        {
+            if (_standaloneRunAroundSessions.Count == 0) return;
+
+            for (int i = _standaloneRunAroundSessions.Count - 1; i >= 0; i--)
+            {
+                var session = _standaloneRunAroundSessions[i];
+                if (session == null)
+                {
+                    _standaloneRunAroundSessions.RemoveAt(i);
+                    continue;
+                }
+
+                if (session.LeadLocomotive == null || session.Engineer == null)
+                {
+                    CleanupStandaloneRunAroundArtifacts(session);
+                    _standaloneRunAroundSessions.RemoveAt(i);
+                    continue;
+                }
+
+                if (session.Engineer.HasPendingWorkerBlockedAlert)
+                {
+                    if (!session.BlockedAlertBroadcast)
+                    {
+                        session.BlockedAlertBroadcast = true;
+                        string reason = !string.IsNullOrEmpty(session.Engineer.WorkerBlockedReason)
+                            ? session.Engineer.WorkerBlockedReason
+                            : "Run-around path obstructed";
+                        ShowToast(string.Format("Run-Around {0} waiting >30s: {1}. Open Comms Radio [AI WORKER] to cancel.",
+                            ModCompatManager.GetCarId(session.LeadLocomotive), reason), "[AI Worker Alert]", 12f, playWarningSound: true);
+                    }
+                }
+                else
+                {
+                    session.BlockedAlertBroadcast = false;
+                }
+
+                if (!session.Engineer.IsTurnaroundActive && !session.Engineer.HasArrivedAtDestination)
+                {
+                    var engineer = session.Engineer;
+                    engineer.OnStandaloneRunAroundCompleted -= HandleStandaloneRunAroundCompleted;
+                    engineer.EmergencyStop();
+                    engineer.ShutdownEngine();
+                    if (TrafficManager.Instance != null)
+                    {
+                        TrafficManager.Instance.UnregisterEngineer(engineer);
+                    }
+                    UnityEngine.Object.Destroy(engineer);
+                    SecureStandaloneRunAroundConsist(session);
+                    CleanupStandaloneRunAroundArtifacts(session);
+                    _standaloneRunAroundSessions.RemoveAt(i);
+                    ShowToast("Run-Around aborted by the AI (loop or switch no longer clear). Control returned to player.",
+                        "[AI Worker Alert]", 10f, playWarningSound: true);
+                }
+            }
+        }
+
+        // CRITICAL INVARIANT [WRK-14]: exactly ONE mechanical handbrake per consist — SecureLocomotiveShutdown only ever
+        // touches the lead locomotive plus trailing helper locomotives (never wagons, never trainset.cars).
+        private static void SecureStandaloneRunAroundConsist(StandaloneRunAroundSession session)
+        {
+            if (session == null) return;
+            SecureLocomotiveShutdown(session.LeadLocomotive);
+            if (session.Consist == null) return;
+            for (int i = 0; i < session.Consist.Count; i++)
+            {
+                var car = session.Consist[i];
+                if (car != null && car != session.LeadLocomotive && car.IsLoco)
+                {
+                    SecureLocomotiveShutdown(car);
+                }
+            }
+        }
+
+        // CRITICAL INVARIANT [WRK-03, COMPAT, WRK-16]: identical artifact teardown to a worker handover — lighting components,
+        // EOT markers, AI damage immunity and registered LocoSim components are all released per car.
+        private static void CleanupStandaloneRunAroundArtifacts(StandaloneRunAroundSession session)
+        {
+            if (session == null) return;
+
+            var cars = new List<TrainCar>();
+            if (session.LeadLocomotive != null)
+            {
+                cars.Add(session.LeadLocomotive);
+                if (session.LeadLocomotive.trainset != null && session.LeadLocomotive.trainset.cars != null)
+                {
+                    var tsCars = session.LeadLocomotive.trainset.cars;
+                    for (int i = 0; i < tsCars.Count; i++)
+                    {
+                        var c = tsCars[i];
+                        if (c != null && !cars.Contains(c)) cars.Add(c);
+                    }
+                }
+            }
+            if (session.Consist != null)
+            {
+                for (int i = 0; i < session.Consist.Count; i++)
+                {
+                    var c = session.Consist[i];
+                    if (c != null && !cars.Contains(c)) cars.Add(c);
+                }
+            }
+
+            for (int i = 0; i < cars.Count; i++)
+            {
+                var c = cars[i];
+                if (c == null) continue;
+                var lighting = c.GetComponent<AILocomotiveLighting>();
+                if (lighting != null)
+                {
+                    lighting.Shutdown();
+                    UnityEngine.Object.Destroy(lighting);
+                }
+                ConsistEOTMarker.RemoveFromCar(c);
+                TrainSpawner.ApplyAIDamageImmunity(c, false);
+                AITraffic.Compat.AIDamageImmunityPatches.UnregisterAISimComponents(c);
+            }
+        }
+
+        #endregion
+
         #region Update & Toast Notifications
 
         /// <summary>
@@ -4005,6 +4500,10 @@ namespace AITraffic.Workers
         /// </summary>
         public void Update(float deltaTime)
         {
+            // CRITICAL INVARIANT [WRK-16]: Standalone Run-Around Orders are supervised before Haul Tasks so a consist that
+            // finished or self-aborted hands control back in the same frame.
+            TickStandaloneRunArounds(deltaTime);
+
             // Verify active tasks health
             for (int i = ActiveTasks.Count - 1; i >= 0; i--)
             {

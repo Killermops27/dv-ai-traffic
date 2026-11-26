@@ -60,6 +60,8 @@ namespace AITraffic.Config
     public class EconomyConfig
     {
         public double DispatchBaseFee = 300.0;
+        // CRITICAL INVARIANT [WRK-16]: flat, non-refundable Standalone Run-Around Order fee.
+        public double RunAroundFee = 150.0;
         public double PerMeterRate = 0.06;
         public double PerTonRate = 0.35;
         public string CoPilotResumeHotkey = "Ctrl+A";
@@ -347,6 +349,7 @@ namespace AITraffic.Config
             }
             Economy.PerMeterRate = GetDouble(sec, "PerMeterRate", Economy.PerMeterRate);
             Economy.PerTonRate = GetDouble(sec, "PerTonRate", Economy.PerTonRate);
+            Economy.RunAroundFee = GetDouble(sec, "RunAroundFee", Economy.RunAroundFee);
             Economy.CoPilotResumeHotkey = GetString(sec, "CoPilotResumeHotkey", Economy.CoPilotResumeHotkey);
             if (string.IsNullOrEmpty(Economy.CoPilotResumeHotkey))
             {
@@ -594,6 +597,8 @@ namespace AITraffic.Config
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "PerTonRate = {0:F4}", Economy.PerTonRate));
             sb.AppendLine("; Hotkey to resume from Co-Pilot Standby after Player Takeover in cab (default: Ctrl+A)");
             sb.AppendLine(string.Format("CoPilotResumeHotkey = {0}", !string.IsNullOrEmpty(Economy.CoPilotResumeHotkey) ? Economy.CoPilotResumeHotkey : "Ctrl+A"));
+            sb.AppendLine("; Flat fee for ordering a Standalone Run-Around from the Comms Radio in dollars, never refunded (default: 150.00)");
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "RunAroundFee = {0:F2}", Economy.RunAroundFee));
             sb.AppendLine();
 
             // [Consists]

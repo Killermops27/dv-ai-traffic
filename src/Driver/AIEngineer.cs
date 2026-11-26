@@ -350,6 +350,9 @@ namespace AITraffic.Driver
 
 		private int _runAroundSubPathIndex = 0;
 
+		// CRITICAL INVARIANT [WRK-16]: Standalone Run-Around Order latch — a Haul-Task-free maneuver that parks on completion.
+		private bool _standaloneRunAround = false;
+
 		private ReverseShoveStage _reverseShoveStage = ReverseShoveStage.None;
 
 		private ReverseShovePlan _reverseShovePlan = null;
@@ -1278,6 +1281,9 @@ namespace AITraffic.Driver
 
 		public bool IsRunAroundActive { get { return _runAroundStage != RunAroundStage.None; } }
 
+		/// <summary>True while the active Locomotive Run-Around was ordered as a Standalone Run-Around Order ([WRK-16]).</summary>
+		public bool IsStandaloneRunAround { get { return _standaloneRunAround; } }
+
 		public bool IsReverseShoveActive { get { return _reverseShoveStage != ReverseShoveStage.None; } }
 
 		public bool IsTurnaroundActive { get { return _runAroundStage != RunAroundStage.None || _reverseShoveStage != ReverseShoveStage.None; } }
@@ -1364,6 +1370,10 @@ namespace AITraffic.Driver
 		public event Action<EngineState, EngineState> OnStateChanged;
 
 		public event Action<AIEngineer> OnTerminusArrival;
+
+		// CRITICAL INVARIANT [WRK-16]: fired exactly once after a Standalone Run-Around Order has parked the consist through
+		// EnterTerminusStop(fireArrivalEvent: false), i.e. AFTER every switch lock / signal reservation has been released.
+		public event Action<AIEngineer> OnStandaloneRunAroundCompleted;
 
 		public void RegisterConsistCars(List<TrainCar> cars)
 		{
@@ -12178,6 +12188,18 @@ namespace AITraffic.Driver
 			return true;
 		}
 
+		// CRITICAL INVARIANT [WRK-16]: Standalone Run-Around Order entry point. Reuses InitiateRunAround verbatim (all 8 stages,
+		// [WRK-13] interlocking exemptions, [AIE-03] brake rules); ReadyForDeparture parks the consist instead of departing.
+		public bool InitiateStandaloneRunAround(RunAroundPlan plan, float initialPullingReverser)
+		{
+			if (!InitiateRunAround(plan, initialPullingReverser))
+			{
+				return false;
+			}
+			_standaloneRunAround = true;
+			return true;
+		}
+
 		public void InitiateReverseShove(ReverseShovePlan plan, float initialPullingReverser)
 		{
 			ClearTurnaroundState();
@@ -12267,6 +12289,7 @@ namespace AITraffic.Driver
 			_runAroundPassedRearThroat = false;
 			_runAroundRecommissionTimer = 0f;
 			_runAroundSubPathIndex = 0;
+			_standaloneRunAround = false;
 
 			_reverseShoveStage = ReverseShoveStage.None;
 			_reverseShovePlan = null;
@@ -13621,6 +13644,33 @@ namespace AITraffic.Driver
 
 				case RunAroundStage.ReadyForDeparture:
 				{
+					// CRITICAL INVARIANT [WRK-16]: a Standalone Run-Around Order has no destination route. Park the consist
+					// exactly once through the [AIE-22] latch (EnterTerminusStop also releases [WRK-04] switch locks, signal
+					// reservations and corridor tokens) and then tell WorkerManager that manual control can be returned.
+					// Never fall through: the departure block would assign CurrentPath = null and start driving.
+					if (_standaloneRunAround)
+					{
+						string standaloneLocoId = LocoId;
+						ClearTurnaroundState();
+						EnterTerminusStop(fireArrivalEvent: false);
+						if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+						{
+							Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Standalone Run-Around on '{0}' complete: consist parked, switch locks released.", standaloneLocoId));
+						}
+						try
+						{
+							if (this.OnStandaloneRunAroundCompleted != null)
+							{
+								this.OnStandaloneRunAroundCompleted(this);
+							}
+						}
+						catch (Exception standaloneEx)
+						{
+							Debug.LogError(string.Format("[AITraffic] Error in OnStandaloneRunAroundCompleted callback: {0}", standaloneEx));
+						}
+						break;
+					}
+
 					int startPathIdx;
 					RailPath departPath = ResolveTurnaroundDeparturePath(_runAroundPlan.DeparturePath, out startPathIdx);
 

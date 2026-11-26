@@ -1398,18 +1398,21 @@ namespace AITraffic.Navigation
             HashSet<Junction> fouledJunctions = null,
             int maxLoopPairs = MaxRunAroundLoopPairs,
             RailPath existingForwardPath = null,
-            float extraManeuverOverheadMeters = 0f)
+            float extraManeuverOverheadMeters = 0f,
+            bool allowStandaloneDeparture = false)
         {
             plan = null;
-            if (_graph == null || !_graph.IsInitialized || consistFrontTrack == null || destTrack == null)
+            // CRITICAL INVARIANT [WRK-16]: a Standalone Run-Around Order has no destination track, so destTrack may only be
+            // null when allowStandaloneDeparture is true (DeparturePath then stays null and the maneuver parks on completion).
+            if (_graph == null || !_graph.IsInitialized || consistFrontTrack == null || (destTrack == null && !allowStandaloneDeparture))
                 return false;
 
             if (consistRearTrack == null) consistRearTrack = consistFrontTrack;
 
             var frontEdge = _graph.GetEdge(consistFrontTrack);
             var rearEdge = _graph.GetEdge(consistRearTrack);
-            var destEdge = _graph.GetEdge(destTrack);
-            if (frontEdge == null || rearEdge == null || destEdge == null) return false;
+            var destEdge = allowStandaloneDeparture ? null : _graph.GetEdge(destTrack);
+            if (frontEdge == null || rearEdge == null || (!allowStandaloneDeparture && destEdge == null)) return false;
 
             RailNode frontExitNode = pullingForwardOnFrontTrack ? frontEdge.ToNode : frontEdge.FromNode;
             if (frontExitNode == null || frontExitNode.IsDeadEnd) return false;
@@ -1477,18 +1480,25 @@ namespace AITraffic.Navigation
             }
 
             // 1. Verify that after coupling to the rear end of the consist, pulling forward out of rearExitNode reaches destTrack
-            bool departForwardFromRear = (rearExitNode == rearEdge.ToNode);
-            var departOpts = opts.Clone();
-            departOpts.StrictlyAvoidOccupied = true;
-            var departurePath = FindPath(consistRearTrack, destTrack, departForwardFromRear, departOpts);
-            if (!IsPathContiguous(departurePath))
+            // CRITICAL INVARIANT [WRK-16]: a Standalone Run-Around Order issues no departure route at all — there is no
+            // destination to pull to, so no DeparturePath is verified and it stays null (never a single-track self path).
+            RailPath departurePath = null;
+            if (!allowStandaloneDeparture)
             {
-                return false;
+                bool departForwardFromRear = (rearExitNode == rearEdge.ToNode);
+                var departOpts = opts.Clone();
+                departOpts.StrictlyAvoidOccupied = true;
+                departurePath = FindPath(consistRearTrack, destTrack, departForwardFromRear, departOpts);
+                if (!IsPathContiguous(departurePath))
+                {
+                    return false;
+                }
             }
             bool hasForwardFallback = IsPathContiguous(existingForwardPath);
             float safeOverhead = Mathf.Max(0f, extraManeuverOverheadMeters);
             float minSavings = (safeOverhead > 0f) ? MinReverseShoveSavingsMeters : MinRunAroundSavingsMeters;
-            if (hasForwardFallback && existingForwardPath.TotalDistance - (departurePath.TotalDistance + safeOverhead) < minSavings)
+            if (hasForwardFallback && departurePath != null
+                && existingForwardPath.TotalDistance - (departurePath.TotalDistance + safeOverhead) < minSavings)
             {
                 return false;
             }
@@ -2134,6 +2144,72 @@ namespace AITraffic.Navigation
                     }
 
                     return null;
+                }
+                catch
+                {
+                    return null;
+                }
+            });
+        }
+
+        /// <summary>
+        /// Background-thread-safe async planner for a STANDALONE Locomotive Run-Around Order (no Haul Task, no destination track).
+        /// Snapshots all Unity/RailGraph state on the Main Thread before dispatching Task.Run per [RGR-03].
+        /// </summary>
+        // CRITICAL INVARIANT [WRK-16]: a Standalone Run-Around Order plans with destTrack == null and never adopts a departure route.
+        public static Task<RunAroundPlan> FindStandaloneRunAroundAsync(
+            RailTrack consistFrontTrack,
+            RailTrack consistRearTrack,
+            bool pullingForwardOnFrontTrack,
+            HashSet<RailTrack> consistOccupiedTracks,
+            float consistLength,
+            float locoSetLength,
+            PathfinderOptions baseOptions,
+            HashSet<Junction> fouledJunctions = null)
+        {
+            var graph = RailGraph.Instance;
+            if (graph == null || consistFrontTrack == null)
+                return Task.FromResult<RunAroundPlan>(null);
+            if (!graph.IsInitialized) graph.Initialize();
+
+            // [RGR-03]: validate edges on the Main Thread so the background search never touches UnityEngine.Object.name
+            if (graph.GetEdge(consistFrontTrack) == null)
+                return Task.FromResult<RunAroundPlan>(null);
+
+            var opts = (baseOptions != null) ? baseOptions.Clone() : new PathfinderOptions();
+            opts.StrictlyAvoidOccupied = true; // [RGR-06]
+            opts.AvoidOccupiedTracks = true;   // [RGR-03]: populate same-direction snapshots on Main Thread
+            opts.ConsistLength = Mathf.Max(12f, consistLength);
+            EnsureOptionsSnapshots(opts, graph);
+
+            var consistTracksCopy = (consistOccupiedTracks != null)
+                ? new HashSet<RailTrack>(consistOccupiedTracks)
+                : new HashSet<RailTrack> { consistFrontTrack };
+            var fouledCopy = (fouledJunctions != null && fouledJunctions.Count > 0)
+                ? new HashSet<Junction>(fouledJunctions)
+                : null;
+
+            return Task.Run(() =>
+            {
+                try
+                {
+                    var pf = new Pathfinder(graph);
+                    RunAroundPlan plan;
+                    bool found = pf.TryFindRunAroundPlan(
+                        consistFrontTrack,
+                        consistRearTrack,
+                        pullingForwardOnFrontTrack,
+                        consistTracksCopy,
+                        locoSetLength,
+                        null,
+                        opts,
+                        out plan,
+                        fouledCopy,
+                        MaxRunAroundLoopPairs,
+                        null,
+                        0f,
+                        true);
+                    return found ? plan : null;
                 }
                 catch
                 {

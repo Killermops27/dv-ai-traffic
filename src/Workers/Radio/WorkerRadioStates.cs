@@ -126,6 +126,26 @@ namespace AITraffic.Workers.Radio
                 );
             }
 
+            // CRITICAL INVARIANT [WRK-16]: an active Standalone Run-Around Order is a live monitor entry on the AI WORKER channel.
+            AIEngineer standaloneEngineer = (WorkerManager.Instance != null && loco != null)
+                ? WorkerManager.Instance.GetStandaloneRunAroundEngineer(loco)
+                : null;
+            if (standaloneEngineer != null)
+            {
+                string standaloneStage = !string.IsNullOrEmpty(standaloneEngineer.TurnaroundStatusText)
+                    ? standaloneEngineer.TurnaroundStatusText
+                    : "RUN-AROUND";
+                return new CommsRadioState(
+                    "AI WORKER: RUN-AROUND",
+                    string.Format("{0}\n{1}\nSpd: {2:F0} km/h",
+                        ModCompatManager.GetCarId(loco), standaloneStage, standaloneEngineer.CurrentSpeedKmh),
+                    "MANAGE ORDER",
+                    LCDArrowState.Right,
+                    LEDState.On,
+                    ButtonBehaviourType.Regular
+                );
+            }
+
             List<TrainCar> consist;
             float totalLen;
             float totalMass;
@@ -298,7 +318,13 @@ namespace AITraffic.Workers.Radio
                     utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
                 }
 
-                return new WorkerRadioSelectStationState(_hoveredLoco, 0);
+                // CRITICAL INVARIANT [WRK-16]: an idle consist opens the worker ORDER menu (Haul Task or Standalone
+                // Run-Around) instead of jumping straight into the station picker; a running order opens its monitor.
+                if (WorkerManager.Instance != null && WorkerManager.Instance.HasStandaloneRunAround(_hoveredLoco))
+                {
+                    return new WorkerRadioRunAroundMonitorState(_hoveredLoco, 0);
+                }
+                return new WorkerRadioOrdersState(_hoveredLoco, 0);
             }
 
             return this;
@@ -2231,6 +2257,435 @@ namespace AITraffic.Workers.Radio
                         return new WorkerRadioTrainDetailState(_task, _returnListIndex);
                 }
             }
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Worker ORDER menu for an idle consist targeted with the Comms Radio: Haul Task (existing A-to-B dispatch)
+    /// or the Standalone Run-Around Order ([WRK-16]).
+    /// </summary>
+    public class WorkerRadioOrdersState : AStateBehaviour
+    {
+        private enum OrderOption
+        {
+            HaulTask,
+            RunAround,
+            Back
+        }
+
+        private readonly TrainCar _loco;
+        private readonly int _selectedIndex;
+        private readonly List<OrderOption> _options;
+
+        public WorkerRadioOrdersState(TrainCar loco, int selectedIndex = 0)
+            : this(loco, selectedIndex, BuildOptions(loco))
+        {
+        }
+
+        private WorkerRadioOrdersState(TrainCar loco, int rawIndex, List<OrderOption> options)
+            : this(loco, (options.Count > 0) ? ((rawIndex % options.Count + options.Count) % options.Count) : 0, options, true)
+        {
+        }
+
+        private WorkerRadioOrdersState(TrainCar loco, int selectedIndex, List<OrderOption> options, bool dummy)
+            : base(BuildState(loco, selectedIndex, options))
+        {
+            _loco = loco;
+            _selectedIndex = selectedIndex;
+            _options = options;
+        }
+
+        private static List<OrderOption> BuildOptions(TrainCar loco)
+        {
+            var options = new List<OrderOption>();
+            if (loco == null)
+            {
+                options.Add(OrderOption.Back);
+                return options;
+            }
+            options.Add(OrderOption.HaulTask);
+            options.Add(OrderOption.RunAround);
+            options.Add(OrderOption.Back);
+            return options;
+        }
+
+        private static CommsRadioState BuildState(TrainCar loco, int idx, List<OrderOption> options)
+        {
+            if (loco == null || options == null || options.Count == 0)
+            {
+                return new CommsRadioState("ORDERS", "No train selected.", "BACK", LCDArrowState.Off, LEDState.Off, ButtonBehaviourType.Override);
+            }
+
+            OrderOption opt = options[idx];
+            string locoId = ModCompatManager.GetCarId(loco);
+            string title = string.Format("ORDERS: {0} ({1}/{2})", locoId, idx + 1, options.Count);
+            string body;
+            string actionLabel;
+
+            switch (opt)
+            {
+                case OrderOption.HaulTask:
+                    body = "Haul Task:\nPick destination station\nand arrival track, then\npay the Dispatch Fee.";
+                    actionLabel = "HAUL TASK";
+                    break;
+                case OrderOption.RunAround:
+                    double fee = WorkerManager.GetStandaloneRunAroundFee();
+                    body = string.Format("Standalone Run-Around:\nAI loops the traction set\naround its wagons & parks.\nFee: ${0:N0}", fee);
+                    actionLabel = "RUN-AROUND";
+                    break;
+                default:
+                    body = "Return to Comms Radio\nlaser scan mode.";
+                    actionLabel = "BACK TO SCAN";
+                    break;
+            }
+
+            return new CommsRadioState(title, body, actionLabel, LCDArrowState.Right, LEDState.On, ButtonBehaviourType.Override);
+        }
+
+        public override AStateBehaviour OnAction(CommsRadioUtility utility, InputAction action)
+        {
+            if (_loco == null || _options == null || _options.Count == 0)
+            {
+                return new WorkerRadioScanState();
+            }
+
+            if (action == InputAction.Up)
+            {
+                if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.HoverOver, utility.SignalOrigin);
+                return new WorkerRadioOrdersState(_loco, _selectedIndex - 1);
+            }
+
+            if (action == InputAction.Down)
+            {
+                if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.HoverOver, utility.SignalOrigin);
+                return new WorkerRadioOrdersState(_loco, _selectedIndex + 1);
+            }
+
+            if (action == InputAction.Activate)
+            {
+                OrderOption selected = _options[_selectedIndex];
+                if (selected == OrderOption.HaulTask)
+                {
+                    if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
+                    return new WorkerRadioSelectStationState(_loco, 0);
+                }
+                if (selected == OrderOption.RunAround)
+                {
+                    string reason = string.Empty;
+                    bool canOrder = WorkerManager.Instance != null && WorkerManager.Instance.CanOrderStandaloneRunAround(_loco, out reason);
+                    if (!canOrder)
+                    {
+                        if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Warning, utility.SignalOrigin);
+                        return new WorkerRadioRunAroundOrderState(_loco, !string.IsNullOrEmpty(reason) ? reason : "Run-Around unavailable.");
+                    }
+                    if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
+                    return new WorkerRadioRunAroundOrderState(_loco);
+                }
+                if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Cancel, utility.SignalOrigin);
+                return new WorkerRadioScanState();
+            }
+
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Standalone Run-Around Order screen ([WRK-16]): background loop search, fee/wallet confirmation and dispatch.
+    /// </summary>
+    public class WorkerRadioRunAroundOrderState : AStateBehaviour
+    {
+        private readonly TrainCar _loco;
+        private readonly System.Threading.Tasks.Task<RunAroundPlan> _pendingSearch;
+        private readonly RunAroundPlan _resolvedPlan;
+        private readonly double _fee;
+
+        public WorkerRadioRunAroundOrderState(TrainCar loco)
+            : this(loco, BeginSearch(loco), null, null, WorkerManager.GetStandaloneRunAroundFee())
+        {
+        }
+
+        public WorkerRadioRunAroundOrderState(TrainCar loco, string errorText)
+            : this(loco, null, null, errorText, WorkerManager.GetStandaloneRunAroundFee())
+        {
+        }
+
+        private WorkerRadioRunAroundOrderState(TrainCar loco, System.Threading.Tasks.Task<RunAroundPlan> pending, RunAroundPlan plan, string errorText, double fee)
+            : base(BuildState(loco, pending, plan, errorText, fee))
+        {
+            _loco = loco;
+            _pendingSearch = pending;
+            _resolvedPlan = plan;
+            _fee = fee;
+        }
+
+        // CRITICAL INVARIANT [WRK-16, RGR-03]: the loop search always runs on the Pathfinder background thread — never
+        // synchronously inside a Comms Radio state constructor.
+        private static System.Threading.Tasks.Task<RunAroundPlan> BeginSearch(TrainCar loco)
+        {
+            if (loco == null || WorkerManager.Instance == null) return null;
+            RailTrack originTrack = WorkerManager.Instance.GetCurrentTrack(loco);
+            if (originTrack == null) return null;
+
+            var opts = new PathfinderOptions
+            {
+                Requester = loco,
+                RequesterTrainset = loco.trainset,
+                ConsistLength = 12f,
+                PreferSpeedOverDistance = true,
+                AvoidOccupiedTracks = true,
+                StrictlyAvoidOccupied = true,
+                PreventPlayerOvertake = false,
+                MaxSearchDistance = 5000000f
+            };
+            return WorkerManager.Instance.BeginAsyncStandaloneRunAroundSearch(loco, originTrack, opts);
+        }
+
+        private static CommsRadioState BuildState(TrainCar loco, System.Threading.Tasks.Task<RunAroundPlan> pending, RunAroundPlan plan, string errorText, double fee)
+        {
+            if (!string.IsNullOrEmpty(errorText))
+            {
+                return new CommsRadioState(
+                    "CANNOT RUN-AROUND",
+                    string.Format("{0}\n\n[Trigger: Return]", errorText),
+                    "RETURN",
+                    LCDArrowState.Off,
+                    LEDState.Off,
+                    ButtonBehaviourType.Override
+                );
+            }
+
+            if (loco == null)
+            {
+                return new CommsRadioState(
+                    "CANNOT RUN-AROUND",
+                    "No train selected.\n\n[Trigger: Return]",
+                    "RETURN",
+                    LCDArrowState.Off,
+                    LEDState.Off,
+                    ButtonBehaviourType.Override
+                );
+            }
+
+            string locoId = ModCompatManager.GetCarId(loco);
+            if (plan == null)
+            {
+                return new CommsRadioState(
+                    "PLANNING RUN-AROUND...",
+                    string.Format("{0}\nSearching for a clear\nloop around the wagons...", locoId),
+                    "WAIT...",
+                    LCDArrowState.Off,
+                    LEDState.On,
+                    ButtonBehaviourType.Override
+                );
+            }
+
+            double wallet = Inventory.Instance != null ? Inventory.Instance.PlayerMoney : 0.0;
+            string walletTag = wallet < fee ? " [LOW FUNDS]" : string.Empty;
+            float loopDist = (plan.LoopPath != null) ? plan.LoopPath.TotalDistance : 0f;
+
+            return new CommsRadioState(
+                "RUN-AROUND READY",
+                string.Format("<b>{0}</b>\nLoop: {1:F0}m | Fee: ${2:N0}{3}\n[Trigger: Order & Pay]",
+                    locoId, loopDist, fee, walletTag),
+                "ORDER RUN-AROUND",
+                LCDArrowState.Right,
+                LEDState.On,
+                ButtonBehaviourType.Override
+            );
+        }
+
+        public override AStateBehaviour OnUpdate(CommsRadioUtility utility)
+        {
+            if (_pendingSearch != null && _pendingSearch.IsCompleted)
+            {
+                RunAroundPlan plan = (_pendingSearch.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+                    ? _pendingSearch.Result
+                    : null;
+                if (plan == null)
+                {
+                    return new WorkerRadioRunAroundOrderState(_loco, "No clear run-around loop\nfound around this cut\n(an empty parallel\nloop is required).");
+                }
+                return new WorkerRadioRunAroundOrderState(_loco, null, plan, null, _fee);
+            }
+            return this;
+        }
+
+        public override AStateBehaviour OnAction(CommsRadioUtility utility, InputAction action)
+        {
+            if (action == InputAction.Up || action == InputAction.Down)
+            {
+                if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Cancel, utility.SignalOrigin);
+                return new WorkerRadioOrdersState(_loco, 0);
+            }
+
+            if (action == InputAction.Activate)
+            {
+                if (_pendingSearch != null && !_pendingSearch.IsCompleted)
+                {
+                    return this;
+                }
+                if (_resolvedPlan == null || _loco == null || WorkerManager.Instance == null)
+                {
+                    if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Warning, utility.SignalOrigin);
+                    return new WorkerRadioScanState();
+                }
+
+                string status;
+                if (WorkerManager.Instance.DispatchStandaloneRunAround(_loco, _resolvedPlan, out status))
+                {
+                    if (utility != null)
+                    {
+                        utility.PlaySound(VanillaSoundCommsRadio.MoneyRemoved, utility.SignalOrigin);
+                        utility.PlaySound(VanillaSoundCommsRadio.Confirm, utility.SignalOrigin);
+                    }
+                    return new WorkerRadioScanState();
+                }
+
+                if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Warning, utility.SignalOrigin);
+                return new WorkerRadioRunAroundOrderState(_loco, !string.IsNullOrEmpty(status) ? status : "Run-Around could not be ordered.");
+            }
+
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// Live monitor for an active Standalone Run-Around Order ([WRK-16]) with a single, always-available CANCEL entry.
+    /// </summary>
+    public class WorkerRadioRunAroundMonitorState : AStateBehaviour
+    {
+        private enum MonitorOption
+        {
+            Back,
+            CancelOrder
+        }
+
+        private readonly TrainCar _loco;
+        private readonly int _selectedIndex;
+        private readonly List<MonitorOption> _options;
+        private float _refreshTimer;
+
+        public WorkerRadioRunAroundMonitorState(TrainCar loco, int selectedIndex = 0)
+            : this(loco, selectedIndex, BuildOptions())
+        {
+        }
+
+        private WorkerRadioRunAroundMonitorState(TrainCar loco, int rawIndex, List<MonitorOption> options)
+            : this(loco, (options.Count > 0) ? ((rawIndex % options.Count + options.Count) % options.Count) : 0, options, true)
+        {
+        }
+
+        private WorkerRadioRunAroundMonitorState(TrainCar loco, int selectedIndex, List<MonitorOption> options, bool dummy)
+            : base(BuildState(loco, selectedIndex, options))
+        {
+            _loco = loco;
+            _selectedIndex = selectedIndex;
+            _options = options;
+            _refreshTimer = 0.5f;
+        }
+
+        private static List<MonitorOption> BuildOptions()
+        {
+            return new List<MonitorOption> { MonitorOption.Back, MonitorOption.CancelOrder };
+        }
+
+        private static CommsRadioState BuildState(TrainCar loco, int idx, List<MonitorOption> options)
+        {
+            AIEngineer engineer = (WorkerManager.Instance != null && loco != null)
+                ? WorkerManager.Instance.GetStandaloneRunAroundEngineer(loco)
+                : null;
+
+            if (loco == null || engineer == null)
+            {
+                return new CommsRadioState(
+                    "RUN-AROUND",
+                    "No Run-Around Order is\nactive on this consist.\n[Trigger: Return]",
+                    "BACK TO SCAN",
+                    LCDArrowState.Off,
+                    LEDState.Off,
+                    ButtonBehaviourType.Override
+                );
+            }
+
+            MonitorOption opt = options[idx];
+            string locoId = ModCompatManager.GetCarId(loco);
+            string title = string.Format("RUN-AROUND {0} ({1}/{2})", locoId, idx + 1, options.Count);
+
+            if (opt == MonitorOption.CancelOrder)
+            {
+                return new CommsRadioState(
+                    title,
+                    "Cancel Run-Around:\nPark the consist now and\nreturn manual control.\nFee is not refunded.",
+                    "CANCEL ORDER",
+                    LCDArrowState.Right,
+                    LEDState.On,
+                    ButtonBehaviourType.Override
+                );
+            }
+
+            string stage = !string.IsNullOrEmpty(engineer.TurnaroundStatusText)
+                ? engineer.TurnaroundStatusText
+                : "RUN-AROUND";
+            int carCount = (loco.trainset != null && loco.trainset.cars != null) ? loco.trainset.cars.Count : 1;
+
+            return new CommsRadioState(
+                title,
+                string.Format("{0} ({1}c)\n{2}\nSpd: {3:F0} km/h | [Scroll]",
+                    locoId, carCount, stage, engineer.CurrentSpeedKmh),
+                "BACK TO SCAN",
+                LCDArrowState.Right,
+                LEDState.On,
+                ButtonBehaviourType.Override
+            );
+        }
+
+        public override AStateBehaviour OnUpdate(CommsRadioUtility utility)
+        {
+            _refreshTimer -= Time.deltaTime;
+            if (_refreshTimer <= 0f)
+            {
+                return new WorkerRadioRunAroundMonitorState(_loco, _selectedIndex);
+            }
+            return this;
+        }
+
+        public override AStateBehaviour OnAction(CommsRadioUtility utility, InputAction action)
+        {
+            if (_loco == null || _options == null || _options.Count == 0)
+            {
+                return new WorkerRadioScanState();
+            }
+
+            if (action == InputAction.Up)
+            {
+                if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.HoverOver, utility.SignalOrigin);
+                return new WorkerRadioRunAroundMonitorState(_loco, _selectedIndex - 1);
+            }
+
+            if (action == InputAction.Down)
+            {
+                if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.HoverOver, utility.SignalOrigin);
+                return new WorkerRadioRunAroundMonitorState(_loco, _selectedIndex + 1);
+            }
+
+            if (action == InputAction.Activate)
+            {
+                MonitorOption selected = _options[_selectedIndex];
+                if (selected == MonitorOption.CancelOrder && WorkerManager.Instance != null)
+                {
+                    string message;
+                    bool cancelled = WorkerManager.Instance.CancelStandaloneRunAround(_loco, out message);
+                    if (utility != null)
+                    {
+                        utility.PlaySound(cancelled ? VanillaSoundCommsRadio.Cancel : VanillaSoundCommsRadio.Warning, utility.SignalOrigin);
+                    }
+                    return new WorkerRadioScanState();
+                }
+                if (utility != null) utility.PlaySound(VanillaSoundCommsRadio.Cancel, utility.SignalOrigin);
+                return new WorkerRadioScanState();
+            }
+
             return this;
         }
     }

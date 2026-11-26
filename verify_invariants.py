@@ -411,6 +411,18 @@ MANDATORY_INVARIANTS = [
         ],
         "min_count": 9,
         "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-15]"
+    },
+    {
+        "tag": "WRK-16",
+        "description": "Standalone Run-Around Order: Destination-Free Planning, Terminal-Stage Park Hook & Non-Refundable Flat Fee",
+        "expected_files": [
+            "Navigation/Pathfinder.cs",
+            "Driver/AIEngineer.cs",
+            "Workers/WorkerManager.cs",
+            "Workers/Radio/WorkerRadioStates.cs"
+        ],
+        "min_count": 12,
+        "graveyard_ref": "GRAVEYARD.md Section 5 [WRK-16]"
     }
 ]
 
@@ -1676,6 +1688,41 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                ["DispatchConsoleManager.InitializeForWorld();",
                 "DispatchConsoleManager.ResetForWorldUnload();"],
                [], "WRK-15")
+
+    # WRK-16: Standalone Run-Around Order (Haul-Task-free Comms Radio maneuver)
+    check_file("Navigation/Pathfinder.cs",
+               ["public bool TryFindRunAroundPlan(",
+                "bool allowStandaloneDeparture = false",
+                "public static Task<RunAroundPlan> FindStandaloneRunAroundAsync("],
+               [], "WRK-16")
+
+    check_file("Driver/AIEngineer.cs",
+               ["private bool _standaloneRunAround = false;",
+                "public bool IsStandaloneRunAround",
+                "public event Action<AIEngineer> OnStandaloneRunAroundCompleted;",
+                "public bool InitiateStandaloneRunAround(RunAroundPlan plan, float initialPullingReverser)",
+                "if (_standaloneRunAround)"],
+               [], "WRK-16")
+
+    check_file("Workers/WorkerManager.cs",
+               ["private readonly List<StandaloneRunAroundSession> _standaloneRunAroundSessions",
+                "public static double GetStandaloneRunAroundFee()",
+                "public bool CanOrderStandaloneRunAround(TrainCar leadLoco, out string reason)",
+                "public System.Threading.Tasks.Task<RunAroundPlan> BeginAsyncStandaloneRunAroundSearch(",
+                "public bool DispatchStandaloneRunAround(TrainCar leadLoco, RunAroundPlan plan, out string statusMessage)",
+                "public bool CancelStandaloneRunAround(TrainCar car, out string message)",
+                "TickStandaloneRunArounds(deltaTime);",
+                "PrepareConsistForWorkerDrive("],
+               [], "WRK-16")
+
+    check_file("Workers/Radio/WorkerRadioStates.cs",
+               ["public class WorkerRadioOrdersState",
+                "public class WorkerRadioRunAroundOrderState",
+                "public class WorkerRadioRunAroundMonitorState",
+                "GetStandaloneRunAroundEngineer(",
+                "DispatchStandaloneRunAround(",
+                "CancelStandaloneRunAround("],
+               [], "WRK-16")
 
     # Slice 1 routing & FLT-11 civilian yard regression guards
     check_file("Fleet/TrainSpawner.cs",

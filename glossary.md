@@ -358,6 +358,9 @@ Reserved strictly for vanilla Derail Valley procedural station jobs (never used 
 ### Set-Out
 Intermediate **Itinerary Leg** operation in which a **Worker Train** enters a **Double-Ended Track**, secures a single handbrake on a trailing **Wagon Cut**, uncouples it clear of switches, verifies retained brake pipe pressure, and continues with the remaining cars.
 
+### Standalone Run-Around Order
+Comms Radio **AI Worker Mode** order that executes a **Locomotive Run-Around** on an idle consist **without** a **Haul Task**, destination or **Itinerary**: the **Head-End Traction Set** loops around its **Wagon Cut**, recouples, recharges the brake pipe, parks the consist with exactly one handbrake and returns manual control. Charged at a flat non-refundable fee (`[Economy] RunAroundFee`, default `$150`) and cancellable through its radio monitor screen (`CANCEL ORDER`).
+
 ### Station Wake-Up
 Track-aware activation of destination station job spawning as a **Worker Train** approaches (~1,200 m), while protecting tracks occupied by AI equipment from vanilla cleanup.
 
