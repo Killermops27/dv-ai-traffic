@@ -315,6 +315,19 @@ namespace AITraffic.Driver
 
 		private byte _trailingLoopMainlineBranch = 0;
 
+		// CRITICAL INVARIANT [AIE-26]: Yield Reverse path, non-conflicting refuge exclusion, and multi-corridor scratch state
+		private readonly List<RailTrack> _yieldReversePathTracks = new List<RailTrack>();
+
+		private readonly HashSet<RailTrack> _yieldReverseAvoidTracks = new HashSet<RailTrack>();
+
+		private readonly HashSet<RailTrack> _corridorTracksSetScratch = new HashSet<RailTrack>();
+
+		private readonly List<string> _corridorIdsScratch = new List<string>();
+
+		private int _trailingLoopMainlineStartIdx = 0;
+
+		private AIEngineer _yieldReverseTargetEngineer = null;
+
 		private float _corridorClearConfirmTimer = 0f;
 
 		// Package 5 [WRK-13]: Autonomous Locomotive Run-Around & On-Sight Shunting Reverse Shove state
@@ -1470,6 +1483,19 @@ namespace AITraffic.Driver
 				{
 					return true;
 				}
+				// CRITICAL INVARIANT [AIE-26]: During Yield Reverse, never protect forward switches (such as a contested T-junction);
+				// protect only the active trailing refuge switch and intermediate reverse-path switches while backing up.
+				if (_yieldReverseStage != YieldReverseStage.None)
+				{
+					if (_yieldReverseStage == YieldReverseStage.ReversingToPassingLoop || _yieldReverseStage == YieldReverseStage.DuckingIntoPassingLoop)
+					{
+						if (junction == _trailingLoopSwitch || IsJunctionOnYieldReversePath(junction))
+						{
+							return !SignalRegistry.IsSwitchReservedByPlayerSignal(junction);
+						}
+					}
+					return false;
+				}
 				Vector3 trailingCarPosition = GetTrailingCarPosition();
 				Vector3 rhs = junction.position - trailingCarPosition;
 				Vector3 lhs = _trainCar.transform.forward * ((TargetDirection >= 0f) ? 1f : (-1f));
@@ -2076,6 +2102,7 @@ namespace AITraffic.Driver
 			ClearRightHandRealignState();
 			ClearTurnaroundState();
 			ClearSetOutState();
+			ClearYieldReversePlanState();
 			ReleaseAllSignalReservations();
 			ClearShuntingState();
 			if (TrafficManager.IsRunning && TrafficManager.Instance != null)
@@ -5644,9 +5671,11 @@ namespace AITraffic.Driver
 			float num4 = ((railTrack.curve != null) ? railTrack.curve.length : 50f);
 			float num5 = ((TargetDirection >= 0f) ? Mathf.Max(0f, num4 - (float)num3) : Mathf.Max(0f, (float)num3));
 			num2 = num5;
+			// CRITICAL INVARIANT [AIE-26]: Classify paired Double-Track Corridors via ParallelEdge != null so unpaired
+			// DoubleTrack-mod single-track connectors/T-junction legs are never misclassified as multi-track holding zones.
 			RailEdge edge = RailGraph.Instance.GetEdge(railTrack);
-			bool flag2 = (edge != null && edge.IsDoubleTrackMainline) || (railTrack != null && railTrack.name != null && (railTrack.name.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 || railTrack.name.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0));
-			bool flag3 = Pathfinder.IsPassingLoopTrack(railTrack);
+			bool flag2 = IsPairedDoubleTrackEdge(edge);
+			bool flag3 = (edge != null && edge.IsPassingLoop) || Pathfinder.IsPassingLoopTrack(railTrack);
 			bool flag4 = edge != null && !flag2 && !edge.IsYardTrack && !flag3;
 			if (flag4)
 			{
@@ -5670,9 +5699,9 @@ namespace AITraffic.Driver
 					continue;
 				}
 				RailEdge edge2 = RailGraph.Instance.GetEdge(railTrack2);
-				bool flag5 = (edge2 != null && edge2.IsDoubleTrackMainline) || (railTrack2 != null && railTrack2.name != null && (railTrack2.name.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 || railTrack2.name.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0));
-				bool flag6 = Pathfinder.IsPassingLoopTrack(railTrack2);
-				if (!flag && (flag2 || flag3) && (flag5 || flag6))
+				bool flag5 = IsPairedDoubleTrackEdge(edge2);
+				bool flag6 = (edge2 != null && edge2.IsPassingLoop) || Pathfinder.IsPassingLoopTrack(railTrack2);
+				if (!flag && edge2 != null && edge2.IsYardTrack)
 				{
 					break;
 				}
@@ -5704,6 +5733,8 @@ namespace AITraffic.Driver
 			bool flag7 = false;
 			bool flag8 = false;
 			bool flag9 = false;
+			bool workerConflictViaIntentOnly = false;
+			bool workerCommittedOnSingleTrack = false;
 			AIEngineer aIEngineer = null;
 			string text = null;
 			bool flag10 = Main.Settings != null && Main.Settings.RideAlongMode;
@@ -5722,11 +5753,10 @@ namespace AITraffic.Driver
 					AIEngineer aIEngineer2 = holder as AIEngineer;
 					if (aIEngineer2 != null && aIEngineer2.IsWorkerDriven)
 					{
-						Vector3 lhs2 = ((_trainCar != null) ? (_trainCar.transform.forward * _desiredReverser) : Vector3.zero);
-						Vector3 rhs2 = ((aIEngineer2._trainCar != null) ? (aIEngineer2._trainCar.transform.forward * aIEngineer2._desiredReverser) : Vector3.zero);
-						if (Vector3.Dot(lhs2, rhs2) < 0f || aIEngineer2.CurrentSpeedKmh < 1.5f)
+						if (IsOpposingOnCorridorTrack(aIEngineer2, track) || aIEngineer2.CurrentSpeedKmh < 1.5f)
 						{
 							flag8 = true;
+							workerCommittedOnSingleTrack = true;
 							aIEngineer = aIEngineer2;
 							text = FormatCorridorConflictReason("Worker " + aIEngineer2.LocoId, track, aIEngineer2);
 							break;
@@ -5739,9 +5769,7 @@ namespace AITraffic.Driver
 						text = FormatCorridorConflictReason("Unknown reservation", track, null);
 						break;
 					}
-					Vector3 lhs = ((_trainCar != null) ? (_trainCar.transform.forward * _desiredReverser) : Vector3.zero);
-					Vector3 rhs = ((aIEngineer2._trainCar != null) ? (aIEngineer2._trainCar.transform.forward * aIEngineer2._desiredReverser) : Vector3.zero);
-					bool flag11 = Vector3.Dot(lhs, rhs) < 0f;
+					bool flag11 = IsOpposingOnCorridorTrack(aIEngineer2, track);
 					bool flag12 = aIEngineer2.CurrentSpeedKmh < 1.5f;
 					if (flag11 || flag12)
 					{
@@ -5761,17 +5789,33 @@ namespace AITraffic.Driver
 					AIEngineer aIEngineer3 = activeEngineers[k];
 					if (aIEngineer3 != null && aIEngineer3 != this && aIEngineer3.IsWorkerDriven && aIEngineer3.CurrentTrack != null && corridorTracksCache.Contains(aIEngineer3.CurrentTrack))
 					{
-						Vector3 lhs3 = ((_trainCar != null) ? (_trainCar.transform.forward * _desiredReverser) : Vector3.zero);
-						Vector3 rhs3 = ((aIEngineer3._trainCar != null) ? (aIEngineer3._trainCar.transform.forward * aIEngineer3._desiredReverser) : Vector3.zero);
-						if (Vector3.Dot(lhs3, rhs3) < 0f || aIEngineer3.CurrentSpeedKmh < 1.5f)
+						if (IsOpposingOnCorridorTrack(aIEngineer3, aIEngineer3.CurrentTrack) || aIEngineer3.CurrentSpeedKmh < 1.5f)
 						{
 							flag8 = true;
+							workerCommittedOnSingleTrack = true;
 							aIEngineer = aIEngineer3;
 							text = FormatCorridorConflictReason("Worker " + aIEngineer3.LocoId, aIEngineer3.CurrentTrack, aIEngineer3);
 							break;
 						}
 						continue;
 					}
+				}
+			}
+			// CRITICAL INVARIANT [AIE-26]: Proactive Worker Train route-intent conflict detection (Ambient Trains only).
+			// Detects active Worker Trains intending to enter our Single-Track Corridor in the opposing topological direction
+			// (including across 3-way T-junctions where the Worker Train approaches on a third leg).
+			if (!IsWorkerDriven && !flag7 && !flag8)
+			{
+				AIEngineer intentWorker;
+				RailTrack intentTrack;
+				bool intentWorkerCommitted;
+				if (TryFindConflictingWorkerRouteIntent(corridorTracksCache, out intentWorker, out intentTrack, out intentWorkerCommitted))
+				{
+					flag8 = true;
+					workerConflictViaIntentOnly = true;
+					workerCommittedOnSingleTrack = intentWorkerCommitted;
+					aIEngineer = intentWorker;
+					text = FormatCorridorConflictReason("Worker " + intentWorker.LocoId + " route intent", intentTrack, intentWorker);
 				}
 			}
 			bool flag13 = false;
@@ -5805,6 +5849,26 @@ namespace AITraffic.Driver
 						}
 						break;
 					}
+				}
+			}
+			// CRITICAL INVARIANT [AIE-26]: When an Ambient Train is already inside a Single-Track Corridor and a conflicting
+			// Worker Train is detected via planned-route intent only, allow the Ambient Train to finish clearing forward if:
+			// (a) the Worker Train is still safely in multi-track/yard (!workerCommittedOnSingleTrack) AND we are not stopped/blocked, OR
+			// (b) the Worker Train is on a diverging third T-junction leg (not on our remaining corridor) AND we are moving freely
+			//     with a non-red Governing Signal and clear track ahead to clear the branch forward.
+			// As soon as the Ambient Train is stopped/blocked at a red Governing Signal or facing a committed head-on Worker Train,
+			// it yields and executes Yield Reverse immediately.
+			bool isSelfBlockedOnSingleTrack = CurrentSpeedKmh < 1.5f
+				|| !float.IsInfinity(DistanceToObstacle)
+				|| (GoverningSignal != null && DistanceToGoverningSignal < 600f && GoverningSignal.IsOn && GoverningSignal.CurrentAspect != null && GoverningSignal.CurrentAspect.DisallowPassing);
+			if (flag8 && workerConflictViaIntentOnly && !flag7 && !flag9 && !flag13 && flag4 && num <= 10f)
+			{
+				bool workerOnOurCorridor = aIEngineer != null && aIEngineer.CurrentTrack != null && corridorTracksCache.Contains(aIEngineer.CurrentTrack);
+				if (!isSelfBlockedOnSingleTrack && (!workerCommittedOnSingleTrack || !workerOnOurCorridor))
+				{
+					flag8 = false;
+					aIEngineer = null;
+					text = null;
 				}
 			}
 			if (flag7 || flag8 || flag9 || flag13)
@@ -5920,15 +5984,16 @@ namespace AITraffic.Driver
 						}
 						_corridorHoldDistance = Mathf.Min(_corridorHoldDistance, b2);
 					}
-					else if ((DistanceToObstacle < 500f || CurrentSpeedKmh < 1.5f) && FindNearestTrailingPassingLoop(out _trailingLoopSwitch, out _trailingLoopBranch, out _trailingLoopTrack))
+					else if ((DistanceToObstacle < 500f || CurrentSpeedKmh < 1.5f || (flag8 && (workerCommittedOnSingleTrack || isSelfBlockedOnSingleTrack))) && TryPrepareYieldReverseForConflict(aIEngineer))
 					{
 						if (_yieldReverseStage == YieldReverseStage.None)
 						{
 							_yieldReverseStage = YieldReverseStage.HaltAndYield;
 							_yieldReverseTimer = 0f;
+							ReleaseForwardLocksAndSignalReservationsForYieldReverse();
 							if (Main.IsDebugLoggingEnabled)
 							{
-								Main.LogDebug(string.Format("[AITraffic] Face-to-face confrontation on single track! Train '{0}' initiating yield & reverse protocol.", LocoId));
+								Main.LogDebug(string.Format("[AITraffic] Single-track conflict! Train '{0}' initiating Yield Reverse into trailing refuge '{1}'. Reason: {2}", LocoId, _trailingLoopTrack != null ? _trailingLoopTrack.name : "unknown", text));
 							}
 						}
 						_isHoldingForCorridor = true;
@@ -5972,15 +6037,16 @@ namespace AITraffic.Driver
 						}
 						_corridorHoldDistance = Mathf.Min(_corridorHoldDistance, b2);
 					}
-					else if (!IsWorkerDriven && (((flag7 || flag8) && (DistanceToObstacle < 500f || CurrentSpeedKmh < 1.5f)) || (aIEngineer != null && DistanceToObstacle < 120f)) && FindNearestTrailingPassingLoop(out _trailingLoopSwitch, out _trailingLoopBranch, out _trailingLoopTrack))
+					else if (!IsWorkerDriven && (((flag7 || flag8) && (DistanceToObstacle < 500f || CurrentSpeedKmh < 1.5f || workerCommittedOnSingleTrack)) || (aIEngineer != null && DistanceToObstacle < 120f)) && TryPrepareYieldReverseForConflict(aIEngineer))
 					{
 						if (_yieldReverseStage == YieldReverseStage.None)
 						{
 							_yieldReverseStage = YieldReverseStage.HaltAndYield;
 							_yieldReverseTimer = 0f;
+							ReleaseForwardLocksAndSignalReservationsForYieldReverse();
 							if (Main.IsDebugLoggingEnabled)
 							{
-								Main.LogDebug(string.Format("[AITraffic] Standoff on single track! Train '{0}' yielding and reversing for opposing train.", LocoId));
+								Main.LogDebug(string.Format("[AITraffic] Standoff on single track! Train '{0}' yielding and reversing into '{1}' for opposing train.", LocoId, _trailingLoopTrack != null ? _trailingLoopTrack.name : "unknown"));
 							}
 						}
 						_isHoldingForCorridor = true;
@@ -6043,12 +6109,13 @@ namespace AITraffic.Driver
 				}
 				if (!_isHoldingForCorridor && (flag2 || flag3 || num > 10f) && num <= 150f && corridorTracksCache.Count > 0)
 				{
-					if (!RailGraph.Instance.TryAcquireCorridorToken(corridorTracksCache, this))
+					string blockingCorridorId;
+					if (!RailGraph.Instance.TryAcquireCorridorTokens(corridorTracksCache, this, out blockingCorridorId))
 					{
 						ReleaseClearedCorridorTracksAndTokens(null, false);
 						_isHoldingInMultiTrack = true;
 						_isHoldingForCorridor = true;
-						string corridorId = RailGraph.Instance.GetCanonicalCorridorId(corridorTracksCache);
+						string corridorId = !string.IsNullOrEmpty(blockingCorridorId) ? blockingCorridorId : RailGraph.Instance.GetCanonicalCorridorId(corridorTracksCache);
 						object tokHolder;
 						AIEngineer tokEng = (!string.IsNullOrEmpty(corridorId) && RailGraph.Instance.TryGetCorridorTokenHolder(corridorId, out tokHolder)) ? (tokHolder as AIEngineer) : null;
 						string tokenOwner = (tokEng != null) ? ("Token held by " + tokEng.LocoId) : "Waiting for corridor token";
@@ -6151,9 +6218,13 @@ namespace AITraffic.Driver
 
 			if (keepCurrentCorridorToken && currentCorridorTracks != null && currentCorridorTracks.Count > 0)
 			{
-				string currentId = RailGraph.Instance.GetCanonicalCorridorId(currentCorridorTracks);
-				if (!string.IsNullOrEmpty(currentId))
-					_keepCorridorIdsScratch.Add(currentId);
+				RailGraph.Instance.CollectCorridorIdsForTracks(currentCorridorTracks, _corridorIdsScratch);
+				for (int cidIdx = 0; cidIdx < _corridorIdsScratch.Count; cidIdx++)
+				{
+					string currentId = _corridorIdsScratch[cidIdx];
+					if (!string.IsNullOrEmpty(currentId))
+						_keepCorridorIdsScratch.Add(currentId);
+				}
 			}
 
 			if (_activeCorridorTracks.Count > 0)
@@ -6241,46 +6312,512 @@ namespace AITraffic.Driver
 			_activeCorridorTracks.Clear();
 		}
 
+		// CRITICAL INVARIANT [AIE-26]: True paired Double-Track Corridor predicate (excludes unpaired DoubleTrack-mod single-track splines).
+		private static bool IsPairedDoubleTrackEdge(RailEdge edge)
+		{
+			return edge != null && edge.IsDoubleTrackMainline && edge.ParallelEdge != null;
+		}
+
+		private static bool IsPassingLoopOrPairedDoubleTrack(RailEdge edge, RailTrack track)
+		{
+			if (IsPairedDoubleTrackEdge(edge)) return true;
+			if (edge != null && edge.IsPassingLoop) return true;
+			return track != null && Pathfinder.IsPassingLoopTrack(track);
+		}
+
+		private static int GetPathEdgeTravelSign(AIEngineer eng, int pathIdx)
+		{
+			if (eng == null || eng.CurrentPath == null || eng.CurrentPath.Tracks == null || RailGraph.Instance == null)
+			{
+				return 0;
+			}
+			List<RailTrack> tracks = eng.CurrentPath.Tracks;
+			if (pathIdx < 0 || pathIdx >= tracks.Count || tracks[pathIdx] == null)
+			{
+				return 0;
+			}
+			RailEdge edge = RailGraph.Instance.GetEdge(tracks[pathIdx]);
+			if (edge == null)
+			{
+				return 0;
+			}
+			if (pathIdx + 1 < tracks.Count && tracks[pathIdx + 1] != null)
+			{
+				RailEdge nextEdge = RailGraph.Instance.GetEdge(tracks[pathIdx + 1]);
+				if (nextEdge != null)
+				{
+					if (edge.ToNode != null && (edge.ToNode == nextEdge.FromNode || edge.ToNode == nextEdge.ToNode)) return 1;
+					if (edge.FromNode != null && (edge.FromNode == nextEdge.FromNode || edge.FromNode == nextEdge.ToNode)) return -1;
+				}
+			}
+			if (pathIdx - 1 >= 0 && tracks[pathIdx - 1] != null)
+			{
+				RailEdge prevEdge = RailGraph.Instance.GetEdge(tracks[pathIdx - 1]);
+				if (prevEdge != null)
+				{
+					if (edge.FromNode != null && (edge.FromNode == prevEdge.FromNode || edge.FromNode == prevEdge.ToNode)) return 1;
+					if (edge.ToNode != null && (edge.ToNode == prevEdge.FromNode || edge.ToNode == prevEdge.ToNode)) return -1;
+				}
+			}
+			if (pathIdx == eng.CurrentPathTrackIndex)
+			{
+				return (eng.TargetDirection >= 0f) ? 1 : -1;
+			}
+			return 0;
+		}
+
+		private bool IsOpposingOnCorridorTrack(AIEngineer other, RailTrack sharedTrack)
+		{
+			if (other == null)
+			{
+				return false;
+			}
+			if (sharedTrack != null && CurrentPath != null && CurrentPath.Tracks != null && other.CurrentPath != null && other.CurrentPath.Tracks != null)
+			{
+				int myStart = Mathf.Clamp(CurrentPathTrackIndex, 0, Math.Max(0, CurrentPath.Tracks.Count - 1));
+				int myIdx = CurrentPath.Tracks.IndexOf(sharedTrack, myStart);
+				if (myIdx < 0) myIdx = CurrentPath.Tracks.IndexOf(sharedTrack);
+
+				int otherStart = Mathf.Clamp(other.CurrentPathTrackIndex, 0, Math.Max(0, other.CurrentPath.Tracks.Count - 1));
+				int otherIdx = other.CurrentPath.Tracks.IndexOf(sharedTrack, otherStart);
+				if (otherIdx < 0) otherIdx = other.CurrentPath.Tracks.IndexOf(sharedTrack);
+
+				if (myIdx >= 0 && otherIdx >= 0)
+				{
+					int mySign = GetPathEdgeTravelSign(this, myIdx);
+					int otherSign = GetPathEdgeTravelSign(other, otherIdx);
+					if (mySign != 0 && otherSign != 0)
+					{
+						return mySign != otherSign;
+					}
+				}
+			}
+			float myRev = (_ambientLockedReverser != 0f) ? _ambientLockedReverser : ((_desiredReverser != 0f) ? _desiredReverser : 1f);
+			float otherRev = (other._ambientLockedReverser != 0f) ? other._ambientLockedReverser : ((other._desiredReverser != 0f) ? other._desiredReverser : 1f);
+			Vector3 lhs = ((_trainCar != null) ? (_trainCar.transform.forward * myRev) : Vector3.zero);
+			Vector3 rhs = ((other._trainCar != null) ? (other._trainCar.transform.forward * otherRev) : Vector3.zero);
+			return Vector3.Dot(lhs, rhs) < 0f;
+		}
+
+		private static bool IsWorkerEligibleForRouteIntentYield(AIEngineer other)
+		{
+			if (other == null || !other.IsWorkerDriven || other.TrainCar == null)
+			{
+				return false;
+			}
+			if (other.HasArrivedAtDestination || other.State == EngineState.TerminusStop || other.State == EngineState.StationHold || other.State == EngineState.CoPilotStandby)
+			{
+				return false;
+			}
+			if (other.IsPermanentlyStalled || other.IsEmergencyStopped || other.IsTurnaroundActive || other.IsSetOutActive)
+			{
+				return false;
+			}
+			return other.CurrentPath != null && other.CurrentPath.Tracks != null && other.CurrentPath.Tracks.Count > 0;
+		}
+
+		// CRITICAL INVARIANT [AIE-26]: Worker-Train-only proactive planned-route intent conflict scanner.
+		// Detects active Worker Trains intending to enter our Single-Track Corridor in the opposite topological direction
+		// within 2,000 m (or up to 15,000 m when already committed on uninterrupted single track leading into the junction).
+		private bool TryFindConflictingWorkerRouteIntent(List<RailTrack> myCorridorTracks, out AIEngineer conflictWorker, out RailTrack conflictTrack, out bool workerCommittedOnSingleTrack)
+		{
+			conflictWorker = null;
+			conflictTrack = null;
+			workerCommittedOnSingleTrack = false;
+			if (IsWorkerDriven || myCorridorTracks == null || myCorridorTracks.Count == 0 || RailGraph.Instance == null || !RailGraph.Instance.IsInitialized)
+			{
+				return false;
+			}
+			if (TrafficManager.Instance == null || TrafficManager.Instance.ActiveEngineers == null)
+			{
+				return false;
+			}
+
+			_corridorTracksSetScratch.Clear();
+			for (int i = 0; i < myCorridorTracks.Count; i++)
+			{
+				if (myCorridorTracks[i] != null) _corridorTracksSetScratch.Add(myCorridorTracks[i]);
+			}
+			if (_corridorTracksSetScratch.Count == 0)
+			{
+				return false;
+			}
+
+			const float MultiTrackWorkerIntentHorizonMeters = 2000f;
+			float bestDist = float.PositiveInfinity;
+			bool bestCommitted = false;
+			List<AIEngineer> activeEngineers = TrafficManager.Instance.ActiveEngineers;
+			for (int i = 0; i < activeEngineers.Count; i++)
+			{
+				AIEngineer other = activeEngineers[i];
+				if (other == null || other == this || !IsWorkerEligibleForRouteIntentYield(other))
+				{
+					continue;
+				}
+				List<RailTrack> otherTracks = other.CurrentPath.Tracks;
+				int otherStartIdx = Mathf.Clamp(other.CurrentPathTrackIndex, 0, otherTracks.Count - 1);
+				RailTrack otherCurTrack = other.CurrentTrack ?? otherTracks[otherStartIdx];
+				RailEdge otherCurEdge = (otherCurTrack != null) ? RailGraph.Instance.GetEdge(otherCurTrack) : null;
+				bool uninterruptedSingleTrack = otherCurEdge != null && !IsPassingLoopOrPairedDoubleTrack(otherCurEdge, otherCurTrack) && !otherCurEdge.IsYardTrack;
+
+				float distFromWorker = 0f;
+				if (otherCurTrack != null && otherCurTrack.curve != null && other.TrainCar != null && other.TrainCar.FrontBogie != null && other.TrainCar.FrontBogie.traveller != null)
+				{
+					float curLen = otherCurTrack.curve.length;
+					double curSpan = other.TrainCar.FrontBogie.traveller.Span;
+					distFromWorker = (other.TargetDirection >= 0f) ? Mathf.Max(0f, curLen - (float)curSpan) : Mathf.Max(0f, (float)curSpan);
+				}
+
+				for (int k = otherStartIdx; k < otherTracks.Count; k++)
+				{
+					RailTrack wtTrack = otherTracks[k];
+					if (wtTrack == null) continue;
+					if (k > otherStartIdx)
+					{
+						if (!uninterruptedSingleTrack && distFromWorker > MultiTrackWorkerIntentHorizonMeters)
+						{
+							break;
+						}
+						if (distFromWorker > 15000f)
+						{
+							break;
+						}
+					}
+
+					if (_corridorTracksSetScratch.Contains(wtTrack))
+					{
+						int myStart = Mathf.Clamp(CurrentPathTrackIndex, 0, Math.Max(0, CurrentPath.Tracks.Count - 1));
+						int myIdx = CurrentPath.Tracks.IndexOf(wtTrack, myStart);
+						if (myIdx < 0) myIdx = CurrentPath.Tracks.IndexOf(wtTrack);
+						int mySign = (myIdx >= 0) ? GetPathEdgeTravelSign(this, myIdx) : 0;
+						int wtSign = GetPathEdgeTravelSign(other, k);
+						bool isOpposing = (mySign != 0 && wtSign != 0) ? (mySign != wtSign) : (IsOpposingOnCorridorTrack(other, wtTrack) || other.CurrentSpeedKmh < 1.5f);
+						if (isOpposing)
+						{
+							bool isCommitted = uninterruptedSingleTrack || (otherCurTrack != null && _corridorTracksSetScratch.Contains(otherCurTrack));
+							if (conflictWorker == null || (isCommitted && !bestCommitted) || (isCommitted == bestCommitted && distFromWorker < bestDist))
+							{
+								conflictWorker = other;
+								conflictTrack = wtTrack;
+								bestCommitted = isCommitted;
+								bestDist = distFromWorker;
+							}
+						}
+						break;
+					}
+
+					if (k > otherStartIdx)
+					{
+						RailEdge wtEdge = RailGraph.Instance.GetEdge(wtTrack);
+						if (wtEdge == null || IsPassingLoopOrPairedDoubleTrack(wtEdge, wtTrack) || wtEdge.IsYardTrack)
+						{
+							uninterruptedSingleTrack = false;
+						}
+						distFromWorker += ((wtTrack.curve != null) ? wtTrack.curve.length : 50f);
+					}
+				}
+			}
+
+			if (conflictWorker != null)
+			{
+				workerCommittedOnSingleTrack = bestCommitted;
+				return true;
+			}
+			return false;
+		}
+
+		private bool IsWorkerStillRequestingCorridorTracks(RailTrack mainlineTrack, RailTrack stemTrack)
+		{
+			if (RailGraph.Instance == null || !RailGraph.Instance.IsInitialized)
+			{
+				return false;
+			}
+			if (mainlineTrack != null && RailGraph.Instance.IsTrackReservedByOther(mainlineTrack, this))
+			{
+				return true;
+			}
+			if (stemTrack != null && RailGraph.Instance.IsTrackReservedByOther(stemTrack, this))
+			{
+				return true;
+			}
+			if (TrafficManager.Instance == null || TrafficManager.Instance.ActiveEngineers == null)
+			{
+				return false;
+			}
+			List<AIEngineer> activeEngineers = TrafficManager.Instance.ActiveEngineers;
+			for (int i = 0; i < activeEngineers.Count; i++)
+			{
+				AIEngineer other = activeEngineers[i];
+				if (other == null || other == this || !IsWorkerEligibleForRouteIntentYield(other))
+				{
+					continue;
+				}
+				List<RailTrack> otherTracks = other.CurrentPath.Tracks;
+				int startIdx = Mathf.Clamp(other.CurrentPathTrackIndex, 0, otherTracks.Count - 1);
+				RailTrack otherCurTrack = other.CurrentTrack ?? otherTracks[startIdx];
+				RailEdge otherCurEdge = (otherCurTrack != null) ? RailGraph.Instance.GetEdge(otherCurTrack) : null;
+				bool uninterruptedSingle = otherCurEdge != null && !IsPassingLoopOrPairedDoubleTrack(otherCurEdge, otherCurTrack) && !otherCurEdge.IsYardTrack;
+				float dist = 0f;
+				for (int k = startIdx; k < otherTracks.Count; k++)
+				{
+					RailTrack t = otherTracks[k];
+					if (t == null) continue;
+					if (k > startIdx && !uninterruptedSingle && dist > 2000f) break;
+					if (dist > 15000f) break;
+					if ((stemTrack != null && t == stemTrack) || (mainlineTrack != null && t == mainlineTrack))
+					{
+						return true;
+					}
+					if (k > startIdx)
+					{
+						RailEdge e = RailGraph.Instance.GetEdge(t);
+						if (e == null || IsPassingLoopOrPairedDoubleTrack(e, t) || e.IsYardTrack)
+						{
+							uninterruptedSingle = false;
+						}
+						dist += ((t.curve != null) ? t.curve.length : 50f);
+					}
+				}
+			}
+			return false;
+		}
+
+		private void PopulateYieldReverseAvoidTracks(AIEngineer conflictEngineer)
+		{
+			_yieldReverseAvoidTracks.Clear();
+			_yieldReverseTargetEngineer = conflictEngineer;
+			if (conflictEngineer == null)
+			{
+				return;
+			}
+			if (conflictEngineer.CurrentTrack != null)
+			{
+				_yieldReverseAvoidTracks.Add(conflictEngineer.CurrentTrack);
+			}
+			if (conflictEngineer.CurrentPath != null && conflictEngineer.CurrentPath.Tracks != null && conflictEngineer.CurrentPath.Tracks.Count > 0)
+			{
+				List<RailTrack> tracks = conflictEngineer.CurrentPath.Tracks;
+				int startIdx = Mathf.Clamp(conflictEngineer.CurrentPathTrackIndex, 0, tracks.Count - 1);
+				float accum = 0f;
+				for (int i = startIdx; i < tracks.Count && i < startIdx + 40 && accum <= 6000f; i++)
+				{
+					RailTrack t = tracks[i];
+					if (t == null) continue;
+					_yieldReverseAvoidTracks.Add(t);
+					accum += ((t.curve != null) ? t.curve.length : 50f);
+				}
+			}
+		}
+
+		private bool TryPrepareYieldReverseForConflict(AIEngineer conflictEngineer)
+		{
+			PopulateYieldReverseAvoidTracks(conflictEngineer);
+			byte mainBranch;
+			if (FindNearestTrailingPassingLoop(out _trailingLoopSwitch, out _trailingLoopBranch, out _trailingLoopTrack, out mainBranch))
+			{
+				return true;
+			}
+			_yieldReverseAvoidTracks.Clear();
+			_yieldReverseTargetEngineer = null;
+			return false;
+		}
+
+		private void ReleaseNonOccupiedTrackReservations()
+		{
+			if (RailGraph.Instance == null || !RailGraph.Instance.IsInitialized || _reservedTracks.Count == 0)
+			{
+				return;
+			}
+			_selfOccupiedTracksScratch.Clear();
+			if (_trainCar != null && _trainCar.trainset != null && _trainCar.trainset.cars != null)
+			{
+				List<TrainCar> cars = _trainCar.trainset.cars;
+				for (int i = 0; i < cars.Count; i++)
+				{
+					TrainCar c = cars[i];
+					if (c == null) continue;
+					if (c.FrontBogie != null && c.FrontBogie.track != null) _selfOccupiedTracksScratch.Add(c.FrontBogie.track);
+					if (c.RearBogie != null && c.RearBogie.track != null) _selfOccupiedTracksScratch.Add(c.RearBogie.track);
+				}
+			}
+			_tracksToReleaseScratch.Clear();
+			foreach (RailTrack rt in _reservedTracks)
+			{
+				if (rt == null || !_selfOccupiedTracksScratch.Contains(rt))
+				{
+					_tracksToReleaseScratch.Add(rt);
+				}
+			}
+			for (int i = 0; i < _tracksToReleaseScratch.Count; i++)
+			{
+				RailTrack rt = _tracksToReleaseScratch[i];
+				if (rt != null)
+				{
+					RailGraph.Instance.ReleaseTrackReservation(rt, this);
+				}
+				_reservedTracks.Remove(rt);
+			}
+		}
+
+		// CRITICAL INVARIANT [AIE-26]: Immediately release forward DVSignals Signal Reservations, Corridor Tokens,
+		// non-occupied track reservations, and forward Switch Locks when initiating Yield Reverse so the higher-priority
+		// train can immediately align the contested switch and clear its Governing Signal.
+		private void ReleaseForwardLocksAndSignalReservationsForYieldReverse()
+		{
+			ReleaseAllSignalReservations();
+			if (GoverningSignal != null && SignalRegistry.GetEngineerHoldingSignalReservation(GoverningSignal) == this)
+			{
+				SignalRegistry.ClearDVSignalReservation(GoverningSignal);
+			}
+			if (ApproachingSignal != null && ApproachingSignal != GoverningSignal && SignalRegistry.GetEngineerHoldingSignalReservation(ApproachingSignal) == this)
+			{
+				SignalRegistry.ClearDVSignalReservation(ApproachingSignal);
+			}
+			ReleaseActiveCorridorToken();
+			ReleaseNonOccupiedTrackReservations();
+			if (SwitchController.Instance != null)
+			{
+				SwitchController.Instance.ReleaseAllLocksFor(this);
+			}
+		}
+
+		private void ClearYieldReversePlanState()
+		{
+			_yieldReversePathTracks.Clear();
+			_yieldReverseAvoidTracks.Clear();
+			_trailingLoopMainlineStartIdx = 0;
+			_yieldReverseTargetEngineer = null;
+		}
+
+		private bool IsJunctionOnYieldReversePath(Junction junction)
+		{
+			if (junction == null || _yieldReversePathTracks.Count < 2)
+			{
+				return false;
+			}
+			for (int i = 0; i < _yieldReversePathTracks.Count - 1; i++)
+			{
+				Junction sw;
+				byte reqBranch;
+				if (SignalRegistry.TryGetSwitchBetweenTracks(_yieldReversePathTracks[i], _yieldReversePathTracks[i + 1], out sw, out reqBranch) && sw == junction)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
 		private bool FindNearestTrailingPassingLoop(out Junction trailingSwitch, out byte sidingBranch, out RailTrack sidingTrack, out byte mainlineBranch)
 		{
 			trailingSwitch = null;
 			sidingBranch = 0;
 			sidingTrack = null;
 			mainlineBranch = 0;
-			if (CurrentPath == null || CurrentPath.Tracks == null || CurrentPathTrackIndex < 0)
+			_yieldReversePathTracks.Clear();
+			_trailingLoopMainlineStartIdx = 0;
+
+			if (CurrentPath != null && CurrentPath.Tracks != null && CurrentPathTrackIndex >= 0 && CurrentPathTrackIndex < CurrentPath.Tracks.Count)
 			{
-				return false;
-			}
-			float num = 0f;
-			RailTrack railTrack = ((CurrentPathTrackIndex + 1 < CurrentPath.Tracks.Count) ? CurrentPath.Tracks[CurrentPathTrackIndex + 1] : null);
-			for (int num2 = CurrentPathTrackIndex; num2 >= 0; num2--)
-			{
-				RailTrack railTrack2 = CurrentPath.Tracks[num2];
-				if (!(railTrack2 == null))
+				float num = 0f;
+				for (int num2 = CurrentPathTrackIndex; num2 >= 0; num2--)
 				{
-					if (railTrack2.curve != null)
+					RailTrack railTrack2 = CurrentPath.Tracks[num2];
+					if (!(railTrack2 == null))
 					{
-						num += railTrack2.curve.length;
-						float accumulatedDist = num;
-				if (accumulatedDist > 10000.0f)
+						_yieldReversePathTracks.Add(railTrack2);
+						if (railTrack2.curve != null)
 						{
-							break;
+							num += railTrack2.curve.length;
+							float accumulatedDist = num;
+							if (accumulatedDist > 10000.0f)
+							{
+								break;
+							}
 						}
-					}
-					if ((num2 != CurrentPathTrackIndex || railTrack == null || !DoesJunctionConnectTrack(railTrack2.inJunction, railTrack)) && CheckSwitchForPassingLoopBranch(railTrack2.inJunction, railTrack2, out sidingBranch, out sidingTrack, out mainlineBranch) && IsPassingLoopClear(sidingTrack))
-					{
-						trailingSwitch = railTrack2.inJunction;
-						_trailingLoopMainlineBranch = mainlineBranch;
-						return true;
-					}
-					if ((num2 != CurrentPathTrackIndex || railTrack == null || !DoesJunctionConnectTrack(railTrack2.outJunction, railTrack)) && CheckSwitchForPassingLoopBranch(railTrack2.outJunction, railTrack2, out sidingBranch, out sidingTrack, out mainlineBranch) && IsPassingLoopClear(sidingTrack))
-					{
-						trailingSwitch = railTrack2.outJunction;
-						_trailingLoopMainlineBranch = mainlineBranch;
-						return true;
+						RailTrack forwardNeighbor = (num2 + 1 < CurrentPath.Tracks.Count) ? CurrentPath.Tracks[num2 + 1] : null;
+						RailTrack preferredOrigin = (num2 - 1 >= 0) ? CurrentPath.Tracks[num2 - 1] : null;
+						bool skipInJunction = (forwardNeighbor != null && DoesJunctionConnectTrack(railTrack2.inJunction, forwardNeighbor))
+							|| (num2 == CurrentPathTrackIndex && forwardNeighbor == null && TargetDirection < 0f);
+						bool skipOutJunction = (forwardNeighbor != null && DoesJunctionConnectTrack(railTrack2.outJunction, forwardNeighbor))
+							|| (num2 == CurrentPathTrackIndex && forwardNeighbor == null && TargetDirection >= 0f);
+						if (!skipInJunction && CheckSwitchForPassingLoopBranch(railTrack2.inJunction, railTrack2, preferredOrigin, out sidingBranch, out sidingTrack, out mainlineBranch) && IsPassingLoopClear(sidingTrack))
+						{
+							trailingSwitch = railTrack2.inJunction;
+							_trailingLoopMainlineBranch = mainlineBranch;
+							_trailingLoopMainlineStartIdx = num2;
+							_yieldReversePathTracks.Add(sidingTrack);
+							return true;
+						}
+						if (!skipOutJunction && CheckSwitchForPassingLoopBranch(railTrack2.outJunction, railTrack2, preferredOrigin, out sidingBranch, out sidingTrack, out mainlineBranch) && IsPassingLoopClear(sidingTrack))
+						{
+							trailingSwitch = railTrack2.outJunction;
+							_trailingLoopMainlineBranch = mainlineBranch;
+							_trailingLoopMainlineStartIdx = num2;
+							_yieldReversePathTracks.Add(sidingTrack);
+							return true;
+						}
 					}
 				}
 			}
+
+			// Fallback: bounded backward RailGraph walk when CurrentPath history was trimmed (e.g. CurrentPathTrackIndex == 0 after a reroute).
+			_yieldReversePathTracks.Clear();
+			RailTrack curTrack = CurrentTrack;
+			if (curTrack == null || RailGraph.Instance == null || !RailGraph.Instance.IsInitialized)
+			{
+				return false;
+			}
+			RailEdge curEdge = RailGraph.Instance.GetEdge(curTrack);
+			if (curEdge == null)
+			{
+				return false;
+			}
+			RailNode rearNode = (TargetDirection >= 0f) ? curEdge.FromNode : curEdge.ToNode;
+			RailEdge prevEdge = curEdge;
+			_yieldReversePathTracks.Add(curTrack);
+			var visitedEdges = new HashSet<RailEdge> { curEdge };
+			float walkedDist = curEdge.Length;
+			for (int hop = 0; hop < 40 && rearNode != null && walkedDist <= 10000.0f; hop++)
+			{
+				if (rearNode.IsDeadEnd) break;
+				if (rearNode.IsSwitch && rearNode.Junction != null)
+				{
+					if (CheckSwitchForPassingLoopBranch(rearNode.Junction, prevEdge.Track, null, out sidingBranch, out sidingTrack, out mainlineBranch) && IsPassingLoopClear(sidingTrack))
+					{
+						trailingSwitch = rearNode.Junction;
+						_trailingLoopMainlineBranch = mainlineBranch;
+						_trailingLoopMainlineStartIdx = Mathf.Max(0, CurrentPathTrackIndex);
+						_yieldReversePathTracks.Add(sidingTrack);
+						return true;
+					}
+				}
+				RailEdge nextEdge = null;
+				if (rearNode.IncidentEdges != null)
+				{
+					for (int e = 0; e < rearNode.IncidentEdges.Count; e++)
+					{
+						RailEdge cand = rearNode.IncidentEdges[e];
+						if (cand == null || cand == prevEdge || visitedEdges.Contains(cand) || cand.Track == null || cand.IsGatedMilitaryTrack) continue;
+						RailNode farNode = cand.GetOtherNode(rearNode);
+						if (farNode == null || farNode.IsDeadEnd) continue;
+						if (rearNode.IsSwitch && rearNode.Junction != null)
+						{
+							if (rearNode.IsTrailing(prevEdge) && rearNode.Junction.inBranch != null && rearNode.Junction.inBranch.track != cand.Track) continue;
+							if (rearNode.IsFacing(prevEdge) && rearNode.Junction.inBranch != null && rearNode.Junction.inBranch.track == cand.Track) continue;
+						}
+						if (!IsPassingLoopClear(cand.Track)) continue;
+						nextEdge = cand;
+						break;
+					}
+				}
+				if (nextEdge == null) break;
+				visitedEdges.Add(nextEdge);
+				_yieldReversePathTracks.Add(nextEdge.Track);
+				walkedDist += nextEdge.Length;
+				rearNode = nextEdge.GetOtherNode(rearNode);
+				prevEdge = nextEdge;
+			}
+			_yieldReversePathTracks.Clear();
 			return false;
 		}
 
@@ -6331,7 +6868,7 @@ namespace AITraffic.Driver
 			return true;
 		}
 
-		private bool CheckSwitchForPassingLoopBranch(Junction j, RailTrack approachingTrack, out byte sidingBranch, out RailTrack sidingTrack, out byte mainlineBranch)
+		private bool CheckSwitchForPassingLoopBranch(Junction j, RailTrack approachingTrack, RailTrack preferredOriginTrack, out byte sidingBranch, out RailTrack sidingTrack, out byte mainlineBranch)
 		{
 			sidingBranch = 0;
 			sidingTrack = null;
@@ -6340,58 +6877,98 @@ namespace AITraffic.Driver
 			{
 				return false;
 			}
-			bool flag = j.inBranch != null && j.inBranch.track == approachingTrack;
-			byte b = 0;
-			RailTrack railTrack = null;
-			bool flag2 = false;
-			byte b2 = 0;
-			RailTrack railTrack2 = null;
-			bool flag3 = false;
+			bool isStemApproach = j.inBranch != null && j.inBranch.track == approachingTrack;
+			if (!isStemApproach)
+			{
+				return false;
+			}
+			int bestScore = int.MinValue;
+			byte bestBranch = 0;
+			RailTrack bestTrack = null;
+			byte avoidedBranchIdx = 255;
+
 			for (byte b3 = 0; b3 < j.outBranches.Count; b3 = (byte)(b3 + 1))
 			{
 				Junction.Branch branch = j.outBranches[b3];
-				if (branch != null && !(branch.track == null))
+				if (branch == null || branch.track == null)
 				{
-					if (!flag && branch.track == approachingTrack)
+					continue;
+				}
+				RailTrack bTrack = branch.track;
+				bool isAvoided = _yieldReverseAvoidTracks.Contains(bTrack);
+				if (isAvoided && avoidedBranchIdx == 255)
+				{
+					avoidedBranchIdx = b3;
+				}
+				if (!IsPassingLoopClear(bTrack))
+				{
+					continue;
+				}
+				RailEdge bEdge = (RailGraph.Instance != null && RailGraph.Instance.IsInitialized) ? RailGraph.Instance.GetEdge(bTrack) : null;
+				// CRITICAL INVARIANT [FLT-11, AIE-26]: Never Yield Reverse into gated military tracks or dead-end stubs.
+				if (bEdge != null)
+				{
+					if (bEdge.IsGatedMilitaryTrack) continue;
+					if ((bEdge.FromNode != null && bEdge.FromNode.IsDeadEnd) || (bEdge.ToNode != null && bEdge.ToNode.IsDeadEnd)) continue;
+				}
+				bool isDedicatedLoop = Pathfinder.IsPassingLoopTrack(bTrack)
+					|| (bEdge != null && bEdge.IsPassingLoop)
+					|| (bTrack.name != null && (bTrack.name.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0 || bTrack.name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0));
+				bool isPairedDoubleTrack = IsPairedDoubleTrackEdge(bEdge);
+				if (!isDedicatedLoop && Pathfinder.IsIndustrialYardOrStorageTrack(bTrack))
+				{
+					continue;
+				}
+
+				bool isPlayerSigReserved = SignalRegistry.IsTrackReservedByPlayerSignal(bTrack);
+				bool isPreferredOrigin = (preferredOriginTrack != null && bTrack == preferredOriginTrack);
+				int score;
+				if (!isPlayerSigReserved && !isAvoided)
+				{
+					if (isPairedDoubleTrack)
 					{
-						mainlineBranch = b3;
+						score = isPreferredOrigin ? 115 : 95;
 					}
-					else if (IsPassingLoopClear(branch.track))
+					else if (isDedicatedLoop)
 					{
-						bool flag4 = SignalRegistry.IsTrackReservedByPlayerSignal(branch.track);
-						if ((Pathfinder.IsPassingLoopTrack(branch.track) || (branch.track.name != null && (branch.track.name.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("loop", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("storage", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("-S]", StringComparison.OrdinalIgnoreCase) >= 0 || branch.track.name.IndexOf("-L]", StringComparison.OrdinalIgnoreCase) >= 0))) && !flag4 && !flag2)
-						{
-							b = b3;
-							railTrack = branch.track;
-							flag2 = true;
-						}
-						else if (flag && !flag3 && (!flag4 || railTrack2 == null))
-						{
-							b2 = b3;
-							railTrack2 = branch.track;
-							if (!flag4)
-							{
-								flag3 = true;
-							}
-						}
+						score = isPreferredOrigin ? 110 : 100;
+					}
+					else
+					{
+						// Stem approach fallback to clear non-dead-end alternate branch
+						score = isPreferredOrigin ? 50 : 40;
 					}
 				}
+				else if (!isAvoided && isPlayerSigReserved)
+				{
+					score = 10;
+				}
+				else
+				{
+					// Do not reverse onto the conflicting Worker Train's planned branch when avoidable
+					continue;
+				}
+
+				if (score > bestScore)
+				{
+					bestScore = score;
+					bestBranch = b3;
+					bestTrack = bTrack;
+				}
 			}
-			if (flag2)
+
+			if (bestTrack != null)
 			{
-				sidingBranch = b;
-				sidingTrack = railTrack;
-				if (flag)
+				sidingBranch = bestBranch;
+				sidingTrack = bestTrack;
+				if (avoidedBranchIdx != 255 && avoidedBranchIdx != sidingBranch)
+				{
+					mainlineBranch = avoidedBranchIdx;
+				}
+				else
 				{
 					mainlineBranch = (byte)((sidingBranch == 0) ? 1u : 0u);
 				}
-				return true;
-			}
-			if (flag && railTrack2 != null)
-			{
-				sidingBranch = b2;
-				sidingTrack = railTrack2;
-				mainlineBranch = (byte)((sidingBranch == 0) ? 1u : 0u);
 				return true;
 			}
 			return false;
@@ -6919,7 +7496,11 @@ namespace AITraffic.Driver
 						_controlsOverrider.HeadlightsRear.Set(1f);
 					}
 				}
-				FindNearestTrailingPassingLoop(out _trailingLoopSwitch, out _trailingLoopBranch, out _trailingLoopTrack, out _trailingLoopMainlineBranch);
+				ReleaseForwardLocksAndSignalReservationsForYieldReverse();
+				if (_trailingLoopSwitch == null || _trailingLoopTrack == null || !IsPassingLoopClear(_trailingLoopTrack) || _yieldReversePathTracks.Count == 0)
+				{
+					FindNearestTrailingPassingLoop(out _trailingLoopSwitch, out _trailingLoopBranch, out _trailingLoopTrack, out _trailingLoopMainlineBranch);
+				}
 				_yieldReverseStage = YieldReverseStage.ReversingToPassingLoop;
 				_yieldReverseTimer = 0f;
 				break;
@@ -6941,26 +7522,48 @@ namespace AITraffic.Driver
 					}
 					_yieldReverseStage = YieldReverseStage.None;
 					_yieldReverseTimer = 0f;
+					ClearYieldReversePlanState();
 					EnterTerminusStop();
 					break;
 				}
 				ApplyClosedLoopReverseControl(15f, dt);
+				if (SwitchController.Instance != null)
+				{
+					Vector3 trailingCarPosition = GetTrailingCarPosition();
+					if (_yieldReversePathTracks.Count >= 2)
+					{
+						for (int rp = 0; rp < _yieldReversePathTracks.Count - 1; rp++)
+						{
+							Junction pathSw;
+							byte pathBranch;
+							if (SignalRegistry.TryGetSwitchBetweenTracks(_yieldReversePathTracks[rp], _yieldReversePathTracks[rp + 1], out pathSw, out pathBranch) && pathSw != null && pathSw != _trailingLoopSwitch)
+							{
+								if (Vector3.Distance(trailingCarPosition, pathSw.transform.position) < 120f)
+								{
+									SwitchController.Instance.RequestSwitchAlignment(pathSw, pathBranch, this);
+								}
+							}
+						}
+					}
+					if (_trailingLoopSwitch != null)
+					{
+						Vector3 position = _trailingLoopSwitch.transform.position;
+						float num = Vector3.Distance(trailingCarPosition, position);
+						if (num < 120f)
+						{
+							SwitchController.Instance.RequestSwitchAlignment(_trailingLoopSwitch, _trailingLoopBranch, this);
+						}
+					}
+				}
 				if (_trailingLoopSwitch != null)
 				{
-					Vector3 position = _trailingLoopSwitch.transform.position;
-					Vector3 trailingCarPosition = GetTrailingCarPosition();
-					float num = Vector3.Distance(trailingCarPosition, position);
-					if (num < 120f)
-					{
-						SwitchController.Instance.RequestSwitchAlignment(_trailingLoopSwitch, _trailingLoopBranch, this);
-					}
 					if (_trailingLoopTrack != null && IsAnyCarOnTrack(_trailingLoopTrack))
 					{
 						_yieldReverseStage = YieldReverseStage.DuckingIntoPassingLoop;
 						_yieldReverseTimer = 0f;
 					}
 				}
-				else if (CurrentTrack != null && (Pathfinder.IsPassingLoopTrack(CurrentTrack) || CurrentTrack.name.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0))
+				else if (CurrentTrack != null && (Pathfinder.IsPassingLoopTrack(CurrentTrack) || IsPairedDoubleTrackEdge(RailGraph.Instance != null ? RailGraph.Instance.GetEdge(CurrentTrack) : null) || CurrentTrack.name.IndexOf("siding", StringComparison.OrdinalIgnoreCase) >= 0))
 				{
 					_yieldReverseStage = YieldReverseStage.DuckingIntoPassingLoop;
 					_yieldReverseTimer = 0f;
@@ -7003,9 +7606,12 @@ namespace AITraffic.Driver
 					RailTrack railTrack5 = ((_trainCar != null && _trainCar.FrontBogie != null) ? _trainCar.FrontBogie.track : null);
 					RailTrack railTrack6 = ((_trainCar != null && _trainCar.RearBogie != null) ? _trainCar.RearBogie.track : null);
 					bool flag6 = railTrack5 != null && railTrack6 != null && railTrack5 != railTrack3 && railTrack6 != railTrack3 && railTrack5 != railTrack4 && railTrack6 != railTrack4;
+					// CRITICAL INVARIANT [AIE-26]: Check only forward/single-track CurrentPath tracks from _trailingLoopMainlineStartIdx onward
+					// so backing into a multi-spline Double-Track Corridor or Passing Loop behind _trailingLoopSwitch does not self-block clearance.
 					if (flag6 && CurrentPath != null && CurrentPath.Tracks != null)
 					{
-						for (int j = 0; j < CurrentPath.Tracks.Count; j++)
+						int mainlineStartIdx = Mathf.Clamp(_trailingLoopMainlineStartIdx, 0, CurrentPath.Tracks.Count);
+						for (int j = mainlineStartIdx; j < CurrentPath.Tracks.Count; j++)
 						{
 							RailTrack railTrack7 = CurrentPath.Tracks[j];
 							if (!(railTrack7 == null) && !(railTrack7 == _trailingLoopTrack) && (railTrack5 == railTrack7 || railTrack6 == railTrack7 || IsAnyCarOnTrack(railTrack7)))
@@ -7058,6 +7664,11 @@ namespace AITraffic.Driver
 					_controlsOverrider.Handbrake.Set(1f);
 				}
 				ReleaseActiveCorridorToken();
+				ReleaseNonOccupiedTrackReservations();
+				if (_reservedDVSignals.Count > 0)
+				{
+					ReleaseAllSignalReservations();
+				}
 				State = EngineState.Idle;
 				RailTrack railTrack = null;
 				if (_trailingLoopSwitch != null && _trailingLoopSwitch.outBranches != null && _trailingLoopMainlineBranch < _trailingLoopSwitch.outBranches.Count)
@@ -7092,6 +7703,10 @@ namespace AITraffic.Driver
 					flag3 = true;
 				}
 				if (!flag3 && railTrack2 != null && (SignalRegistry.IsTrackOccupiedByPlayer(railTrack2, trainset) || SignalRegistry.IsTrackReservedByPlayerSignal(railTrack2) || (RailGraph.Instance != null && RailGraph.Instance.IsTrackOccupied(railTrack2, null, trainset))))
+				{
+					flag3 = true;
+				}
+				if (!flag3 && IsWorkerStillRequestingCorridorTracks(railTrack, railTrack2))
 				{
 					flag3 = true;
 				}
@@ -7149,6 +7764,7 @@ namespace AITraffic.Driver
 					_commandedTrainBrake = 0f;
 					_yieldReverseStage = YieldReverseStage.None;
 					_yieldReverseTimer = 0f;
+					ClearYieldReversePlanState();
 					if (Main.IsDebugLoggingEnabled)
 					{
 						Main.LogDebug(string.Format("[AITraffic] Train '{0}' Passing Loop wait complete (corridor clear for 10s). Resuming forward route to destination.", LocoId));
@@ -9721,6 +10337,9 @@ namespace AITraffic.Driver
 				SwitchController.Instance.ReleaseAllLocksFor(this);
 			}
 			ReleaseAllSignalReservations();
+			_yieldReverseStage = YieldReverseStage.None;
+			_yieldReverseTimer = 0f;
+			ClearYieldReversePlanState();
 			_isHoldingForCorridor = false;
 			_isHoldingInMultiTrack = false;
 			_corridorHoldReason = null;
@@ -11151,11 +11770,15 @@ namespace AITraffic.Driver
 			{
 				return false;
 			}
-			if (!HasPrecalculatedWorkerPassingLoop)
+			ClearYieldReversePlanState();
+			if (!HasPrecalculatedWorkerPassingLoop || _yieldReversePathTracks.Count == 0)
 			{
 				if (!FindNearestTrailingPassingLoop(out _precalculatedWorkerLoopSwitch, out _precalculatedWorkerLoopBranch, out _precalculatedWorkerLoopTrack))
 				{
-					return false;
+					if (!HasPrecalculatedWorkerPassingLoop)
+					{
+						return false;
+					}
 				}
 			}
 			_trailingLoopSwitch = _precalculatedWorkerLoopSwitch;
@@ -11163,6 +11786,7 @@ namespace AITraffic.Driver
 			_trailingLoopTrack = _precalculatedWorkerLoopTrack;
 			_yieldReverseStage = YieldReverseStage.HaltAndYield;
 			_yieldReverseTimer = 0f;
+			ReleaseForwardLocksAndSignalReservationsForYieldReverse();
 			_isHoldingForCorridor = true;
 			_corridorHoldReason = "Yield Reverse into Passing Loop (Radio Order)";
 			ResetWorkerBlockedAlertState(60f);
@@ -11679,7 +12303,7 @@ namespace AITraffic.Driver
 			{
 				return;
 			}
-			if (_isEmergencyStop || _isHoldingAtLoop || State == EngineState.TerminusStop || State == EngineState.StationHold || State == EngineState.CoPilotStandby || HasArrivedAtDestination || IsIntentionalReverseActive)
+			if (_isEmergencyStop || _isHoldingAtLoop || State == EngineState.TerminusStop || State == EngineState.StationHold || State == EngineState.CoPilotStandby || HasArrivedAtDestination || IsIntentionalReverseActive || _yieldReverseStage != YieldReverseStage.None)
 			{
 				_workerObstructionHoldTimer = 0f;
 				_workerBlockedEvalInProgress = false;
@@ -12327,6 +12951,7 @@ namespace AITraffic.Driver
 			_isHoldingForCorridor = false;
 			_isHoldingInMultiTrack = false;
 			_corridorHoldReason = null;
+			ClearYieldReversePlanState();
 			_hasPendingDivergingSwitchHold = false;
 			_pendingDivergingSwitchDistance = float.PositiveInfinity;
 			_stoppedAtRedTimer = 0f;

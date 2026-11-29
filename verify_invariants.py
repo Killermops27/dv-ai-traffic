@@ -1753,6 +1753,22 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                ["derailedAiTrainsets", "UnregisterStalledAmbientEngineer(engineer);"],
                [], "FLT-16")
 
+    # AIE-26: Worker Route-Intent Corridor Yield, Multi-Corridor T-Junction Tokens & Double-Track Yield Reverse
+    check_file("Navigation/RailGraph.cs",
+               ["CRITICAL INVARIANT [AIE-26]",
+                "public void CollectCorridorIdsForTracks(",
+                "public bool TryAcquireCorridorTokens("],
+               [], "AIE-26")
+    check_file("Driver/AIEngineer.cs",
+               ["CRITICAL INVARIANT [AIE-26]",
+                "IsPairedDoubleTrackEdge(",
+                "TryFindConflictingWorkerRouteIntent(",
+                "IsOpposingOnCorridorTrack(",
+                "ReleaseForwardLocksAndSignalReservationsForYieldReverse(",
+                "IsWorkerStillRequestingCorridorTracks(",
+                "TryAcquireCorridorTokens(corridorTracksCache"],
+               ["if (!flag && (flag2 || flag3) && (flag5 || flag6))"], "AIE-26")
+
     return len(errors) == 0, errors
 
 

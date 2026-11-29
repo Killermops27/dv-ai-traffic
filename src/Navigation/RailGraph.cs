@@ -3648,6 +3648,91 @@ namespace AITraffic.Navigation
             return TryAcquireCorridorToken(corridorId, train);
         }
 
+        // CRITICAL INVARIANT [AIE-26]: Collect every distinct pre-discovered single-track corridor ID spanned by a
+        // multi-leg route (e.g. across a 3-way T-junction switch) so token validation and retention cover every leg.
+        public void CollectCorridorIdsForTracks(List<RailTrack> tracks, List<string> outCorridorIds)
+        {
+            if (outCorridorIds == null) return;
+            outCorridorIds.Clear();
+            if (tracks == null || tracks.Count == 0) return;
+
+            lock (_corridorLock)
+            {
+                for (int i = 0; i < tracks.Count; i++)
+                {
+                    var trk = tracks[i];
+                    if (trk == null) continue;
+                    string existingId;
+                    if (_trackToCorridorIdMap.TryGetValue(trk, out existingId) && !string.IsNullOrEmpty(existingId))
+                    {
+                        if (!outCorridorIds.Contains(existingId))
+                        {
+                            outCorridorIds.Add(existingId);
+                        }
+                    }
+                }
+
+                if (outCorridorIds.Count == 0)
+                {
+                    string fallbackId = GetCanonicalCorridorId(tracks);
+                    if (!string.IsNullOrEmpty(fallbackId))
+                    {
+                        outCorridorIds.Add(fallbackId);
+                    }
+                }
+            }
+        }
+
+        // CRITICAL INVARIANT [AIE-26]: Atomic all-or-nothing multi-corridor token acquisition across 3-way T-junctions.
+        // Never acquire only the first corridor leg; roll back any newly acquired leg tokens if any downstream leg fails.
+        public bool TryAcquireCorridorTokens(List<RailTrack> tracks, object train, out string blockingCorridorId)
+        {
+            blockingCorridorId = null;
+            if (tracks == null || tracks.Count == 0 || train == null) return false;
+
+            lock (_corridorLock)
+            {
+                var ids = new List<string>();
+                CollectCorridorIdsForTracks(tracks, ids);
+                if (ids.Count == 0) return false;
+
+                if (ids.Count == 1)
+                {
+                    if (!TryAcquireCorridorToken(ids[0], train))
+                    {
+                        blockingCorridorId = ids[0];
+                        return false;
+                    }
+                    return true;
+                }
+
+                List<string> newlyAcquired = null;
+                for (int i = 0; i < ids.Count; i++)
+                {
+                    string id = ids[i];
+                    bool alreadyHeld = IsCorridorTokenHeld(id, train);
+                    if (!TryAcquireCorridorToken(id, train))
+                    {
+                        blockingCorridorId = id;
+                        if (newlyAcquired != null)
+                        {
+                            for (int r = 0; r < newlyAcquired.Count; r++)
+                            {
+                                ReleaseCorridorToken(newlyAcquired[r], train);
+                            }
+                        }
+                        return false;
+                    }
+                    if (!alreadyHeld)
+                    {
+                        if (newlyAcquired == null) newlyAcquired = new List<string>();
+                        newlyAcquired.Add(id);
+                    }
+                }
+                return true;
+            }
+        }
+
         public bool TryAcquireCorridorToken(string corridorId, object train)
         {
             if (string.IsNullOrEmpty(corridorId) || train == null) return false;
