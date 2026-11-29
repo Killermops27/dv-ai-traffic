@@ -1661,8 +1661,14 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "Pathfinder.FindPathAsync(",
                 "ReserveBookletSurfaceStrip(",
                 "RestoreAllBookletSurfaces()",
-                "RelocateOverlappingBooklets("],
+                "RelocateOverlappingBooklets(",
+                "EnsureStationSurfaceReadyForBooklets(",
+                "EnforceBookletClearanceAfterSpawn(",
+                "StationController_Update_BookletSurfacePatch"],
                ["RiserColumn", "OutputTrayCantileverArm"], "WRK-15")
+    check_file("Compat/ModCompatManager.cs",
+               ["IsBookletOrganizerLoaded"],
+               [], "WRK-15")
     check_file("Workers/WorkerManager.cs",
                ["public bool ActivateItinerarySheet(",
                 "ItinerarySheet.NotifyTaskFinished(",

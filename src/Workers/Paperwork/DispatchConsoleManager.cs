@@ -39,9 +39,28 @@ namespace AITraffic.Workers.Paperwork
         }
 
         private static readonly FieldInfo s_jobBookletSpawnSurfaceField = AccessTools.Field(typeof(StationController), "jobBookletSpawnSurface");
-        private static readonly FieldInfo s_spawnedJobOverviewsField = AccessTools.Field(typeof(StationController), "spawnedJobOverviews");
         private static readonly FieldInfo s_jobValidatorPrinterField = AccessTools.Field(typeof(JobValidator), "bookletPrinter");
         private static readonly FieldInfo s_printerSoundField = AccessTools.Field(typeof(DV.Printers.PrinterController), "printingSound");
+
+        // Compiled zero-GC field getters for hot StationController.Update Harmony prefix/postfix ([WRK-GATE-1] / D4 idiom).
+        private static readonly Func<StationController, bool> s_attemptJobOverviewGenGetter =
+            CreateStationFieldGetter<bool>("attemptJobOverviewGeneration");
+        private static readonly Func<StationController, StationJobGenerationRange> s_stationRangeGetter =
+            CreateStationFieldGetter<StationJobGenerationRange>("stationRange");
+        private static readonly Func<StationController, List<JobOverview>> s_spawnedJobOverviewsGetter =
+            CreateStationFieldGetter<List<JobOverview>>("spawnedJobOverviews");
+
+        private static Func<StationController, T> CreateStationFieldGetter<T>(string fieldName)
+        {
+            FieldInfo field = AccessTools.Field(typeof(StationController), fieldName);
+            if (field == null)
+            {
+                return delegate(StationController sc) { return default(T); };
+            }
+            var param = System.Linq.Expressions.Expression.Parameter(typeof(StationController), "sc");
+            return System.Linq.Expressions.Expression.Lambda<Func<StationController, T>>(
+                System.Linq.Expressions.Expression.Field(param, field), param).Compile();
+        }
 
         private const float ConsoleWidthMeters = 0.42f;
         private const float ConsoleFaceDepthMeters = 0.34f;
@@ -50,7 +69,7 @@ namespace AITraffic.Workers.Paperwork
         private const float OutputTrayDepthMeters = 0.31f;
         private const float ConsoleToTrayGapMeters = 0.02f;
         private const float CombinedUnitWidthMeters = ConsoleWidthMeters + ConsoleToTrayGapMeters + OutputTrayWidthMeters; // 0.68m
-        private const float BookletClearanceMarginMeters = 0.10f;
+        private const float BookletClearanceMarginMeters = 0.16f;
 
         private struct SavedSurfaceBounds
         {
@@ -95,7 +114,50 @@ namespace AITraffic.Workers.Paperwork
             public Material AllValleyButtonMat;
             public Material PrintButtonMat;
             public bool HasVerifiedDeskSurface;
+            public float VerifiedTableTopY;
+            public float UnitLeftZ;
+            public float ReservedBoundaryZ;
+            public float UsableRightEdgeZ;
+            public float ReservedSurfaceZSize;
+            public float LastReseatAttemptTime;
             public readonly List<DispatchConsoleButtonTrigger> Triggers = new List<DispatchConsoleButtonTrigger>();
+        }
+
+        // CRITICAL INVARIANT [WRK-15]: Run before BookletOrganizer.UpdatePatch.Prefix and vanilla StationController.Update()
+        // so jobBookletSpawnSurface is reserved and console desk pose is verified before any JobOverview spawns.
+        [HarmonyPatch(typeof(StationController), "Update")]
+        public static class StationController_Update_BookletSurfacePatch
+        {
+            [HarmonyPriority(Priority.First)]
+            public static void Prefix(StationController __instance, out int __state)
+            {
+                __state = -1;
+                if (__instance == null || __instance.logicStation == null || !Main.Enabled) return;
+                if (WorldStreamingInit.Instance == null || !AStartGameData.carsAndJobsLoadingFinished) return;
+                if (!s_attemptJobOverviewGenGetter(__instance)) return;
+
+                StationJobGenerationRange range = s_stationRangeGetter(__instance);
+                if (range == null || !range.IsPlayerInRangeForBookletGeneration(range.PlayerSqrDistanceFromStationOffice))
+                {
+                    return;
+                }
+
+                Instance.EnsureStationSurfaceReadyForBooklets(__instance);
+                List<JobOverview> overviews = s_spawnedJobOverviewsGetter(__instance);
+                __state = overviews != null ? overviews.Count : 0;
+            }
+
+            public static void Postfix(StationController __instance, int __state)
+            {
+                if (__state < 0 || __instance == null || !Main.Enabled) return;
+                if (WorldStreamingInit.Instance == null || !AStartGameData.carsAndJobsLoadingFinished) return;
+
+                List<JobOverview> overviews = s_spawnedJobOverviewsGetter(__instance);
+                if (overviews != null && overviews.Count > __state)
+                {
+                    Instance.EnforceBookletClearanceAfterSpawn(__instance);
+                }
+            }
         }
 
         private sealed class PlannerLegEntry
@@ -1836,12 +1898,71 @@ namespace AITraffic.Workers.Paperwork
             }
         }
 
+        private void EnsureStationSurfaceReadyForBooklets(StationController station)
+        {
+            if (station == null) return;
+
+            StationConsoleInstance existing;
+            if (_spawnedConsoles.TryGetValue(station, out existing) && existing != null && existing.RootGo != null)
+            {
+                if (!existing.HasVerifiedDeskSurface)
+                {
+                    if (existing.LastReseatAttemptTime <= 0f || Time.time - existing.LastReseatAttemptTime >= 0.25f)
+                    {
+                        TryReseatConsoleOnDesk(existing);
+                    }
+                }
+                else if (existing.Surface != null && Mathf.Abs(existing.Surface.zSize - existing.ReservedSurfaceZSize) > 0.005f)
+                {
+                    SavedSurfaceBounds origBounds;
+                    if (_originalSurfaceBounds.TryGetValue(existing.Surface, out origBounds))
+                    {
+                        float effectiveRightEdgeZ;
+                        existing.ReservedBoundaryZ = ReserveBookletSurfaceStrip(existing.Surface, origBounds, existing.UnitLeftZ, existing.UsableRightEdgeZ, out effectiveRightEdgeZ);
+                        existing.UsableRightEdgeZ = effectiveRightEdgeZ;
+                        existing.ReservedSurfaceZSize = existing.Surface.zSize;
+                    }
+                }
+                return;
+            }
+
+            if (s_jobBookletSpawnSurfaceField == null) return;
+            PointOnPlane surface = s_jobBookletSpawnSurfaceField.GetValue(station) as PointOnPlane;
+            if (surface == null || !surface.gameObject.activeInHierarchy) return;
+
+            StationConsoleInstance created = CreateConsoleForStation(station, surface);
+            if (created != null)
+            {
+                _spawnedConsoles[station] = created;
+            }
+        }
+
+        private void EnforceBookletClearanceAfterSpawn(StationController station)
+        {
+            if (station == null) return;
+            StationConsoleInstance console;
+            if (!_spawnedConsoles.TryGetValue(station, out console) || console == null || console.Surface == null) return;
+
+            if (!console.HasVerifiedDeskSurface)
+            {
+                TryReseatConsoleOnDesk(console);
+                return;
+            }
+
+            SavedSurfaceBounds origBounds;
+            if (_originalSurfaceBounds.TryGetValue(console.Surface, out origBounds))
+            {
+                RelocateOverlappingBooklets(console, origBounds);
+            }
+        }
+
         private void TryReseatConsoleOnDesk(StationConsoleInstance console)
         {
             if (console == null || console.RootGo == null || console.Station == null) return;
             PointOnPlane surface = console.Surface ?? (s_jobBookletSpawnSurfaceField != null ? s_jobBookletSpawnSurfaceField.GetValue(console.Station) as PointOnPlane : null);
             if (surface == null || !surface.gameObject.activeInHierarchy) return;
             console.Surface = surface;
+            console.LastReseatAttemptTime = Time.time;
 
             SavedSurfaceBounds origBounds;
             if (!_originalSurfaceBounds.TryGetValue(surface, out origBounds))
@@ -1862,17 +1983,25 @@ namespace AITraffic.Workers.Paperwork
             }
 
             float unitLeftZ;
+            float usableRightEdgeZ;
+            float verifiedTableTopY;
             bool verifiedDeskSurface;
-            Vector3 worldPos = FindConsoleDeskPose(surface, origBounds, out unitLeftZ, out verifiedDeskSurface);
+            Vector3 worldPos = FindConsoleDeskPose(surface, origBounds, out unitLeftZ, out usableRightEdgeZ, out verifiedTableTopY, out verifiedDeskSurface);
             if (verifiedDeskSurface)
             {
                 console.RootGo.transform.position = worldPos;
                 console.RootGo.transform.rotation = ResolveDeskConsoleRotation(surface);
                 console.HasVerifiedDeskSurface = true;
+                console.VerifiedTableTopY = verifiedTableTopY;
             }
 
-            float reservedBoundaryZ = ReserveBookletSurfaceStrip(surface, origBounds, unitLeftZ);
-            RelocateOverlappingBooklets(console.Station, surface, origBounds, reservedBoundaryZ);
+            float effectiveRightEdgeZ;
+            float reservedBoundaryZ = ReserveBookletSurfaceStrip(surface, origBounds, unitLeftZ, usableRightEdgeZ, out effectiveRightEdgeZ);
+            console.UnitLeftZ = unitLeftZ;
+            console.ReservedBoundaryZ = reservedBoundaryZ;
+            console.UsableRightEdgeZ = effectiveRightEdgeZ;
+            console.ReservedSurfaceZSize = surface.zSize;
+            RelocateOverlappingBooklets(console, origBounds);
         }
 
         private static Quaternion ResolveDeskConsoleRotation(PointOnPlane surface)
@@ -2018,7 +2147,30 @@ namespace AITraffic.Workers.Paperwork
             return true;
         }
 
-        private static Vector3 FindConsoleDeskPose(PointOnPlane surface, SavedSurfaceBounds origBounds, out float unitLeftZ, out bool verifiedDeskSurface)
+        private static bool HasRightDeskBookletClearance(Vector3 deskPoint, float tableTopY, Vector3 deskBack, float surfaceXSize)
+        {
+            Quaternion orientation = Quaternion.LookRotation(deskBack, Vector3.up);
+            float halfDepth = Mathf.Clamp(surfaceXSize * 0.35f, 0.12f, 0.22f);
+            Vector3 center = new Vector3(deskPoint.x, tableTopY + 0.12f, deskPoint.z);
+            Vector3 halfExtents = new Vector3(0.06f, 0.095f, halfDepth);
+            Collider[] hits = Physics.OverlapBox(center, halfExtents, orientation, ~0, QueryTriggerInteraction.Ignore);
+            if (hits != null)
+            {
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    if (!IsIgnoredDeskProbeCollider(hits[i])) return false;
+                }
+            }
+            return true;
+        }
+
+        private static Vector3 FindConsoleDeskPose(
+            PointOnPlane surface,
+            SavedSurfaceBounds origBounds,
+            out float unitLeftZ,
+            out float usableRightEdgeZ,
+            out float verifiedTableTopY,
+            out bool verifiedDeskSurface)
         {
             // In Derail Valley's station office desk prefab, PointOnPlane (jobBookletSpawnSurface) has:
             //   +X (surface.transform.right)   = desk back / top (toward wall map)
@@ -2027,10 +2179,15 @@ namespace AITraffic.Workers.Paperwork
             // desk-flush console sits at tableTopY on the far left-hand side of the table.
             float halfX = origBounds.OriginalXSize * 0.5f;
             float halfZ = origBounds.OriginalZSize * 0.5f;
-            unitLeftZ = halfZ - 0.21f;
+            float scaleZ = Mathf.Abs(surface.transform.lossyScale.z);
+            float invScaleZ = scaleZ > 0.01f ? (1.0f / scaleZ) : 1.0f;
+            float halfZWorld = halfZ * scaleZ;
+            unitLeftZ = halfZ - (ConsoleWidthMeters * 0.5f) * invScaleZ;
+            usableRightEdgeZ = -halfZ;
 
             Vector3 surfaceOrigin = surface.transform.position;
             float surfaceY = surfaceOrigin.y;
+            verifiedTableTopY = surfaceY;
             Vector3 deskLeft = Vector3.ProjectOnPlane(surface.transform.forward, Vector3.up);
             if (deskLeft.sqrMagnitude < 0.0001f) deskLeft = surface.transform.forward;
             deskLeft.Normalize();
@@ -2040,8 +2197,6 @@ namespace AITraffic.Workers.Paperwork
             deskBack.Normalize();
 
             Vector3 deskRight = -deskLeft;
-            float scaleZ = Mathf.Abs(surface.transform.lossyScale.z);
-            float invScaleZ = scaleZ > 0.01f ? (1.0f / scaleZ) : 1.0f;
 
             // Step 1: Locate physical tabletop Y under jobBookletSpawnSurface (handles floating PointOnPlane > 0.15m)
             bool hasTableTop = false;
@@ -2050,8 +2205,8 @@ namespace AITraffic.Workers.Paperwork
             {
                 Vector3.zero,
                 -deskBack * Mathf.Min(0.15f, halfX * 0.35f),
-                deskLeft * Mathf.Min(0.20f, halfZ * 0.40f),
-                deskRight * Mathf.Min(0.20f, halfZ * 0.40f),
+                deskLeft * Mathf.Min(0.20f, halfZWorld * 0.40f),
+                deskRight * Mathf.Min(0.20f, halfZWorld * 0.40f),
                 deskBack * Mathf.Min(0.15f, halfX * 0.35f)
             };
             for (int i = 0; i < tableSeedOffsets.Length; i++)
@@ -2072,11 +2227,12 @@ namespace AITraffic.Workers.Paperwork
             }
 
             verifiedDeskSurface = true;
+            verifiedTableTopY = tableTopY;
             Vector3 unusedHit;
 
             // Step 2: Walk outward along deskLeft (+Z) to locate the true physical left edge of the table
-            float maxTableLeftOffset = halfZ;
-            float maxLeftScan = halfZ + 1.20f;
+            float maxTableLeftOffset = halfZWorld;
+            float maxLeftScan = halfZWorld + 1.20f;
             float lastHitLeft = 0.0f;
             bool foundLeftWalk = false;
             for (float zProbe = 0.0f; zProbe <= maxLeftScan; zProbe += 0.025f)
@@ -2094,6 +2250,31 @@ namespace AITraffic.Workers.Paperwork
             if (foundLeftWalk)
             {
                 maxTableLeftOffset = lastHitLeft;
+            }
+
+            // Step 2b: Probe outward along deskRight (-Z) for unobstructed tabletop space past origRightEdge
+            float scaleX = Mathf.Abs(surface.transform.lossyScale.x);
+            float surfaceWorldXSize = origBounds.OriginalXSize * (scaleX > 0.01f ? scaleX : 1.0f);
+            float lastClearRight = halfZWorld;
+            float maxRightScan = halfZWorld + 0.60f;
+            for (float rProbe = halfZWorld; rProbe <= maxRightScan; rProbe += 0.025f)
+            {
+                Vector3 rPoint = surfaceOrigin + deskRight * rProbe;
+                if (TryRaycastDeskAtTableHeight(rPoint, tableTopY, out unusedHit)
+                    && TryRaycastDeskAtTableHeight(rPoint + deskBack * 0.14f, tableTopY, out unusedHit)
+                    && TryRaycastDeskAtTableHeight(rPoint - deskBack * 0.14f, tableTopY, out unusedHit)
+                    && HasRightDeskBookletClearance(rPoint, tableTopY, deskBack, surfaceWorldXSize))
+                {
+                    lastClearRight = rProbe;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (lastClearRight > halfZWorld + 0.16f)
+            {
+                usableRightEdgeZ = Mathf.Min(-halfZ, -(lastClearRight - 0.14f) * invScaleZ);
             }
 
             float idealLeftCenterZ = maxTableLeftOffset - (ConsoleWidthMeters * 0.5f + 0.02f);
@@ -2130,7 +2311,7 @@ namespace AITraffic.Workers.Paperwork
                 idealLeftCenterZ - 0.12f,
                 idealLeftCenterZ - 0.16f,
                 idealLeftCenterZ - 0.22f,
-                halfZ - 0.21f
+                halfZWorld - ConsoleWidthMeters * 0.5f
             };
             float[] xCandidates = new float[]
             {
@@ -2225,26 +2406,41 @@ namespace AITraffic.Workers.Paperwork
             return tableAnchor + deskLeft * idealLeftCenterZ + Vector3.up * 0.001f;
         }
 
-        private float ReserveBookletSurfaceStrip(PointOnPlane surface, SavedSurfaceBounds origBounds, float unitLeftZ)
+        private float ReserveBookletSurfaceStrip(PointOnPlane surface, SavedSurfaceBounds origBounds, float unitLeftZ, float usableRightEdgeZ, out float effectiveRightEdgeZ)
         {
-            if (surface == null) return origBounds.OriginalZSize * 0.5f;
+            if (surface == null)
+            {
+                effectiveRightEdgeZ = -origBounds.OriginalZSize * 0.5f;
+                return origBounds.OriginalZSize * 0.5f;
+            }
+
+            float scaleZ = Mathf.Abs(surface.transform.lossyScale.z);
+            float invScaleZ = scaleZ > 0.01f ? (1.0f / scaleZ) : 1.0f;
 
             // Unit occupies console [-0.21m, +0.21m] and flush tray [+0.23m, +0.47m] along deskRight (-Z in surface space).
-            float unitRightZ = unitLeftZ - (ConsoleWidthMeters * 0.5f + ConsoleToTrayGapMeters + OutputTrayWidthMeters);
-            float reservedBoundaryZ = unitRightZ - BookletClearanceMarginMeters;
+            float unitRightZ = unitLeftZ - (ConsoleWidthMeters * 0.5f + ConsoleToTrayGapMeters + OutputTrayWidthMeters) * invScaleZ;
+            float reservedBoundaryZ = unitRightZ - BookletClearanceMarginMeters * invScaleZ;
             float origLeftEdge = origBounds.OriginalZSize * 0.5f;
             float origRightEdge = -origLeftEdge;
+            float rightEdgeZ = Mathf.Min(origRightEdge, usableRightEdgeZ);
 
-            // Keep at least 0.30m of vanilla/BookletOrganizer booklet surface width on the right side of the desk
-            float minSurfaceWidth = 0.30f;
-            float clampedBoundaryZ = Mathf.Clamp(reservedBoundaryZ, origRightEdge + minSurfaceWidth, origLeftEdge);
-            float newZSize = clampedBoundaryZ - origRightEdge;
-            float shiftLocalZ = -0.5f * (origLeftEdge - clampedBoundaryZ);
+            // Never clamp the left booklet boundary upward back underneath the 3D Dispatch Console or Output Tray.
+            float clampedBoundaryZ = Mathf.Min(reservedBoundaryZ, origLeftEdge);
+            if (clampedBoundaryZ < rightEdgeZ + 0.04f)
+            {
+                clampedBoundaryZ = Mathf.Max(reservedBoundaryZ, rightEdgeZ);
+                rightEdgeZ = Mathf.Min(rightEdgeZ, clampedBoundaryZ);
+            }
+
+            float newZSize = Mathf.Max(0.04f, clampedBoundaryZ - rightEdgeZ);
+            float newCenterLocalZ = 0.5f * (clampedBoundaryZ + rightEdgeZ);
 
             surface.xSize = origBounds.OriginalXSize;
             surface.zSize = newZSize;
             surface.transform.localPosition = origBounds.OriginalLocalPosition;
-            surface.transform.position = surface.transform.TransformPoint(new Vector3(0f, 0f, shiftLocalZ));
+            surface.transform.position = surface.transform.TransformPoint(new Vector3(0f, 0f, newCenterLocalZ));
+
+            effectiveRightEdgeZ = rightEdgeZ;
             return clampedBoundaryZ;
         }
 
@@ -2265,23 +2461,48 @@ namespace AITraffic.Workers.Paperwork
             _originalSurfaceBounds.Clear();
         }
 
-        private static void RelocateOverlappingBooklets(StationController station, PointOnPlane surface, SavedSurfaceBounds origBounds, float reservedBoundaryZ)
+        private struct DeskBookletCandidate
         {
-            if (station == null || surface == null || s_spawnedJobOverviewsField == null) return;
+            public JobOverview Overview;
+            public Vector3 LocalInOrig;
+            public float WorldY;
+            public bool OverlapsConsole;
+        }
+
+        private static void RelocateOverlappingBooklets(StationConsoleInstance console, SavedSurfaceBounds origBounds)
+        {
+            if (console == null || console.Station == null || console.Surface == null) return;
             try
             {
-                var overviews = s_spawnedJobOverviewsField.GetValue(station) as List<JobOverview>;
+                var overviews = s_spawnedJobOverviewsGetter(console.Station);
                 if (overviews == null || overviews.Count == 0) return;
 
+                PointOnPlane surface = console.Surface;
+                Transform consoleTransform = console.ConsoleTransform;
+                float scaleX = Mathf.Abs(surface.transform.lossyScale.x);
+                float invScaleX = scaleX > 0.01f ? (1.0f / scaleX) : 1.0f;
+                float scaleZ = Mathf.Abs(surface.transform.lossyScale.z);
+                float invScaleZ = scaleZ > 0.01f ? (1.0f / scaleZ) : 1.0f;
+                if (scaleX <= 0.01f) scaleX = 1.0f;
+                if (scaleZ <= 0.01f) scaleZ = 1.0f;
                 float origLeftEdge = origBounds.OriginalZSize * 0.5f;
                 float origRightEdge = -origLeftEdge;
-                if (reservedBoundaryZ >= origLeftEdge - 0.01f) return;
+                float rightEdgeZ = Mathf.Min(origRightEdge, console.UsableRightEdgeZ);
+                float reservedBoundaryZ = console.ReservedBoundaryZ;
+                if (reservedBoundaryZ >= origLeftEdge - 0.01f && consoleTransform == null) return;
 
-                // Convert between original surface center and shrunk surface center
-                float shiftLocalZ = -0.5f * (origLeftEdge - reservedBoundaryZ);
-                float usableHalfZ = Mathf.Max(0.08f, surface.zSize * 0.5f - 0.08f);
-                float safeRightEdge = Mathf.Max(origRightEdge + 0.08f, reservedBoundaryZ - 0.08f);
+                Vector3 origCenterWorld = surface.transform.parent != null
+                    ? surface.transform.parent.TransformPoint(origBounds.OriginalLocalPosition)
+                    : surface.transform.position;
+                float surfaceY = origCenterWorld.y;
+                float minDeskY = (console.HasVerifiedDeskSurface ? Mathf.Min(surfaceY, console.VerifiedTableTopY) : surfaceY - 0.50f) - 0.12f;
+                float maxDeskY = (console.HasVerifiedDeskSurface ? Mathf.Max(surfaceY, console.VerifiedTableTopY) : surfaceY) + 0.35f;
+
                 Transform originShiftParent = WorldMover.OriginShiftParent;
+                var candidates = new List<DeskBookletCandidate>(overviews.Count);
+                bool anyOverlap = false;
+                float minObservedZ = float.MaxValue;
+                float maxObservedZ = float.MinValue;
 
                 for (int i = 0; i < overviews.Count; i++)
                 {
@@ -2289,39 +2510,105 @@ namespace AITraffic.Workers.Paperwork
                     if (overview == null || overview.gameObject == null) continue;
                     Transform t = overview.transform;
 
-                    // Skip booklets currently held or stored by player/inventory
                     InventoryItemSpec spec = overview.GetComponent<InventoryItemSpec>();
                     if (spec != null && spec.BelongsToPlayer) continue;
                     ItemBase itemBase = overview.GetComponent<ItemBase>();
                     if (itemBase != null && itemBase.IsGrabbed()) continue;
-                    if (t.parent != null && t.parent != originShiftParent && t.parent != surface.transform.parent && t.parent != surface.transform && t.parent != station.transform) continue;
+                    if (t.parent != null && t.parent != originShiftParent && t.parent != surface.transform.parent && t.parent != surface.transform && t.parent != console.Station.transform) continue;
 
-                    Vector3 localInShrunk = surface.transform.InverseTransformPoint(t.position);
-                    if (Mathf.Abs(localInShrunk.y) > 0.25f || Mathf.Abs(localInShrunk.x) > origBounds.OriginalXSize * 0.65f)
+                    Vector3 worldPos = t.position;
+                    if (worldPos.y < minDeskY || worldPos.y > maxDeskY) continue;
+
+                    Vector3 delta = worldPos - origCenterWorld;
+                    Vector3 localInOrig = new Vector3(
+                        Vector3.Dot(delta, surface.transform.right) * invScaleX,
+                        worldPos.y - surfaceY,
+                        Vector3.Dot(delta, surface.transform.forward) * invScaleZ);
+
+                    if (Mathf.Abs(localInOrig.x) > origBounds.OriginalXSize * 0.85f) continue;
+                    if (localInOrig.z < rightEdgeZ - 0.25f || localInOrig.z > origLeftEdge + 0.35f) continue;
+
+                    bool overlaps = localInOrig.z > reservedBoundaryZ + 0.01f;
+                    if (!overlaps && consoleTransform != null)
                     {
-                        continue; // Not resting on this station desk
+                        Vector3 inConsole = consoleTransform.InverseTransformPoint(worldPos);
+                        if (inConsole.x >= -0.34f && inConsole.x <= 0.59f
+                            && inConsole.z >= -0.30f && inConsole.z <= 0.30f
+                            && inConsole.y >= -0.05f && inConsole.y <= 0.28f)
+                        {
+                            overlaps = true;
+                        }
                     }
 
-                    float localInOrigZ = localInShrunk.z + shiftLocalZ;
-                    if (localInOrigZ <= reservedBoundaryZ || localInOrigZ > origLeftEdge + 0.25f)
+                    if (overlaps) anyOverlap = true;
+                    if (localInOrig.z < minObservedZ) minObservedZ = localInOrig.z;
+                    if (localInOrig.z > maxObservedZ) maxObservedZ = localInOrig.z;
+
+                    candidates.Add(new DeskBookletCandidate
                     {
-                        continue; // Already clear of the console + tray footprint (or far off-desk)
+                        Overview = overview,
+                        LocalInOrig = localInOrig,
+                        WorldY = worldPos.y,
+                        OverlapsConsole = overlaps
+                    });
+                }
+
+                if (!anyOverlap || candidates.Count == 0) return;
+
+                float targetMaxZ = Mathf.Max(rightEdgeZ + 0.02f, reservedBoundaryZ - 0.02f);
+                float targetMinZ = Mathf.Min(targetMaxZ, rightEdgeZ + 0.06f);
+                if (targetMaxZ <= targetMinZ + 0.02f)
+                {
+                    targetMinZ = rightEdgeZ;
+                }
+
+                bool compressFullGrid = ModCompatManager.IsBookletOrganizerLoaded && candidates.Count > 1 && maxObservedZ > minObservedZ + 0.02f;
+                int moveIdx = 0;
+
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    DeskBookletCandidate c = candidates[i];
+                    if (!compressFullGrid && !c.OverlapsConsole) continue;
+
+                    float targetOrigZ;
+                    if (compressFullGrid)
+                    {
+                        float norm = Mathf.InverseLerp(minObservedZ, maxObservedZ, c.LocalInOrig.z);
+                        targetOrigZ = Mathf.Lerp(targetMinZ, targetMaxZ, norm);
+                    }
+                    else
+                    {
+                        float spanStart = Mathf.Min(reservedBoundaryZ, maxObservedZ - 0.01f);
+                        float norm = Mathf.InverseLerp(spanStart, Mathf.Max(spanStart + 0.01f, maxObservedZ), c.LocalInOrig.z);
+                        targetOrigZ = Mathf.Lerp(targetMinZ, targetMaxZ, norm);
                     }
 
-                    // Proportionally remap booklets overlapping the reserved left strip into the remaining right-hand desk zone
-                    float norm = Mathf.InverseLerp(reservedBoundaryZ, origLeftEdge, localInOrigZ);
-                    float targetOrigZ = Mathf.Lerp(origRightEdge + 0.08f, safeRightEdge, norm);
-                    float targetShrunkZ = Mathf.Clamp(targetOrigZ - shiftLocalZ, -usableHalfZ, usableHalfZ);
-                    Vector3 newWorldPos = surface.transform.TransformPoint(new Vector3(localInShrunk.x, localInShrunk.y, targetShrunkZ));
+                    float targetWorldY = c.WorldY;
+                    if (console.HasVerifiedDeskSurface)
+                    {
+                        float minY = console.VerifiedTableTopY + 0.002f;
+                        if (targetWorldY < minY || targetWorldY > console.VerifiedTableTopY + 0.06f)
+                        {
+                            targetWorldY = console.VerifiedTableTopY + 0.004f + 0.003f * (moveIdx % 6);
+                        }
+                    }
+
+                    Vector3 newWorldPos = origCenterWorld
+                        + surface.transform.right * (c.LocalInOrig.x * scaleX)
+                        + surface.transform.forward * (targetOrigZ * scaleZ);
+                    newWorldPos.y = targetWorldY;
+
+                    Transform t = c.Overview.transform;
                     t.position = newWorldPos;
 
-                    Rigidbody rb = overview.GetComponent<Rigidbody>();
+                    Rigidbody rb = c.Overview.GetComponent<Rigidbody>();
                     if (rb != null)
                     {
                         rb.position = newWorldPos;
                         rb.velocity = Vector3.zero;
                         rb.angularVelocity = Vector3.zero;
                     }
+                    moveIdx++;
                 }
             }
             catch { }
@@ -2372,11 +2659,13 @@ namespace AITraffic.Workers.Paperwork
             }
 
             float unitLeftZ;
+            float usableRightEdgeZ;
+            float verifiedTableTopY;
             bool verifiedDeskSurface;
-            Vector3 worldPos = FindConsoleDeskPose(surface, origBounds, out unitLeftZ, out verifiedDeskSurface);
+            Vector3 worldPos = FindConsoleDeskPose(surface, origBounds, out unitLeftZ, out usableRightEdgeZ, out verifiedTableTopY, out verifiedDeskSurface);
             Quaternion deskConsoleRot = ResolveDeskConsoleRotation(surface);
-            float reservedBoundaryZ = ReserveBookletSurfaceStrip(surface, origBounds, unitLeftZ);
-            RelocateOverlappingBooklets(station, surface, origBounds, reservedBoundaryZ);
+            float effectiveRightEdgeZ;
+            float reservedBoundaryZ = ReserveBookletSurfaceStrip(surface, origBounds, unitLeftZ, usableRightEdgeZ, out effectiveRightEdgeZ);
 
             string yardId = station.stationInfo != null ? station.stationInfo.YardID : "YARD";
 
@@ -2601,6 +2890,14 @@ namespace AITraffic.Workers.Paperwork
             trayAnchor.transform.localPosition = new Vector3(0f, 0.010f, 0f);
             trayAnchor.transform.localRotation = Quaternion.identity;
             console.OutputTrayAnchor = trayAnchor.transform;
+            console.VerifiedTableTopY = verifiedTableTopY;
+            console.UnitLeftZ = unitLeftZ;
+            console.ReservedBoundaryZ = reservedBoundaryZ;
+            console.UsableRightEdgeZ = effectiveRightEdgeZ;
+            console.ReservedSurfaceZSize = surface.zSize;
+            console.LastReseatAttemptTime = Time.time;
+
+            RelocateOverlappingBooklets(console, origBounds);
 
             consoleRoot.SetActive(true);
             for (int i = 0; i < console.Triggers.Count; i++)

@@ -48,6 +48,7 @@ namespace AITraffic.Compat
         private const string ModIdYardMaster = "YardMaster";
         private const string ModIdPassengerJobs = "PassengerJobs";
         private const string ModIdZCouplers = "ZCouplers";
+        private const string ModIdBookletOrganizer = "BookletOrganizer";
 
         #region Presence Checks
 
@@ -143,6 +144,18 @@ namespace AITraffic.Compat
             }
         }
 
+        /// <summary>
+        /// True if BookletOrganizer is installed and active.
+        /// </summary>
+        public static bool IsBookletOrganizerLoaded
+        {
+            get
+            {
+                var mod = UnityModManager.FindMod(ModIdBookletOrganizer);
+                return mod != null && mod.Active;
+            }
+        }
+
         #endregion
 
         #region Initialization
@@ -164,6 +177,7 @@ namespace AITraffic.Compat
                     Main.LogDebug(string.Format("   • SelfShunt (YardMaster): {0}", IsYardMasterLoaded ? "Active [Active Yard Protection Enabled]" : "Not Detected"));
                     Main.LogDebug(string.Format("   • PassengerJobs: {0}", IsPassengerJobsLoaded ? "Active [Passenger Platform Routing Enabled]" : "Not Detected"));
                     Main.LogDebug(string.Format("   • ZCouplers: {0}", IsZCouplersLoaded ? "Active [Coupler Stress Exemption Enabled]" : "Not Detected"));
+                    Main.LogDebug(string.Format("   • BookletOrganizer: {0}", IsBookletOrganizerLoaded ? "Active [3D Dispatch Console Desk Strip & Grid Compat Enabled]" : "Not Detected"));
                 }
 
                 if (IsPersistentJobsLoaded)
