@@ -2396,7 +2396,7 @@ namespace AITraffic.Workers.Radio
     public class WorkerRadioRunAroundOrderState : AStateBehaviour
     {
         private readonly TrainCar _loco;
-        private readonly System.Threading.Tasks.Task<RunAroundPlan> _pendingSearch;
+        private readonly System.Threading.Tasks.Task<StandaloneRunAroundSearchResult> _pendingSearch;
         private readonly RunAroundPlan _resolvedPlan;
         private readonly double _fee;
 
@@ -2410,7 +2410,7 @@ namespace AITraffic.Workers.Radio
         {
         }
 
-        private WorkerRadioRunAroundOrderState(TrainCar loco, System.Threading.Tasks.Task<RunAroundPlan> pending, RunAroundPlan plan, string errorText, double fee)
+        private WorkerRadioRunAroundOrderState(TrainCar loco, System.Threading.Tasks.Task<StandaloneRunAroundSearchResult> pending, RunAroundPlan plan, string errorText, double fee)
             : base(BuildState(loco, pending, plan, errorText, fee))
         {
             _loco = loco;
@@ -2421,7 +2421,7 @@ namespace AITraffic.Workers.Radio
 
         // CRITICAL INVARIANT [WRK-16, RGR-03]: the loop search always runs on the Pathfinder background thread — never
         // synchronously inside a Comms Radio state constructor.
-        private static System.Threading.Tasks.Task<RunAroundPlan> BeginSearch(TrainCar loco)
+        private static System.Threading.Tasks.Task<StandaloneRunAroundSearchResult> BeginSearch(TrainCar loco)
         {
             if (loco == null || WorkerManager.Instance == null) return null;
             RailTrack originTrack = WorkerManager.Instance.GetCurrentTrack(loco);
@@ -2438,10 +2438,39 @@ namespace AITraffic.Workers.Radio
                 PreventPlayerOvertake = false,
                 MaxSearchDistance = 5000000f
             };
-            return WorkerManager.Instance.BeginAsyncStandaloneRunAroundSearch(loco, originTrack, opts);
+            return WorkerManager.Instance.BeginAsyncStandaloneRunAroundSearchWithDiagnostics(loco, originTrack, opts);
         }
 
-        private static CommsRadioState BuildState(TrainCar loco, System.Threading.Tasks.Task<RunAroundPlan> pending, RunAroundPlan plan, string errorText, double fee)
+        private static string FormatRunAroundFailureMessage(RunAroundDiagnostics diag)
+        {
+            switch (diag.Reason)
+            {
+                case RunAroundFailureReason.FrontExitDeadEnd:
+                    return "Cannot run around:\nloco end faces a dead-end\nspur with no switch.";
+                case RunAroundFailureReason.RearExitDeadEnd:
+                    return "Cannot run around:\nwagon tail faces a dead-end\nspur with no switch.";
+                case RunAroundFailureReason.FrontSwitchFouled:
+                    return "Run-Around unavailable:\ncars are fouling the\nfront switch. Move clear\nof switches first.";
+                case RunAroundFailureReason.RearSwitchFouled:
+                    return "Run-Around unavailable:\nwagons are fouling the\nrear switch. Move clear\nof switches first.";
+                case RunAroundFailureReason.FrontPocketTooShort:
+                    return string.Format("Not enough headshunt\nspace in front ({0:F0}m\nclear / {1:F0}m req).",
+                        diag.AvailableLengthMeters, diag.RequiredLengthMeters);
+                case RunAroundFailureReason.RearPocketTooShort:
+                    return string.Format("Not enough tailshunt\nspace behind ({0:F0}m\nclear / {1:F0}m req).",
+                        diag.AvailableLengthMeters, diag.RequiredLengthMeters);
+                case RunAroundFailureReason.FrontPocketOccupied:
+                    return "Front headshunt track\nis occupied by other\nrolling stock.";
+                case RunAroundFailureReason.RearPocketOccupied:
+                    return "Rear tailshunt track\nis occupied by other\nrolling stock.";
+                case RunAroundFailureReason.InvalidTopology:
+                    return "Run-Around unavailable:\nconsist track topology\ncould not be resolved.";
+                default:
+                    return "No clear parallel\nrun-around loop found\naround this cut.";
+            }
+        }
+
+        private static CommsRadioState BuildState(TrainCar loco, System.Threading.Tasks.Task<StandaloneRunAroundSearchResult> pending, RunAroundPlan plan, string errorText, double fee)
         {
             if (!string.IsNullOrEmpty(errorText))
             {
@@ -2499,12 +2528,19 @@ namespace AITraffic.Workers.Radio
         {
             if (_pendingSearch != null && _pendingSearch.IsCompleted)
             {
-                RunAroundPlan plan = (_pendingSearch.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+                StandaloneRunAroundSearchResult searchResult = (_pendingSearch.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
                     ? _pendingSearch.Result
                     : null;
+                RunAroundPlan plan = (searchResult != null) ? searchResult.Plan : null;
                 if (plan == null)
                 {
-                    return new WorkerRadioRunAroundOrderState(_loco, "No clear run-around loop\nfound around this cut\n(an empty parallel\nloop is required).");
+                    RunAroundDiagnostics diag = (searchResult != null)
+                        ? searchResult.Diagnostics
+                        : new RunAroundDiagnostics { Reason = RunAroundFailureReason.InvalidTopology };
+                    Main.Log(string.Format("[WorkerRadio] Standalone Run-Around failed on '{0}': {1} (track='{2}', avail={3:F1}m, req={4:F1}m, deadEnd={5}).",
+                        ModCompatManager.GetCarId(_loco), diag.Reason, diag.TrackName ?? "null",
+                        diag.AvailableLengthMeters, diag.RequiredLengthMeters, diag.IsDeadEndPocket));
+                    return new WorkerRadioRunAroundOrderState(_loco, FormatRunAroundFailureMessage(diag));
                 }
                 List<TrainCar> consist = null;
                 if (WorkerManager.Instance != null && _loco != null)

@@ -348,6 +348,37 @@ namespace AITraffic.Navigation
         ReverseShoveToLoop
     }
 
+    public enum RunAroundFailureReason
+    {
+        None = 0,
+        InvalidTopology,
+        NoDepartureRoute,
+        FrontExitDeadEnd,
+        RearExitDeadEnd,
+        FrontSwitchFouled,
+        RearSwitchFouled,
+        FrontPocketOccupied,
+        RearPocketOccupied,
+        FrontPocketTooShort,
+        RearPocketTooShort,
+        NoClearParallelLoop
+    }
+
+    public struct RunAroundDiagnostics
+    {
+        public RunAroundFailureReason Reason;
+        public string TrackName;
+        public float AvailableLengthMeters;
+        public float RequiredLengthMeters;
+        public bool IsDeadEndPocket;
+    }
+
+    public sealed class StandaloneRunAroundSearchResult
+    {
+        public RunAroundPlan Plan;
+        public RunAroundDiagnostics Diagnostics;
+    }
+
     public class RunAroundPlan
     {
         public RailTrack ConsistFrontTrack;
@@ -1103,13 +1134,13 @@ namespace AITraffic.Navigation
         public const float MinRunAroundSavingsMeters = 500f;
         public const float MinReverseShoveSavingsMeters = 500f;
         public const float MinLightFlipSavingsMeters = 1.0f;
-        private const int MaxPocketHops = 4;
+        private const int MaxPocketHops = 8;
         private const float MaxPocketSearchMeters = 350f;
         private const float MaxRunAroundLoopMeters = 2500f;
         private const float RunAroundPocketSafetyMarginMeters = 24f;
-        private const float RunAroundDeadEndPocketSafetyMarginMeters = 12f;
-        private const int MaxPocketsPerSide = 5;
-        private const int MaxRunAroundLoopPairs = 8;
+        private const float RunAroundDeadEndPocketSafetyMarginMeters = 8.5f;
+        private const int MaxPocketsPerSide = 8;
+        private const int MaxRunAroundLoopPairs = 12;
 
         /// <summary>
         /// Returns true when a Run-Around replaces a valid forward route (saves &gt;= 500m and departure + loop &lt; forward),
@@ -1266,6 +1297,21 @@ namespace AITraffic.Navigation
             return false;
         }
 
+        private struct PocketCollectionStats
+        {
+            public bool AnySwitchFouled;
+            public bool AnyTrackBlocked;
+            public bool AnyDeadEndTooShort;
+            public bool AnyOpenTooShort;
+            public float BestDeadEndLen;
+            public float BestDeadEndReq;
+            public string BestDeadEndTrackName;
+            public float BestOpenLen;
+            public float BestOpenReq;
+            public string BestOpenTrackName;
+            public string BlockedTrackName;
+        }
+
         private List<PocketCandidate> CollectClearReversalPockets(
             RailEdge startEdge,
             RailNode exitNode,
@@ -1273,8 +1319,10 @@ namespace AITraffic.Navigation
             float deadEndRequiredClearLength,
             HashSet<RailTrack> consistOccupiedTracks,
             HashSet<Junction> fouledSwitches,
-            PathfinderOptions opts)
+            PathfinderOptions opts,
+            out PocketCollectionStats stats)
         {
+            stats = new PocketCollectionStats();
             var results = new List<PocketCandidate>();
             if (startEdge == null || exitNode == null || exitNode.IsDeadEnd) return results;
 
@@ -1288,13 +1336,26 @@ namespace AITraffic.Navigation
             for (int i = 0; i < firstOutgoing.Length; i++)
             {
                 var nextEdge = firstOutgoing[i];
-                if (nextEdge == null || IsTrackBlockedForTurnaround(nextEdge, opts, consistOccupiedTracks)) continue;
+                if (nextEdge == null) continue;
+                if (IsTrackBlockedForTurnaround(nextEdge, opts, consistOccupiedTracks))
+                {
+                    if (consistOccupiedTracks == null || !consistOccupiedTracks.Contains(nextEdge.Track))
+                    {
+                        stats.AnyTrackBlocked = true;
+                        if (string.IsNullOrEmpty(stats.BlockedTrackName)) stats.BlockedTrackName = nextEdge.TrackName;
+                    }
+                    continue;
+                }
                 var farNode = nextEdge.GetOtherNode(exitNode);
                 if (farNode == null) continue;
 
                 Junction throatSwitch = FindConnectingSwitch(exitNode, startEdge, nextEdge);
                 bool throatFouled = (throatSwitch != null && fouledSwitches != null && fouledSwitches.Contains(throatSwitch));
-                if (throatFouled) continue;
+                if (throatFouled)
+                {
+                    stats.AnySwitchFouled = true;
+                    continue;
+                }
 
                 bool crossedClear = (throatSwitch != null);
                 var cand = new PocketCandidate
@@ -1312,13 +1373,36 @@ namespace AITraffic.Navigation
                 {
                     results.Add(cand);
                 }
+                else if (cand.CrossedClearSwitch)
+                {
+                    if (farNode.IsDeadEnd)
+                    {
+                        stats.AnyDeadEndTooShort = true;
+                        if (cand.CumulativeBeyondEarliestSwitch > stats.BestDeadEndLen)
+                        {
+                            stats.BestDeadEndLen = cand.CumulativeBeyondEarliestSwitch;
+                            stats.BestDeadEndReq = minLen;
+                            stats.BestDeadEndTrackName = nextEdge.TrackName;
+                        }
+                    }
+                    else
+                    {
+                        stats.AnyOpenTooShort = true;
+                        if (cand.CumulativeBeyondEarliestSwitch > stats.BestOpenLen)
+                        {
+                            stats.BestOpenLen = cand.CumulativeBeyondEarliestSwitch;
+                            stats.BestOpenReq = minLen;
+                            stats.BestOpenTrackName = nextEdge.TrackName;
+                        }
+                    }
+                }
                 if (cand.Tracks.Count - 1 < MaxPocketHops && cand.TotalDistanceFromStart < MaxPocketSearchMeters && visited.Add(nextEdge.Id))
                 {
                     queue.Enqueue(cand);
                 }
             }
 
-            while (queue.Count > 0 && results.Count < 8)
+            while (queue.Count > 0 && results.Count < 24)
             {
                 var cur = queue.Dequeue();
                 if (cur.ReversalNode == null || cur.ReversalNode.IsDeadEnd) continue;
@@ -1330,14 +1414,27 @@ namespace AITraffic.Navigation
                 for (int i = 0; i < outgoing.Length; i++)
                 {
                     var nextEdge = outgoing[i];
-                    if (nextEdge == null || IsTrackBlockedForTurnaround(nextEdge, opts, consistOccupiedTracks)) continue;
+                    if (nextEdge == null) continue;
+                    if (IsTrackBlockedForTurnaround(nextEdge, opts, consistOccupiedTracks))
+                    {
+                        if (consistOccupiedTracks == null || !consistOccupiedTracks.Contains(nextEdge.Track))
+                        {
+                            stats.AnyTrackBlocked = true;
+                            if (string.IsNullOrEmpty(stats.BlockedTrackName)) stats.BlockedTrackName = nextEdge.TrackName;
+                        }
+                        continue;
+                    }
                     if (cur.Tracks.Contains(nextEdge.Track)) continue;
                     var farNode = nextEdge.GetOtherNode(cur.ReversalNode);
                     if (farNode == null) continue;
 
                     Junction stepSwitch = FindConnectingSwitch(cur.ReversalNode, cur.PocketEdge, nextEdge);
                     bool stepFouled = (stepSwitch != null && fouledSwitches != null && fouledSwitches.Contains(stepSwitch));
-                    if (stepFouled) continue;
+                    if (stepFouled)
+                    {
+                        stats.AnySwitchFouled = true;
+                        continue;
+                    }
 
                     var nextTracks = new List<RailTrack>(cur.Tracks.Count + 1);
                     nextTracks.AddRange(cur.Tracks);
@@ -1366,6 +1463,29 @@ namespace AITraffic.Navigation
                     {
                         results.Add(nextCand);
                     }
+                    else if (nextCand.CrossedClearSwitch)
+                    {
+                        if (farNode.IsDeadEnd)
+                        {
+                            stats.AnyDeadEndTooShort = true;
+                            if (nextCand.CumulativeBeyondEarliestSwitch > stats.BestDeadEndLen)
+                            {
+                                stats.BestDeadEndLen = nextCand.CumulativeBeyondEarliestSwitch;
+                                stats.BestDeadEndReq = minLen;
+                                stats.BestDeadEndTrackName = nextEdge.TrackName;
+                            }
+                        }
+                        else
+                        {
+                            stats.AnyOpenTooShort = true;
+                            if (nextCand.CumulativeBeyondEarliestSwitch > stats.BestOpenLen)
+                            {
+                                stats.BestOpenLen = nextCand.CumulativeBeyondEarliestSwitch;
+                                stats.BestOpenReq = minLen;
+                                stats.BestOpenTrackName = nextEdge.TrackName;
+                            }
+                        }
+                    }
                     if (visited.Add(nextEdge.Id))
                     {
                         queue.Enqueue(nextCand);
@@ -1390,6 +1510,45 @@ namespace AITraffic.Navigation
         /// Preserves [RGR-09] (never clamps MaxSearchDistance) and [RGR-06] (StrictlyAvoidOccupied = true).
         /// Thread-safe under [RGR-03] when options snapshots and fouledJunctions are pre-populated on the Main Thread.
         /// </summary>
+        private static void PopulatePocketFailureDiagnostics(
+            bool isFront,
+            PocketCollectionStats stats,
+            string fallbackTrackName,
+            out RunAroundDiagnostics diagnostics)
+        {
+            diagnostics = new RunAroundDiagnostics { TrackName = fallbackTrackName };
+            if (stats.AnyDeadEndTooShort)
+            {
+                diagnostics.Reason = isFront ? RunAroundFailureReason.FrontPocketTooShort : RunAroundFailureReason.RearPocketTooShort;
+                diagnostics.AvailableLengthMeters = stats.BestDeadEndLen;
+                diagnostics.RequiredLengthMeters = stats.BestDeadEndReq;
+                diagnostics.IsDeadEndPocket = true;
+                if (!string.IsNullOrEmpty(stats.BestDeadEndTrackName)) diagnostics.TrackName = stats.BestDeadEndTrackName;
+                return;
+            }
+            if (stats.AnySwitchFouled)
+            {
+                diagnostics.Reason = isFront ? RunAroundFailureReason.FrontSwitchFouled : RunAroundFailureReason.RearSwitchFouled;
+                return;
+            }
+            if (stats.AnyTrackBlocked)
+            {
+                diagnostics.Reason = isFront ? RunAroundFailureReason.FrontPocketOccupied : RunAroundFailureReason.RearPocketOccupied;
+                if (!string.IsNullOrEmpty(stats.BlockedTrackName)) diagnostics.TrackName = stats.BlockedTrackName;
+                return;
+            }
+            if (stats.AnyOpenTooShort)
+            {
+                diagnostics.Reason = isFront ? RunAroundFailureReason.FrontPocketTooShort : RunAroundFailureReason.RearPocketTooShort;
+                diagnostics.AvailableLengthMeters = stats.BestOpenLen;
+                diagnostics.RequiredLengthMeters = stats.BestOpenReq;
+                diagnostics.IsDeadEndPocket = false;
+                if (!string.IsNullOrEmpty(stats.BestOpenTrackName)) diagnostics.TrackName = stats.BestOpenTrackName;
+                return;
+            }
+            diagnostics.Reason = RunAroundFailureReason.NoClearParallelLoop;
+        }
+
         public bool TryFindRunAroundPlan(
             RailTrack consistFrontTrack,
             RailTrack consistRearTrack,
@@ -1405,7 +1564,42 @@ namespace AITraffic.Navigation
             float extraManeuverOverheadMeters = 0f,
             bool allowStandaloneDeparture = false)
         {
+            RunAroundDiagnostics ignoredDiagnostics;
+            return TryFindRunAroundPlanWithDiagnostics(
+                consistFrontTrack,
+                consistRearTrack,
+                pullingForwardOnFrontTrack,
+                consistOccupiedTracks,
+                locoSetLength,
+                destTrack,
+                baseOptions,
+                out plan,
+                out ignoredDiagnostics,
+                fouledJunctions,
+                maxLoopPairs,
+                existingForwardPath,
+                extraManeuverOverheadMeters,
+                allowStandaloneDeparture);
+        }
+
+        public bool TryFindRunAroundPlanWithDiagnostics(
+            RailTrack consistFrontTrack,
+            RailTrack consistRearTrack,
+            bool pullingForwardOnFrontTrack,
+            HashSet<RailTrack> consistOccupiedTracks,
+            float locoSetLength,
+            RailTrack destTrack,
+            PathfinderOptions baseOptions,
+            out RunAroundPlan plan,
+            out RunAroundDiagnostics diagnostics,
+            HashSet<Junction> fouledJunctions = null,
+            int maxLoopPairs = MaxRunAroundLoopPairs,
+            RailPath existingForwardPath = null,
+            float extraManeuverOverheadMeters = 0f,
+            bool allowStandaloneDeparture = false)
+        {
             plan = null;
+            diagnostics = new RunAroundDiagnostics { Reason = RunAroundFailureReason.InvalidTopology };
             // CRITICAL INVARIANT [WRK-16]: a Standalone Run-Around Order has no destination track, so destTrack may only be
             // null when allowStandaloneDeparture is true (DeparturePath then stays null and the maneuver parks on completion).
             if (_graph == null || !_graph.IsInitialized || consistFrontTrack == null || (destTrack == null && !allowStandaloneDeparture))
@@ -1418,8 +1612,14 @@ namespace AITraffic.Navigation
             var destEdge = allowStandaloneDeparture ? null : _graph.GetEdge(destTrack);
             if (frontEdge == null || rearEdge == null || (!allowStandaloneDeparture && destEdge == null)) return false;
 
+            diagnostics.TrackName = frontEdge.TrackName;
+
             RailNode frontExitNode = pullingForwardOnFrontTrack ? frontEdge.ToNode : frontEdge.FromNode;
-            if (frontExitNode == null || frontExitNode.IsDeadEnd) return false;
+            if (frontExitNode == null || frontExitNode.IsDeadEnd)
+            {
+                diagnostics.Reason = RunAroundFailureReason.FrontExitDeadEnd;
+                return false;
+            }
 
             // Determine rear exit node topologically by tracing consist-occupied chain away from frontExitNode
             RailNode rearExitNode;
@@ -1473,7 +1673,12 @@ namespace AITraffic.Navigation
                 }
             }
 
-            if (rearExitNode == null || rearExitNode.IsDeadEnd) return false;
+            if (rearExitNode == null || rearExitNode.IsDeadEnd)
+            {
+                diagnostics.Reason = RunAroundFailureReason.RearExitDeadEnd;
+                diagnostics.TrackName = rearEdge.TrackName;
+                return false;
+            }
 
             var opts = (baseOptions != null) ? baseOptions.Clone() : new PathfinderOptions();
             opts.StrictlyAvoidOccupied = true; // [RGR-06]
@@ -1495,6 +1700,7 @@ namespace AITraffic.Navigation
                 departurePath = FindPath(consistRearTrack, destTrack, departForwardFromRear, departOpts);
                 if (!IsPathContiguous(departurePath))
                 {
+                    diagnostics.Reason = RunAroundFailureReason.NoDepartureRoute;
                     return false;
                 }
             }
@@ -1504,6 +1710,7 @@ namespace AITraffic.Navigation
             if (hasForwardFallback && departurePath != null
                 && existingForwardPath.TotalDistance - (departurePath.TotalDistance + safeOverhead) < minSavings)
             {
+                diagnostics.Reason = RunAroundFailureReason.NoDepartureRoute;
                 return false;
             }
 
@@ -1512,18 +1719,43 @@ namespace AITraffic.Navigation
                 : new HashSet<RailTrack> { consistFrontTrack, consistRearTrack };
 
             float requiredPocketLen = Mathf.Max(16f, locoSetLength) + RunAroundPocketSafetyMarginMeters;
-            float deadEndRequiredPocketLen = Mathf.Max(12f, locoSetLength) + RunAroundDeadEndPocketSafetyMarginMeters;
+            float deadEndRequiredPocketLen = Mathf.Max(8f, locoSetLength) + RunAroundDeadEndPocketSafetyMarginMeters;
 
             // 2. Collect clear forward headshunt pockets and rear tailshunt pockets (deduplicated by PocketEdge, sorted shortest-first)
-            var frontPockets = CollectClearReversalPockets(frontEdge, frontExitNode, requiredPocketLen, deadEndRequiredPocketLen, occupiedSet, fouledJunctions, opts);
-            if (frontPockets.Count == 0) return false;
+            PocketCollectionStats frontStats;
+            var frontPockets = CollectClearReversalPockets(frontEdge, frontExitNode, requiredPocketLen, deadEndRequiredPocketLen, occupiedSet, fouledJunctions, opts, out frontStats);
+            if (frontPockets.Count == 0)
+            {
+                PopulatePocketFailureDiagnostics(true, frontStats, frontEdge.TrackName, out diagnostics);
+                return false;
+            }
 
-            var rearPockets = CollectClearReversalPockets(rearEdge, rearExitNode, requiredPocketLen, deadEndRequiredPocketLen, occupiedSet, fouledJunctions, opts);
-            if (rearPockets.Count == 0) return false;
+            PocketCollectionStats rearStats;
+            var rearPockets = CollectClearReversalPockets(rearEdge, rearExitNode, requiredPocketLen, deadEndRequiredPocketLen, occupiedSet, fouledJunctions, opts, out rearStats);
+            if (rearPockets.Count == 0)
+            {
+                PopulatePocketFailureDiagnostics(false, rearStats, rearEdge.TrackName, out diagnostics);
+                return false;
+            }
 
             // 3. Search for a 100% unoccupied local run-around loop connecting a front pocket to a rear pocket
             // CRITICAL INVARIANT [RGR-09]: NEVER clamp MaxSearchDistance (it compares against penalty-inflated A* cost);
             // bound local loops strictly by physical distance (MaxRunAroundLoopMeters).
+            bool sawFrontTooShort = false;
+            float bestLoopFrontAvail = 0f;
+            float bestLoopFrontReq = 0f;
+            bool bestLoopFrontDeadEnd = false;
+            string bestLoopFrontTrack = null;
+
+            bool sawRearTooShort = false;
+            float bestLoopRearAvail = 0f;
+            float bestLoopRearReq = 0f;
+            bool bestLoopRearDeadEnd = false;
+            string bestLoopRearTrack = null;
+
+            bool sawFrontFouled = false;
+            bool sawRearFouled = false;
+
             int pairsTested = 0;
             for (int f = 0; f < frontPockets.Count && pairsTested < maxLoopPairs; f++)
             {
@@ -1596,8 +1828,13 @@ namespace AITraffic.Navigation
                         continue;
 
                     Junction frontSwitch = FindConnectingSwitch(loopPath.Nodes[fShared + 1], loopPath.Edges[fShared], loopPath.Edges[fShared + 1]);
-                    if (frontSwitch == null || (fouledJunctions != null && fouledJunctions.Contains(frontSwitch)))
+                    if (frontSwitch == null)
                         continue;
+                    if (fouledJunctions != null && fouledJunctions.Contains(frontSwitch))
+                    {
+                        sawFrontFouled = true;
+                        continue;
+                    }
                     if (!DoesSwitchConnectTracks(frontSwitch, fp.Tracks[fpDivIdx - 1], fp.Tracks[fpDivIdx]))
                         continue;
 
@@ -1606,9 +1843,20 @@ namespace AITraffic.Navigation
                     {
                         if (advancePath.Edges[p] != null) frontPocketBeyondLen += advancePath.Edges[p].Length;
                     }
-                    float minFrontPocketLen = (fp.ReversalNode != null && fp.ReversalNode.IsDeadEnd) ? deadEndRequiredPocketLen : requiredPocketLen;
+                    bool frontDeadEnd = (fp.ReversalNode != null && fp.ReversalNode.IsDeadEnd);
+                    float minFrontPocketLen = frontDeadEnd ? deadEndRequiredPocketLen : requiredPocketLen;
                     if (frontPocketBeyondLen < minFrontPocketLen)
+                    {
+                        sawFrontTooShort = true;
+                        if (frontPocketBeyondLen > bestLoopFrontAvail)
+                        {
+                            bestLoopFrontAvail = frontPocketBeyondLen;
+                            bestLoopFrontReq = minFrontPocketLen;
+                            bestLoopFrontDeadEnd = frontDeadEnd;
+                            bestLoopFrontTrack = fp.PocketEdge.TrackName;
+                        }
                         continue;
+                    }
 
                     byte frontLoopBr;
                     if (!TryGetRequiredBranchForSwitch(frontSwitch, loopPath.Tracks[fShared], loopPath.Tracks[fShared + 1], out frontLoopBr))
@@ -1625,8 +1873,13 @@ namespace AITraffic.Navigation
                         continue;
 
                     Junction rearSwitch = FindConnectingSwitch(switchBackPath.Nodes[rShared + 1], switchBackPath.Edges[rShared], switchBackPath.Edges[rShared + 1]);
-                    if (rearSwitch == null || (fouledJunctions != null && fouledJunctions.Contains(rearSwitch)))
+                    if (rearSwitch == null)
                         continue;
+                    if (fouledJunctions != null && fouledJunctions.Contains(rearSwitch))
+                    {
+                        sawRearFouled = true;
+                        continue;
+                    }
                     if (!DoesSwitchConnectTracks(rearSwitch, loopPath.Tracks[loopMergeIdx - 1], loopPath.Tracks[loopMergeIdx]))
                         continue;
 
@@ -1635,9 +1888,20 @@ namespace AITraffic.Navigation
                     {
                         if (switchBackPath.Edges[p] != null) rearPocketBeyondLen += switchBackPath.Edges[p].Length;
                     }
-                    float minRearPocketLen = (rp.ReversalNode != null && rp.ReversalNode.IsDeadEnd) ? deadEndRequiredPocketLen : requiredPocketLen;
+                    bool rearDeadEnd = (rp.ReversalNode != null && rp.ReversalNode.IsDeadEnd);
+                    float minRearPocketLen = rearDeadEnd ? deadEndRequiredPocketLen : requiredPocketLen;
                     if (rearPocketBeyondLen < minRearPocketLen)
+                    {
+                        sawRearTooShort = true;
+                        if (rearPocketBeyondLen > bestLoopRearAvail)
+                        {
+                            bestLoopRearAvail = rearPocketBeyondLen;
+                            bestLoopRearReq = minRearPocketLen;
+                            bestLoopRearDeadEnd = rearDeadEnd;
+                            bestLoopRearTrack = rp.PocketEdge.TrackName;
+                        }
                         continue;
+                    }
 
                     byte rearConsistBr;
                     if (!TryGetRequiredBranchForSwitch(rearSwitch, switchBackPath.Tracks[rShared], switchBackPath.Tracks[rShared + 1], out rearConsistBr))
@@ -1660,10 +1924,39 @@ namespace AITraffic.Navigation
                         DeparturePath = departurePath,
                         TotalManeuverDistance = advancePath.TotalDistance + loopPath.TotalDistance + switchBackPath.TotalDistance
                     };
+                    diagnostics.Reason = RunAroundFailureReason.None;
                     return true;
                 }
             }
 
+            if (sawFrontTooShort)
+            {
+                diagnostics.Reason = RunAroundFailureReason.FrontPocketTooShort;
+                diagnostics.AvailableLengthMeters = bestLoopFrontAvail;
+                diagnostics.RequiredLengthMeters = bestLoopFrontReq;
+                diagnostics.IsDeadEndPocket = bestLoopFrontDeadEnd;
+                diagnostics.TrackName = bestLoopFrontTrack ?? frontEdge.TrackName;
+            }
+            else if (sawRearTooShort)
+            {
+                diagnostics.Reason = RunAroundFailureReason.RearPocketTooShort;
+                diagnostics.AvailableLengthMeters = bestLoopRearAvail;
+                diagnostics.RequiredLengthMeters = bestLoopRearReq;
+                diagnostics.IsDeadEndPocket = bestLoopRearDeadEnd;
+                diagnostics.TrackName = bestLoopRearTrack ?? rearEdge.TrackName;
+            }
+            else if (sawFrontFouled)
+            {
+                diagnostics.Reason = RunAroundFailureReason.FrontSwitchFouled;
+            }
+            else if (sawRearFouled)
+            {
+                diagnostics.Reason = RunAroundFailureReason.RearSwitchFouled;
+            }
+            else
+            {
+                diagnostics.Reason = RunAroundFailureReason.NoClearParallelLoop;
+            }
             return false;
         }
 
@@ -2108,7 +2401,8 @@ namespace AITraffic.Navigation
                     if (canRunAround && allowOriginRunAround)
                     {
                         RunAroundPlan raPlan;
-                        if (pf.TryFindRunAroundPlan(consistFrontTrack, consistRearTrack, pullingForwardOnFrontTrack, consistTracksCopy, locoSetLength, destTrack, opts, out raPlan, fouledCopy, MaxRunAroundLoopPairs, existingForwardPath)
+                        RunAroundDiagnostics raDiag;
+                        if (pf.TryFindRunAroundPlanWithDiagnostics(consistFrontTrack, consistRearTrack, pullingForwardOnFrontTrack, consistTracksCopy, locoSetLength, destTrack, opts, out raPlan, out raDiag, fouledCopy, MaxRunAroundLoopPairs, existingForwardPath)
                             && ShouldPreferRunAroundOverForward(existingForwardPath, raPlan))
                         {
                             return new TurnaroundPlan
@@ -2118,6 +2412,11 @@ namespace AITraffic.Navigation
                                 PullingForwardOnOrigin = pullingForwardOnFrontTrack,
                                 RunAround = raPlan
                             };
+                        }
+                        if (raPlan == null && Main.IsDebugLoggingEnabled)
+                        {
+                            SafeLog(string.Format("[Pathfinder] Run-Around unavailable ({0}, track='{1}', avail={2:F1}m, req={3:F1}m, deadEnd={4}).",
+                                raDiag.Reason, raDiag.TrackName ?? "null", raDiag.AvailableLengthMeters, raDiag.RequiredLengthMeters, raDiag.IsDeadEndPocket));
                         }
                     }
 
@@ -2174,14 +2473,46 @@ namespace AITraffic.Navigation
             PathfinderOptions baseOptions,
             HashSet<Junction> fouledJunctions = null)
         {
+            return FindStandaloneRunAroundWithDiagnosticsAsync(
+                consistFrontTrack,
+                consistRearTrack,
+                pullingForwardOnFrontTrack,
+                consistOccupiedTracks,
+                consistLength,
+                locoSetLength,
+                baseOptions,
+                fouledJunctions).ContinueWith(t => t.Status == TaskStatus.RanToCompletion && t.Result != null ? t.Result.Plan : null);
+        }
+
+        // CRITICAL INVARIANT [WRK-16, RGR-03]: Main-Thread snapshots + background diagnostic Standalone Run-Around planner.
+        public static Task<StandaloneRunAroundSearchResult> FindStandaloneRunAroundWithDiagnosticsAsync(
+            RailTrack consistFrontTrack,
+            RailTrack consistRearTrack,
+            bool pullingForwardOnFrontTrack,
+            HashSet<RailTrack> consistOccupiedTracks,
+            float consistLength,
+            float locoSetLength,
+            PathfinderOptions baseOptions,
+            HashSet<Junction> fouledJunctions = null)
+        {
             var graph = RailGraph.Instance;
             if (graph == null || consistFrontTrack == null)
-                return Task.FromResult<RunAroundPlan>(null);
+            {
+                return Task.FromResult(new StandaloneRunAroundSearchResult
+                {
+                    Diagnostics = new RunAroundDiagnostics { Reason = RunAroundFailureReason.InvalidTopology }
+                });
+            }
             if (!graph.IsInitialized) graph.Initialize();
 
             // [RGR-03]: validate edges on the Main Thread so the background search never touches UnityEngine.Object.name
             if (graph.GetEdge(consistFrontTrack) == null)
-                return Task.FromResult<RunAroundPlan>(null);
+            {
+                return Task.FromResult(new StandaloneRunAroundSearchResult
+                {
+                    Diagnostics = new RunAroundDiagnostics { Reason = RunAroundFailureReason.InvalidTopology }
+                });
+            }
 
             var opts = (baseOptions != null) ? baseOptions.Clone() : new PathfinderOptions();
             opts.StrictlyAvoidOccupied = true; // [RGR-06]
@@ -2202,7 +2533,8 @@ namespace AITraffic.Navigation
                 {
                     var pf = new Pathfinder(graph);
                     RunAroundPlan plan;
-                    bool found = pf.TryFindRunAroundPlan(
+                    RunAroundDiagnostics diagnostics;
+                    bool found = pf.TryFindRunAroundPlanWithDiagnostics(
                         consistFrontTrack,
                         consistRearTrack,
                         pullingForwardOnFrontTrack,
@@ -2211,16 +2543,24 @@ namespace AITraffic.Navigation
                         null,
                         opts,
                         out plan,
+                        out diagnostics,
                         fouledCopy,
                         MaxRunAroundLoopPairs,
                         null,
                         0f,
                         true);
-                    return found ? plan : null;
+                    return new StandaloneRunAroundSearchResult
+                    {
+                        Plan = found ? plan : null,
+                        Diagnostics = diagnostics
+                    };
                 }
                 catch
                 {
-                    return null;
+                    return new StandaloneRunAroundSearchResult
+                    {
+                        Diagnostics = new RunAroundDiagnostics { Reason = RunAroundFailureReason.InvalidTopology }
+                    };
                 }
             });
         }

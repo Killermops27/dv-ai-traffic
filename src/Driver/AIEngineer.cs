@@ -13742,8 +13742,8 @@ namespace AITraffic.Driver
 			}
 		}
 
-		private const float RunAroundDeadEndBufferStandoffMeters = 5.5f;
-		private const float RunAroundDeadEndClearanceMeters = 12.0f;
+		private const float RunAroundDeadEndBufferStandoffMeters = 5.0f;
+		private const float RunAroundDeadEndClearanceMeters = 9.5f;
 
 		private bool HasLocoSetClearedJunction(Junction junc, float minMeters, RailTrack mustBeOffTrack)
 		{
@@ -13753,7 +13753,8 @@ namespace AITraffic.Driver
 			{
 				return false;
 			}
-			float minBogieMeters = Mathf.Max(9.0f, minMeters - 4f);
+			// CRITICAL INVARIANT [JNC-02]: bogie clearance floor remains strictly > 7.0 m SwitchBladeZoneMeters.
+			float minBogieMeters = Mathf.Max(8.0f, minMeters - 4f);
 			for (int i = 0; i < _runAroundLocoSet.Count; i++)
 			{
 				var c = _runAroundLocoSet[i];

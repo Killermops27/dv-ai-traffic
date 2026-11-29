@@ -4166,8 +4166,20 @@ namespace AITraffic.Workers
         // CRITICAL INVARIANT [RGR-03, WRK-16]: all Unity/RailGraph snapshots are taken on the Main Thread inside the Pathfinder helper.
         public System.Threading.Tasks.Task<RunAroundPlan> BeginAsyncStandaloneRunAroundSearch(TrainCar leadLoco, RailTrack originTrack, PathfinderOptions baseOptions)
         {
+            return BeginAsyncStandaloneRunAroundSearchWithDiagnostics(leadLoco, originTrack, baseOptions)
+                .ContinueWith(t => t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && t.Result != null ? t.Result.Plan : null);
+        }
+
+        // CRITICAL INVARIANT [RGR-03, WRK-16]: all Unity/RailGraph snapshots are taken on the Main Thread inside the Pathfinder helper.
+        public System.Threading.Tasks.Task<StandaloneRunAroundSearchResult> BeginAsyncStandaloneRunAroundSearchWithDiagnostics(TrainCar leadLoco, RailTrack originTrack, PathfinderOptions baseOptions)
+        {
             if (leadLoco == null || originTrack == null)
-                return System.Threading.Tasks.Task.FromResult<RunAroundPlan>(null);
+            {
+                return System.Threading.Tasks.Task.FromResult(new StandaloneRunAroundSearchResult
+                {
+                    Diagnostics = new RunAroundDiagnostics { Reason = RunAroundFailureReason.InvalidTopology }
+                });
+            }
 
             List<TrainCar> consist;
             float totalLength;
@@ -4185,10 +4197,15 @@ namespace AITraffic.Workers
                 out consistTracks, out locoSetLen, out hasAnyWagon, out canRunAround);
 
             if (!hasAnyWagon || !canRunAround)
-                return System.Threading.Tasks.Task.FromResult<RunAroundPlan>(null);
+            {
+                return System.Threading.Tasks.Task.FromResult(new StandaloneRunAroundSearchResult
+                {
+                    Diagnostics = new RunAroundDiagnostics { Reason = RunAroundFailureReason.InvalidTopology }
+                });
+            }
 
             HashSet<Junction> fouledSwitches = BuildFouledSwitchesForConsist(consist, consistTracks);
-            return Pathfinder.FindStandaloneRunAroundAsync(
+            return Pathfinder.FindStandaloneRunAroundWithDiagnosticsAsync(
                 consistFrontTrack,
                 consistRearTrack,
                 pullingFwdOnFront,
@@ -4230,10 +4247,10 @@ namespace AITraffic.Workers
                 return false;
             }
 
-            // CRITICAL INVARIANT [WRK-13, WRK-16]: never start a maneuver whose switches are already fouled by the cut.
+            // CRITICAL INVARIANT [WRK-13, WRK-16, WRK-17]: never start a maneuver whose switches are already fouled by the cut.
             if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, plan))
             {
-                statusMessage = "Consist fouls the run-around switches (22 m clearance required)!";
+                statusMessage = "Consist fouls the run-around switches (move clear of switches first)!";
                 return false;
             }
 

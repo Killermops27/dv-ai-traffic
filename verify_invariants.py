@@ -1693,7 +1693,9 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
     check_file("Navigation/Pathfinder.cs",
                ["public bool TryFindRunAroundPlan(",
                 "bool allowStandaloneDeparture = false",
-                "public static Task<RunAroundPlan> FindStandaloneRunAroundAsync("],
+                "public static Task<RunAroundPlan> FindStandaloneRunAroundAsync(",
+                "public enum RunAroundFailureReason",
+                "public static Task<StandaloneRunAroundSearchResult> FindStandaloneRunAroundWithDiagnosticsAsync("],
                [], "WRK-16")
 
     check_file("Driver/AIEngineer.cs",
@@ -1709,6 +1711,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "public static double GetStandaloneRunAroundFee()",
                 "public bool CanOrderStandaloneRunAround(TrainCar leadLoco, out string reason)",
                 "public System.Threading.Tasks.Task<RunAroundPlan> BeginAsyncStandaloneRunAroundSearch(",
+                "public System.Threading.Tasks.Task<StandaloneRunAroundSearchResult> BeginAsyncStandaloneRunAroundSearchWithDiagnostics(",
                 "public bool DispatchStandaloneRunAround(TrainCar leadLoco, RunAroundPlan plan, out string statusMessage)",
                 "public bool CancelStandaloneRunAround(TrainCar car, out string message)",
                 "TickStandaloneRunArounds(deltaTime);",
@@ -1719,6 +1722,7 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                ["public class WorkerRadioOrdersState",
                 "public class WorkerRadioRunAroundOrderState",
                 "public class WorkerRadioRunAroundMonitorState",
+                "FormatRunAroundFailureMessage(",
                 "GetStandaloneRunAroundEngineer(",
                 "DispatchStandaloneRunAround(",
                 "CancelStandaloneRunAround("],
