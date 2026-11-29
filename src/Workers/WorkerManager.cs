@@ -510,19 +510,7 @@ namespace AITraffic.Workers
             }
             foreach (var j in candidateJuncs)
             {
-                bool isFouled = false;
-                for (int i = 0; i < consist.Count && !isFouled; i++)
-                {
-                    var c = consist[i];
-                    if (c == null) continue;
-                    if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, j.position) < 10.0f) isFouled = true;
-                    else if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, j.position) < 10.0f) isFouled = true;
-                    else if (c.FrontBogie != null && c.RearBogie != null && c.FrontBogie.track != c.RearBogie.track
-                        && SwitchController.IsTrackPartOfSwitch(j, c.FrontBogie.track)
-                        && SwitchController.IsTrackPartOfSwitch(j, c.RearBogie.track))
-                        isFouled = true;
-                }
-                if (isFouled)
+                if (AIEngineer.IsConsistFoulingSwitch(consist, j))
                 {
                     if (fouled == null) fouled = new HashSet<Junction>();
                     fouled.Add(j);
@@ -2602,6 +2590,7 @@ namespace AITraffic.Workers
                 if (controls.HeadlightsFront != null) controls.HeadlightsFront.Set(0.4f);
                 if (controls.HeadlightsRear != null) controls.HeadlightsRear.Set(0.4f);
                 if (controls.CabLight != null) controls.CabLight.Set(0.0f);
+                if (controls.IndCabLight != null) controls.IndCabLight.Set(0.0f);
                 if (controls.Wipers != null) controls.Wipers.Set(0.0f);
             }
             // CRITICAL INVARIANT [WRK-14] (D6): helpers get NO handbrake — the Lead Locomotive's single brake is the one-and-only consist brake.
@@ -4450,7 +4439,7 @@ namespace AITraffic.Workers
                 {
                     var engineer = session.Engineer;
                     engineer.OnStandaloneRunAroundCompleted -= HandleStandaloneRunAroundCompleted;
-                    engineer.EmergencyStop();
+                    engineer.EmergencyStop(false);
                     engineer.ShutdownEngine();
                     if (TrafficManager.Instance != null)
                     {

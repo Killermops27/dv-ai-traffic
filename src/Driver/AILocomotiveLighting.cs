@@ -34,6 +34,8 @@ namespace AITraffic.Driver
 
         private BaseControlsOverrider _controlsOverrider;
         private TrainCar _lastRearCar;
+        private TrainCar _activeCabLeadLoco;
+        private readonly List<TrainCar> _muLocoScratch = new List<TrainCar>(8);
         private float _updateTimer = 0f;
         private const float UpdateInterval = 0.5f; // Stagger checks twice a second for high performance
 
@@ -285,9 +287,14 @@ namespace AITraffic.Driver
         // (inverting Front/Rear when coupled back-to-back) while HeadlightsSubControllerStandard.MUAllowsHeadlight() automatically extinguishes
         // physical lamps on any coupler with an active MU cable. Never call HeadlightsFront/Rear.Set() directly on MU Helpers,
         // and evaluate attached cars beyond the contiguous Head-End Traction Set without spurious IsHoseConnected checks.
+        private static bool IsMUTractionUnit(TrainCar car)
+        {
+            return car != null && (car.IsLoco || (car.carLivery != null && CarTypes.IsSlug(car.carLivery)));
+        }
+
         private bool IsLocoMUConnectedToLead(TrainCar targetCar)
         {
-            if (Locomotive == null || targetCar == null || !targetCar.IsLoco) return false;
+            if (Locomotive == null || targetCar == null || !IsMUTractionUnit(targetCar)) return false;
             if (targetCar == Locomotive) return true;
             if (Locomotive.muModule == null || targetCar.muModule == null) return false;
 
@@ -302,7 +309,7 @@ namespace AITraffic.Driver
                     Coupler other = c.GetCoupled();
                     if (other == null || other.train == null) break;
                     TrainCar nextCar = other.train;
-                    if (!nextCar.IsLoco || curr.muModule == null || nextCar.muModule == null) break;
+                    if (!IsMUTractionUnit(nextCar) || curr.muModule == null || nextCar.muModule == null) break;
 
                     var cableA = c.isFrontCoupler ? curr.muModule.FrontCable : curr.muModule.RearCable;
                     var cableB = other.isFrontCoupler ? nextCar.muModule.FrontCable : nextCar.muModule.RearCable;
@@ -331,7 +338,7 @@ namespace AITraffic.Driver
                 TrainCar nextCar = other.train;
 
                 bool muConnected = false;
-                if (curr.muModule != null && nextCar.IsLoco && nextCar.muModule != null)
+                if (curr.muModule != null && IsMUTractionUnit(nextCar) && nextCar.muModule != null)
                 {
                     var cableA = c.isFrontCoupler ? curr.muModule.FrontCable : curr.muModule.RearCable;
                     var cableB = other.isFrontCoupler ? nextCar.muModule.FrontCable : nextCar.muModule.RearCable;
@@ -431,34 +438,142 @@ namespace AITraffic.Driver
             }
         }
 
+        private static bool IsCabbedLocomotive(TrainCar car)
+        {
+            return car != null
+                && car.IsLoco
+                && !(car.carLivery != null && CarTypes.IsSlug(car.carLivery))
+                && car.SimController != null
+                && car.SimController.controlsOverrider != null;
+        }
+
+        // CRITICAL INVARIANT [FLT-14]: Only write CabLight / IndCabLight on MU helpers — NEVER HeadlightsFront/Rear/Reverser/Brake.
+        private static void SetLocoCabLights(TrainCar loco, float val)
+        {
+            if (loco == null || loco.SimController == null || loco.SimController.controlsOverrider == null) return;
+            var overrider = loco.SimController.controlsOverrider;
+            if (overrider.CabLight != null) overrider.CabLight.Set(val);
+            if (overrider.IndCabLight != null) overrider.IndCabLight.Set(val);
+        }
+
+        private void CollectMUConnectedLocomotives(List<TrainCar> result)
+        {
+            result.Clear();
+            if (Locomotive == null) return;
+            result.Add(Locomotive);
+            if (Locomotive.muModule == null) return;
+
+            for (int dir = 0; dir < 2; dir++)
+            {
+                TrainCar curr = Locomotive;
+                bool checkFront = (dir == 0);
+                for (int step = 0; step < 16 && curr != null; step++)
+                {
+                    Coupler c = checkFront ? curr.frontCoupler : curr.rearCoupler;
+                    if (c == null || !c.IsCoupled()) break;
+                    Coupler other = c.GetCoupled();
+                    if (other == null || other.train == null) break;
+                    TrainCar nextCar = other.train;
+                    if (!IsMUTractionUnit(nextCar) || curr.muModule == null || nextCar.muModule == null) break;
+
+                    var cableA = c.isFrontCoupler ? curr.muModule.FrontCable : curr.muModule.RearCable;
+                    var cableB = other.isFrontCoupler ? nextCar.muModule.FrontCable : nextCar.muModule.RearCable;
+                    if (cableA == null || cableB == null || !cableA.IsConnected || !cableB.IsConnected) break;
+
+                    if (!result.Contains(nextCar))
+                    {
+                        result.Add(nextCar);
+                    }
+                    curr = nextCar;
+                    checkFront = !other.isFrontCoupler;
+                }
+            }
+        }
+
+        private TrainCar WalkOutermostCabbedMULoco(bool startFront)
+        {
+            TrainCar best = IsCabbedLocomotive(Locomotive) ? Locomotive : null;
+            if (Locomotive == null || Locomotive.muModule == null) return best ?? Locomotive;
+
+            TrainCar curr = Locomotive;
+            bool checkFront = startFront;
+            for (int step = 0; step < 16 && curr != null; step++)
+            {
+                Coupler c = checkFront ? curr.frontCoupler : curr.rearCoupler;
+                if (c == null || !c.IsCoupled()) break;
+                Coupler other = c.GetCoupled();
+                if (other == null || other.train == null) break;
+                TrainCar nextCar = other.train;
+                if (!IsMUTractionUnit(nextCar) || curr.muModule == null || nextCar.muModule == null) break;
+
+                var cableA = c.isFrontCoupler ? curr.muModule.FrontCable : curr.muModule.RearCable;
+                var cableB = other.isFrontCoupler ? nextCar.muModule.FrontCable : nextCar.muModule.RearCable;
+                if (cableA == null || cableB == null || !cableA.IsConnected || !cableB.IsConnected) break;
+
+                if (IsCabbedLocomotive(nextCar))
+                {
+                    best = nextCar;
+                }
+                curr = nextCar;
+                checkFront = !other.isFrontCoupler;
+            }
+            return best ?? Locomotive;
+        }
+
+        private TrainCar ResolveActiveCabLeadLocomotive()
+        {
+            if (Locomotive == null) return null;
+            bool frontHasCars = HasCarsBeyondMUGroup(true);
+            bool rearHasCars = HasCarsBeyondMUGroup(false);
+
+            if (rearHasCars && !frontHasCars)
+            {
+                return WalkOutermostCabbedMULoco(true);
+            }
+            if (frontHasCars && !rearHasCars)
+            {
+                return WalkOutermostCabbedMULoco(false);
+            }
+
+            // Light engine or cars on both ends: use active travel direction ([FLT-13] normalized reverser domain)
+            float direction = 1.0f;
+            float physicalReverserDir = (_controlsOverrider != null && _controlsOverrider.Reverser != null)
+                ? (_controlsOverrider.Reverser.Value - 0.5f) * 2.0f
+                : 0.0f;
+            if (Mathf.Abs(physicalReverserDir) > 0.1f) direction = physicalReverserDir;
+            else if (Engineer != null && Mathf.Abs(Engineer.CommandedReverser) > 0.1f) direction = Engineer.CommandedReverser;
+            else if (Engineer != null && Mathf.Abs(Engineer.DesiredReverser) > 0.1f) direction = Engineer.DesiredReverser;
+            else if (Engineer != null && Mathf.Abs(Engineer.CurrentReverser) > 0.1f) direction = Engineer.CurrentReverser;
+
+            return WalkOutermostCabbedMULoco(direction >= 0f);
+        }
+
         private void UpdateCabLighting()
         {
             if (_controlsOverrider == null) return;
-
-            if (Mode == AILightingMode.Off)
-            {
-                if (_controlsOverrider.CabLight != null) _controlsOverrider.CabLight.Set(0.0f);
-                if (_controlsOverrider.IndCabLight != null) _controlsOverrider.IndCabLight.Set(0.0f);
-                return;
-            }
 
             bool cabConfig = true;
             if (IniConfigManager.Instance != null && IniConfigManager.Instance.Lighting != null)
             {
                 cabConfig = IniConfigManager.Instance.Lighting.CabLightingAtNight;
             }
-            bool enableCab = _isNightOrTunnel && cabConfig;
+            bool enableCab = (Mode != AILightingMode.Off) && _isNightOrTunnel && cabConfig;
             float cabVal = enableCab ? 1.0f : 0.0f;
 
-            if (_controlsOverrider.CabLight != null)
+            TrainCar activeCabLoco = ResolveActiveCabLeadLocomotive();
+            if (_activeCabLeadLoco != null && _activeCabLeadLoco != activeCabLoco)
             {
-                _controlsOverrider.CabLight.Set(cabVal);
+                SetLocoCabLights(_activeCabLeadLoco, 0.0f);
             }
 
-            if (_controlsOverrider.IndCabLight != null)
+            CollectMUConnectedLocomotives(_muLocoScratch);
+            for (int i = 0; i < _muLocoScratch.Count; i++)
             {
-                _controlsOverrider.IndCabLight.Set(cabVal);
+                TrainCar muLoco = _muLocoScratch[i];
+                if (muLoco == null) continue;
+                SetLocoCabLights(muLoco, (muLoco == activeCabLoco) ? cabVal : 0.0f);
             }
+            _activeCabLeadLoco = activeCabLoco;
         }
 
         #endregion
@@ -840,6 +955,12 @@ namespace AITraffic.Driver
                 if (_controlsOverrider.IndCabLight != null) _controlsOverrider.IndCabLight.Set(0.0f);
             }
 
+            if (_activeCabLeadLoco != null && _activeCabLeadLoco != Locomotive)
+            {
+                SetLocoCabLights(_activeCabLeadLoco, 0.0f);
+            }
+            _activeCabLeadLoco = null;
+
             if (_lastRearCar != null)
             {
                 ConsistEOTMarker.RemoveFromCar(_lastRearCar);
@@ -856,6 +977,10 @@ namespace AITraffic.Driver
                     {
                         ConsistEOTMarker.RemoveFromCar(c);
                         ExtinguishRearCarNativeLights(c);
+                        if (c.IsLoco)
+                        {
+                            SetLocoCabLights(c, 0.0f);
+                        }
                     }
                 }
             }

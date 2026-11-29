@@ -353,6 +353,10 @@ namespace AITraffic.Driver
 		// CRITICAL INVARIANT [WRK-16]: Standalone Run-Around Order latch — a Haul-Task-free maneuver that parks on completion.
 		private bool _standaloneRunAround = false;
 
+		private bool _runAroundAbortCheckingForward = false;
+
+		private float _runAroundAbortPullRev = 1f;
+
 		private ReverseShoveStage _reverseShoveStage = ReverseShoveStage.None;
 
 		private ReverseShovePlan _reverseShovePlan = null;
@@ -10300,6 +10304,10 @@ namespace AITraffic.Driver
 					{
 						controlsOverrider.CabLight.Set(0f);
 					}
+					if (controlsOverrider.IndCabLight != null)
+					{
+						controlsOverrider.IndCabLight.Set(0f);
+					}
 					if (controlsOverrider.Starter != null)
 					{
 						controlsOverrider.Starter.Set(0f);
@@ -10950,7 +10958,7 @@ namespace AITraffic.Driver
 			}
 		}
 
-		public void EnterCoPilotStandby()
+		public void EnterCoPilotStandby(bool suppressDefaultToast = false)
 		{
 			if (State == EngineState.CoPilotStandby || State == EngineState.TerminusStop)
 			{
@@ -10989,7 +10997,7 @@ namespace AITraffic.Driver
 			{
 				Main.ModEntry.Logger.Warning(string.Format("[AITraffic] [CoPilot] '{0}' handed over to the player at {1:0.0} km/h (state CoPilotStandby).", LocoId, CurrentSpeedKmh));
 			}
-			if (WorkerManager.Instance != null)
+			if (!suppressDefaultToast && WorkerManager.Instance != null)
 			{
 				string hotkey = (IniConfigManager.Instance != null && IniConfigManager.Instance.Economy != null && !string.IsNullOrEmpty(IniConfigManager.Instance.Economy.CoPilotResumeHotkey))
 					? IniConfigManager.Instance.Economy.CoPilotResumeHotkey
@@ -12290,6 +12298,8 @@ namespace AITraffic.Driver
 			_runAroundRecommissionTimer = 0f;
 			_runAroundSubPathIndex = 0;
 			_standaloneRunAround = false;
+			_runAroundAbortCheckingForward = false;
+			_runAroundAbortPullRev = 1f;
 
 			_reverseShoveStage = ReverseShoveStage.None;
 			_reverseShovePlan = null;
@@ -13148,6 +13158,12 @@ namespace AITraffic.Driver
 
 			_runAroundStageTimer += dt;
 
+			if (_runAroundAbortCheckingForward)
+			{
+				StepRunAroundFouledAbort(dt);
+				return;
+			}
+
 			switch (_runAroundStage)
 			{
 				case RunAroundStage.SecureConsist:
@@ -13156,6 +13172,15 @@ namespace AITraffic.Driver
 					// Only apply parked-wagon handbrakes once completely stationary (< 0.2 km/h)
 					if (CurrentSpeedKmh < 0.2f)
 					{
+						List<TrainCar> liveConsist = (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+							? _trainCar.trainset.cars
+							: _registeredConsistCars;
+						if (!AreConsistBogiesClearOfRunAroundSwitches(liveConsist, _runAroundPlan, _runAroundParkedCars)
+							|| !IsConsistOnRunAroundPlanTracks(liveConsist, _runAroundPlan))
+						{
+							BeginRunAroundFouledAbort(dt);
+							break;
+						}
 						// CRITICAL INVARIANT [WRK-14]: exactly ONE handbrake per cut — the front wagon (index [0]) only.
 						if (_runAroundParkedCars.Count > 0)
 						{
@@ -13181,6 +13206,16 @@ namespace AITraffic.Driver
 				{
 					ApplyTurnaroundDriveControl(_runAroundInitialPullingReverser, 0f, dt, false);
 					if (CurrentSpeedKmh >= 0.2f) break;
+
+					List<TrainCar> liveConsist = (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+						? _trainCar.trainset.cars
+						: _registeredConsistCars;
+					if (!AreConsistBogiesClearOfRunAroundSwitches(liveConsist, _runAroundPlan, _runAroundParkedCars)
+						|| !IsConsistOnRunAroundPlanTracks(liveConsist, _runAroundPlan))
+					{
+						BeginRunAroundFouledAbort(dt);
+						break;
+					}
 
 					// CRITICAL INVARIANT [WRK-14]: re-assert exactly ONE handbrake — front wagon (index [0]).
 					if (_runAroundParkedCars.Count > 0)
@@ -13778,31 +13813,353 @@ namespace AITraffic.Driver
 		}
 
 		/// <summary>
-		/// Verifies no car in the consist has a bogie within 10.0m of FrontSwitch/RearSwitch or straddling them.
+		/// Returns true if any car in <paramref name="cars"/> has a bogie within 10.0 m of <paramref name="junc"/>,
+		/// straddles it with a single car, or spans across its inBranch/outBranches via multiple cars.
+		/// </summary>
+		public static bool IsConsistFoulingSwitch(List<TrainCar> cars, Junction junc)
+		{
+			if (cars == null || cars.Count == 0 || junc == null) return false;
+
+			bool hasInTrack = false;
+			RailTrack inTrack = (junc.inBranch != null) ? junc.inBranch.track : null;
+			var hitOutTracks = new HashSet<RailTrack>();
+
+			for (int i = 0; i < cars.Count; i++)
+			{
+				var c = cars[i];
+				if (c == null) continue;
+
+				if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, junc.position) < 10.0f)
+					return true;
+				if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, junc.position) < 10.0f)
+					return true;
+
+				RailTrack ft = (c.FrontBogie != null) ? c.FrontBogie.track : null;
+				RailTrack rt = (c.RearBogie != null) ? c.RearBogie.track : null;
+				if (ft != null && rt != null && ft != rt
+					&& SwitchController.IsTrackPartOfSwitch(junc, ft)
+					&& SwitchController.IsTrackPartOfSwitch(junc, rt))
+				{
+					return true;
+				}
+
+				if (inTrack != null && (ft == inTrack || rt == inTrack))
+				{
+					hasInTrack = true;
+				}
+				if (junc.outBranches != null)
+				{
+					for (int b = 0; b < junc.outBranches.Count; b++)
+					{
+						var outBr = junc.outBranches[b];
+						if (outBr == null || outBr.track == null) continue;
+						if (ft == outBr.track || rt == outBr.track)
+						{
+							hitOutTracks.Add(outBr.track);
+						}
+					}
+				}
+			}
+
+			if (hasInTrack && hitOutTracks.Count > 0) return true;
+			if (hitOutTracks.Count > 1) return true;
+			return false;
+		}
+
+		private static void CollectPathSwitches(RailPath path, HashSet<Junction> target)
+		{
+			if (path == null || path.Tracks == null || target == null) return;
+			for (int i = 0; i < path.Tracks.Count - 1; i++)
+			{
+				RailTrack a = path.Tracks[i];
+				RailTrack b = path.Tracks[i + 1];
+				if (a == null || b == null || a == b) continue;
+				if (a.inJunction != null && SwitchController.IsTrackPartOfSwitch(a.inJunction, b))
+					target.Add(a.inJunction);
+				if (a.outJunction != null && SwitchController.IsTrackPartOfSwitch(a.outJunction, b))
+					target.Add(a.outJunction);
+			}
+		}
+
+		/// <summary>
+		/// Verifies no car in the consist (and specifically no trailing car) is fouling FrontSwitch/RearSwitch,
+		/// any switch along the run-around paths, or any switch on tracks occupied by the trailing cars.
 		/// </summary>
 		public static bool AreConsistBogiesClearOfRunAroundSwitches(List<TrainCar> consist, RunAroundPlan plan)
 		{
+			return AreConsistBogiesClearOfRunAroundSwitches(consist, plan, null);
+		}
+
+		public static bool AreConsistBogiesClearOfRunAroundSwitches(List<TrainCar> consist, RunAroundPlan plan, List<TrainCar> trailingCarsOverride)
+		{
 			if (consist == null || plan == null) return true;
-			Junction[] checks = new Junction[] { plan.FrontSwitch, plan.RearSwitch };
-			for (int j = 0; j < checks.Length; j++)
+
+			var planSwitches = new HashSet<Junction>();
+			if (plan.FrontSwitch != null) planSwitches.Add(plan.FrontSwitch);
+			if (plan.RearSwitch != null) planSwitches.Add(plan.RearSwitch);
+			CollectPathSwitches(plan.AdvancePath, planSwitches);
+			CollectPathSwitches(plan.LoopPath, planSwitches);
+			CollectPathSwitches(plan.SwitchBackPath, planSwitches);
+
+			foreach (var junc in planSwitches)
 			{
-				var junc = checks[j];
-				if (junc == null) continue;
+				if (IsConsistFoulingSwitch(consist, junc)) return false;
+			}
+
+			List<TrainCar> trailingCars = trailingCarsOverride;
+			if (trailingCars == null || trailingCars.Count == 0)
+			{
+				var locoSet = new List<TrainCar>();
+				var parked = new List<TrainCar>();
 				for (int i = 0; i < consist.Count; i++)
 				{
-					var c = consist[i];
-					if (c == null) continue;
-					if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, junc.position) < 10.0f)
-						return false;
-					if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, junc.position) < 10.0f)
-						return false;
-					if (c.FrontBogie != null && c.RearBogie != null && c.FrontBogie.track != c.RearBogie.track
-						&& SwitchController.IsTrackPartOfSwitch(junc, c.FrontBogie.track)
-						&& SwitchController.IsTrackPartOfSwitch(junc, c.RearBogie.track))
-						return false;
+					if (consist[i] == null || !consist[i].IsLoco) continue;
+					Coupler lc, wc, tf;
+					TrainCar tw;
+					if (TryExtractHeadEndTractionSet(consist[i], locoSet, parked, out lc, out wc, out tw, out tf) && parked.Count > 0)
+					{
+						trailingCars = parked;
+						break;
+					}
 				}
 			}
+
+			if (trailingCars != null && trailingCars.Count > 0)
+			{
+				var trailingSwitches = new HashSet<Junction>();
+				for (int i = 0; i < trailingCars.Count; i++)
+				{
+					var c = trailingCars[i];
+					if (c == null) continue;
+					if (c.FrontBogie != null && c.FrontBogie.track != null)
+					{
+						if (c.FrontBogie.track.inJunction != null) trailingSwitches.Add(c.FrontBogie.track.inJunction);
+						if (c.FrontBogie.track.outJunction != null) trailingSwitches.Add(c.FrontBogie.track.outJunction);
+					}
+					if (c.RearBogie != null && c.RearBogie.track != null)
+					{
+						if (c.RearBogie.track.inJunction != null) trailingSwitches.Add(c.RearBogie.track.inJunction);
+						if (c.RearBogie.track.outJunction != null) trailingSwitches.Add(c.RearBogie.track.outJunction);
+					}
+				}
+
+				foreach (var junc in trailingSwitches)
+				{
+					if (IsConsistFoulingSwitch(trailingCars, junc)) return false;
+				}
+			}
+
 			return true;
+		}
+
+		private static bool IsConsistOnRunAroundPlanTracks(List<TrainCar> consist, RunAroundPlan plan)
+		{
+			if (consist == null || plan == null) return true;
+			if (plan.ConsistFrontTrack == null && plan.ConsistRearTrack == null) return true;
+			for (int i = 0; i < consist.Count; i++)
+			{
+				var c = consist[i];
+				if (c == null) continue;
+				RailTrack ft = (c.FrontBogie != null) ? c.FrontBogie.track : null;
+				RailTrack rt = (c.RearBogie != null) ? c.RearBogie.track : null;
+				if ((plan.ConsistFrontTrack != null && (ft == plan.ConsistFrontTrack || rt == plan.ConsistFrontTrack))
+					|| (plan.ConsistRearTrack != null && (ft == plan.ConsistRearTrack || rt == plan.ConsistRearTrack)))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private void BeginRunAroundFouledAbort(float dt)
+		{
+			for (int i = 0; i < _runAroundParkedCars.Count; i++)
+			{
+				var c = _runAroundParkedCars[i];
+				if (c != null && c.brakeSystem != null)
+				{
+					c.brakeSystem.SetHandbrakePosition(0f, true);
+				}
+			}
+
+			if (_standaloneRunAround)
+			{
+				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+				{
+					Main.ModEntry.Logger.Warning(string.Format("[AIEngineer] Standalone Run-Around aborted on '{0}': trailing cars fouling switch.", LocoId));
+				}
+				ClearTurnaroundState();
+				if (SwitchController.Instance != null)
+				{
+					SwitchController.Instance.ReleaseAllLocksFor(this);
+				}
+				return;
+			}
+
+			_runAroundAbortPullRev = (WorkerManager.Instance != null)
+				? (WorkerManager.Instance.IsPullingAlongLocoForward(_trainCar) ? 1f : -1f)
+				: _runAroundInitialPullingReverser;
+			_runAroundAbortCheckingForward = true;
+			StepRunAroundFouledAbort(dt);
+		}
+
+		private void StepRunAroundFouledAbort(float dt)
+		{
+			ApplyTurnaroundDriveControl(_runAroundAbortPullRev, 0f, dt, false);
+
+			RailTrack curTrack = null;
+			if (_trainCar != null)
+			{
+				Bogie leadBogie = (_runAroundAbortPullRev >= 0f)
+					? (_trainCar.FrontBogie ?? _trainCar.RearBogie)
+					: (_trainCar.RearBogie ?? _trainCar.FrontBogie);
+				if (leadBogie != null) curTrack = leadBogie.track;
+				if (curTrack == null && _trainCar.FrontBogie != null) curTrack = _trainCar.FrontBogie.track;
+				if (curTrack == null && _trainCar.RearBogie != null) curTrack = _trainCar.RearBogie.track;
+			}
+
+			RailPath refPath = (_runAroundPlan != null && _runAroundPlan.DeparturePath != null)
+				? _runAroundPlan.DeparturePath
+				: CurrentPath;
+			RailTrack destTrack = (refPath != null && refPath.Tracks != null && refPath.Tracks.Count > 0)
+				? refPath.Tracks[refPath.Tracks.Count - 1]
+				: null;
+
+			RailPath forwardPath = null;
+			string rerouteKey = null;
+			if (curTrack != null && destTrack != null && curTrack != destTrack)
+			{
+				bool pullingForwardOnTrack = (_runAroundAbortPullRev >= 0f);
+				if (WorkerManager.Instance != null && _trainCar != null)
+				{
+					pullingForwardOnTrack = WorkerManager.Instance.GetPullingForwardOnTrack(_trainCar, curTrack);
+				}
+				else if (_trainCar != null && _trainCar.FrontBogie != null && _trainCar.RearBogie != null
+					&& _trainCar.FrontBogie.traveller != null && _trainCar.RearBogie.traveller != null
+					&& _trainCar.FrontBogie.track == _trainCar.RearBogie.track)
+				{
+					pullingForwardOnTrack = (_trainCar.FrontBogie.traveller.Span >= _trainCar.RearBogie.traveller.Span);
+					if (_runAroundAbortPullRev < 0f) pullingForwardOnTrack = !pullingForwardOnTrack;
+				}
+				else if (curTrack.curve != null && _trainCar != null)
+				{
+					float span = 0.5f;
+					if (_trainCar.FrontBogie != null && _trainCar.FrontBogie.track == curTrack && _trainCar.FrontBogie.traveller != null)
+					{
+						span = Mathf.Clamp01((float)_trainCar.FrontBogie.traveller.Span / Mathf.Max(1f, curTrack.curve.length));
+					}
+					Vector3 trackTangent = curTrack.curve.GetTangentAt(span).normalized;
+					Vector3 pullDir = (_trainCar.transform.forward * _runAroundAbortPullRev).normalized;
+					pullingForwardOnTrack = Vector3.Dot(pullDir, trackTangent) >= 0f;
+				}
+
+				var forwardOpts = new PathfinderOptions
+				{
+					Requester = this,
+					RequesterTrainset = _trainCar != null ? _trainCar.trainset : null,
+					PreferSpeedOverDistance = true,
+					AvoidOccupiedTracks = true,
+					StrictlyAvoidOccupied = true,
+					AvoidReservedTracks = false,
+					StrictlyAvoidReserved = false,
+					MaxSearchDistance = 25000000f
+				};
+				rerouteKey = BuildRerouteKey("RA_ABORT_FWD", curTrack, null, destTrack, pullingForwardOnTrack);
+				if (!TryGetAsyncReroute(rerouteKey, curTrack, destTrack, pullingForwardOnTrack, forwardOpts, out forwardPath))
+				{
+					return;
+				}
+			}
+
+			float pullRev = _runAroundAbortPullRev;
+			if (forwardPath != null && forwardPath.Tracks != null && forwardPath.Tracks.Count > 0)
+			{
+				ReleaseAllConsistHandbrakes();
+				ClearTurnaroundState();
+				ResetStaleTurnaroundSensorHolds();
+				if (SwitchController.Instance != null)
+				{
+					SwitchController.Instance.ReleaseAllLocksFor(this);
+				}
+
+				CurrentPath = forwardPath;
+				CurrentPathTrackIndex = 0;
+				DistanceToDestination = forwardPath.TotalDistance;
+				SetLockedPullingReverser(pullRev);
+				_commandedThrottle = 0f;
+				_rampThrottle = 0f;
+				_commandedTrainBrake = 1f;
+				_currentTrainBrake = 1f;
+				_commandedIndependentBrake = (ConsistCarCount <= 1 && CurrentSpeedKmh < 0.2f) ? 1f : 0f;
+				_isOnSightShuntingMode = true;
+				_isSelfBlockedShunting = false;
+				State = EngineState.Idle;
+
+				var lighting = _trainCar != null ? _trainCar.GetComponent<AILocomotiveLighting>() : null;
+				if (lighting != null) lighting.UpdateLightingInstant();
+
+				if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+				{
+					Main.ModEntry.Logger.Warning(string.Format("[AIEngineer] Run-Around aborted on '{0}' (trailing cars fouling switch); adopting forward route ({1:F0}m).",
+						LocoId, forwardPath.TotalDistance));
+				}
+				if (WorkerManager.Instance != null)
+				{
+					WorkerManager.Instance.ShowToast(
+						string.Format("Run-Around aborted on {0} (trailing cars fouling switch). Taking forward route ({1:F0}m) instead.", LocoId, forwardPath.TotalDistance),
+						"[AI Worker Alert]",
+						10f,
+						playWarningSound: true);
+				}
+				return;
+			}
+
+			_runAroundAbortCheckingForward = false;
+			if (!string.IsNullOrEmpty(rerouteKey))
+			{
+				_consumedRerouteKeys.Remove(rerouteKey);
+			}
+			ReleaseAllConsistHandbrakes();
+			if (_runAroundStage != RunAroundStage.None)
+			{
+				_runAroundStage = RunAroundStage.SecureConsist;
+				_runAroundStageTimer = 0f;
+				_runAroundBlockedTimer = 0f;
+			}
+			else if (_reverseShoveStage != ReverseShoveStage.None)
+			{
+				_runAroundPlan = null;
+				_reverseShoveTimer = 0f;
+				_reverseShoveBlockedTimer = 0f;
+			}
+			if (CurrentPath == null && refPath != null)
+			{
+				CurrentPath = refPath;
+				CurrentPathTrackIndex = 0;
+				DistanceToDestination = refPath.TotalDistance;
+			}
+			if (SwitchController.Instance != null)
+			{
+				SwitchController.Instance.ReleaseAllLocksFor(this);
+			}
+			SetLockedPullingReverser(pullRev);
+			EnterCoPilotStandby(suppressDefaultToast: true);
+
+			if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+			{
+				Main.ModEntry.Logger.Warning(string.Format("[AIEngineer] Run-Around aborted on '{0}': trailing cars fouling switch and no forward route available. Entered CoPilotStandby.", LocoId));
+			}
+			if (WorkerManager.Instance != null)
+			{
+				string hotkey = (IniConfigManager.Instance != null && IniConfigManager.Instance.Economy != null && !string.IsNullOrEmpty(IniConfigManager.Instance.Economy.CoPilotResumeHotkey))
+					? IniConfigManager.Instance.Economy.CoPilotResumeHotkey
+					: "Ctrl+A";
+				WorkerManager.Instance.ShowToast(
+					string.Format("Run-Around aborted on {0}: trailing cars fouling switch and no forward route available. Move clear of switches and press [{1}] or use Comms Radio to resume.", LocoId, hotkey),
+					"[AI Worker Alert]",
+					12f,
+					playWarningSound: true);
+			}
 		}
 
 		private void UpdateReverseShoveProtocol(float dt)
@@ -13934,6 +14291,11 @@ namespace AITraffic.Driver
 
 				case ReverseShoveStage.AligningAndResuming:
 				{
+					if (_runAroundAbortCheckingForward)
+					{
+						StepRunAroundFouledAbort(dt);
+						break;
+					}
 					ApplyTurnaroundDriveControl(_reverseShoveInitialPullingReverser, 0f, dt, true);
 					if (CurrentSpeedKmh >= 0.2f) break;
 
@@ -13944,15 +14306,19 @@ namespace AITraffic.Driver
 							? _trainCar.trainset.cars
 							: _registeredConsistCars;
 
-						if (!AreConsistBogiesClearOfRunAroundSwitches(liveConsist, postPlan))
-						{
-							RaiseTurnaroundBlockedAlertIfNeeded(dt, true, "Shove-to-loop stopped fouling throat switch");
-							break;
-						}
-
 						float pullRev = (WorkerManager.Instance != null)
 							? (WorkerManager.Instance.IsPullingAlongLocoForward(_trainCar) ? 1f : -1f)
 							: _reverseShoveInitialPullingReverser;
+
+						if (!AreConsistBogiesClearOfRunAroundSwitches(liveConsist, postPlan))
+						{
+							_runAroundPlan = postPlan;
+							_runAroundAbortPullRev = pullRev;
+							_runAroundAbortCheckingForward = true;
+							StepRunAroundFouledAbort(dt);
+							break;
+						}
+
 						if (!InitiateRunAround(postPlan, pullRev))
 						{
 							RaiseTurnaroundBlockedAlertIfNeeded(dt, true, "Post-shove run-around could not isolate head-end traction set");

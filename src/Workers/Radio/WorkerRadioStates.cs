@@ -2506,6 +2506,20 @@ namespace AITraffic.Workers.Radio
                 {
                     return new WorkerRadioRunAroundOrderState(_loco, "No clear run-around loop\nfound around this cut\n(an empty parallel\nloop is required).");
                 }
+                List<TrainCar> consist = null;
+                if (WorkerManager.Instance != null && _loco != null)
+                {
+                    float len, mass;
+                    WorkerManager.Instance.GetConsistMetrics(_loco, out consist, out len, out mass);
+                }
+                else if (_loco != null && _loco.trainset != null)
+                {
+                    consist = _loco.trainset.cars;
+                }
+                if (!AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, plan))
+                {
+                    return new WorkerRadioRunAroundOrderState(_loco, "Run-Around unavailable:\ntrailing cars are fouling\na switch. Move clear\nof switches first.");
+                }
                 return new WorkerRadioRunAroundOrderState(_loco, null, plan, null, _fee);
             }
             return this;
