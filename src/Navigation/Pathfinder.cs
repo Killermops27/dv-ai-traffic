@@ -1107,6 +1107,7 @@ namespace AITraffic.Navigation
         private const float MaxPocketSearchMeters = 350f;
         private const float MaxRunAroundLoopMeters = 2500f;
         private const float RunAroundPocketSafetyMarginMeters = 24f;
+        private const float RunAroundDeadEndPocketSafetyMarginMeters = 12f;
         private const int MaxPocketsPerSide = 5;
         private const int MaxRunAroundLoopPairs = 8;
 
@@ -1269,6 +1270,7 @@ namespace AITraffic.Navigation
             RailEdge startEdge,
             RailNode exitNode,
             float requiredClearLength,
+            float deadEndRequiredClearLength,
             HashSet<RailTrack> consistOccupiedTracks,
             HashSet<Junction> fouledSwitches,
             PathfinderOptions opts)
@@ -1305,7 +1307,8 @@ namespace AITraffic.Navigation
                     TotalDistanceFromStart = nextEdge.Length,
                     ReverseForwardTowardSwitch = (exitNode == nextEdge.ToNode)
                 };
-                if (cand.CrossedClearSwitch && cand.CumulativeBeyondEarliestSwitch >= requiredClearLength)
+                float minLen = farNode.IsDeadEnd ? deadEndRequiredClearLength : requiredClearLength;
+                if (cand.CrossedClearSwitch && cand.CumulativeBeyondEarliestSwitch >= minLen)
                 {
                     results.Add(cand);
                 }
@@ -1358,7 +1361,8 @@ namespace AITraffic.Navigation
                         ReverseForwardTowardSwitch = revFwd
                     };
 
-                    if (nextCand.CrossedClearSwitch && nextCand.CumulativeBeyondEarliestSwitch >= requiredClearLength)
+                    float minLen = farNode.IsDeadEnd ? deadEndRequiredClearLength : requiredClearLength;
+                    if (nextCand.CrossedClearSwitch && nextCand.CumulativeBeyondEarliestSwitch >= minLen)
                     {
                         results.Add(nextCand);
                     }
@@ -1508,12 +1512,13 @@ namespace AITraffic.Navigation
                 : new HashSet<RailTrack> { consistFrontTrack, consistRearTrack };
 
             float requiredPocketLen = Mathf.Max(16f, locoSetLength) + RunAroundPocketSafetyMarginMeters;
+            float deadEndRequiredPocketLen = Mathf.Max(12f, locoSetLength) + RunAroundDeadEndPocketSafetyMarginMeters;
 
             // 2. Collect clear forward headshunt pockets and rear tailshunt pockets (deduplicated by PocketEdge, sorted shortest-first)
-            var frontPockets = CollectClearReversalPockets(frontEdge, frontExitNode, requiredPocketLen, occupiedSet, fouledJunctions, opts);
+            var frontPockets = CollectClearReversalPockets(frontEdge, frontExitNode, requiredPocketLen, deadEndRequiredPocketLen, occupiedSet, fouledJunctions, opts);
             if (frontPockets.Count == 0) return false;
 
-            var rearPockets = CollectClearReversalPockets(rearEdge, rearExitNode, requiredPocketLen, occupiedSet, fouledJunctions, opts);
+            var rearPockets = CollectClearReversalPockets(rearEdge, rearExitNode, requiredPocketLen, deadEndRequiredPocketLen, occupiedSet, fouledJunctions, opts);
             if (rearPockets.Count == 0) return false;
 
             // 3. Search for a 100% unoccupied local run-around loop connecting a front pocket to a rear pocket
@@ -1601,7 +1606,8 @@ namespace AITraffic.Navigation
                     {
                         if (advancePath.Edges[p] != null) frontPocketBeyondLen += advancePath.Edges[p].Length;
                     }
-                    if (frontPocketBeyondLen < requiredPocketLen)
+                    float minFrontPocketLen = (fp.ReversalNode != null && fp.ReversalNode.IsDeadEnd) ? deadEndRequiredPocketLen : requiredPocketLen;
+                    if (frontPocketBeyondLen < minFrontPocketLen)
                         continue;
 
                     byte frontLoopBr;
@@ -1629,7 +1635,8 @@ namespace AITraffic.Navigation
                     {
                         if (switchBackPath.Edges[p] != null) rearPocketBeyondLen += switchBackPath.Edges[p].Length;
                     }
-                    if (rearPocketBeyondLen < requiredPocketLen)
+                    float minRearPocketLen = (rp.ReversalNode != null && rp.ReversalNode.IsDeadEnd) ? deadEndRequiredPocketLen : requiredPocketLen;
+                    if (rearPocketBeyondLen < minRearPocketLen)
                         continue;
 
                     byte rearConsistBr;

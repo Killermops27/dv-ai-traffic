@@ -1165,21 +1165,45 @@ namespace AITraffic.Workers
 
         public void SyncConsistAfterRunAround(AIEngineer engineer, List<TrainCar> updatedConsist)
         {
-            if (engineer == null || ActiveTasks == null) return;
-            for (int i = 0; i < ActiveTasks.Count; i++)
+            if (engineer == null) return;
+            if (ActiveTasks != null)
             {
-                var task = ActiveTasks[i];
-                if (task != null && (task.Engineer == engineer || task.LeadLocomotive == engineer.TrainCar))
+                for (int i = 0; i < ActiveTasks.Count; i++)
                 {
-                    task.UpdateConsistList(updatedConsist);
-                    if (Main.Settings != null && Main.Settings.AIDamageImmunity && updatedConsist != null)
+                    var task = ActiveTasks[i];
+                    if (task != null && (task.Engineer == engineer || task.LeadLocomotive == engineer.TrainCar))
                     {
-                        for (int c = 0; c < updatedConsist.Count; c++)
+                        task.UpdateConsistList(updatedConsist);
+                        if (Main.Settings != null && Main.Settings.AIDamageImmunity && updatedConsist != null)
                         {
-                            if (updatedConsist[c] != null) TrainSpawner.ApplyAIDamageImmunity(updatedConsist[c], true);
+                            for (int c = 0; c < updatedConsist.Count; c++)
+                            {
+                                if (updatedConsist[c] != null) TrainSpawner.ApplyAIDamageImmunity(updatedConsist[c], true);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+
+            // CRITICAL INVARIANT [WRK-16]: keep StandaloneRunAroundSession.Consist synchronized after recoupling so teardown releases every car.
+            for (int i = 0; i < _standaloneRunAroundSessions.Count; i++)
+            {
+                var session = _standaloneRunAroundSessions[i];
+                if (session != null && (session.Engineer == engineer || session.LeadLocomotive == engineer.TrainCar))
+                {
+                    if (updatedConsist != null)
+                    {
+                        session.Consist = new List<TrainCar>(updatedConsist);
+                        if (Main.Settings != null && Main.Settings.AIDamageImmunity)
+                        {
+                            for (int c = 0; c < updatedConsist.Count; c++)
+                            {
+                                if (updatedConsist[c] != null) TrainSpawner.ApplyAIDamageImmunity(updatedConsist[c], true);
+                            }
                         }
                     }
-                    break;
+                    return;
                 }
             }
         }
@@ -4235,9 +4259,11 @@ namespace AITraffic.Workers
             PrepareConsistForWorkerDrive(leadLoco, consist, true);
 
             var engineer = leadLoco.GetComponent<AIEngineer>();
+            bool createdEngineer = false;
             if (engineer == null)
             {
                 engineer = leadLoco.gameObject.AddComponent<AIEngineer>();
+                createdEngineer = true;
             }
 
             engineer.IsWorkerDriven = true;
@@ -4248,6 +4274,17 @@ namespace AITraffic.Workers
             float pullingReverser = IsPullingAlongLocoForward(leadLoco) ? 1.0f : -1.0f;
             if (!engineer.InitiateStandaloneRunAround(plan, pullingReverser))
             {
+                if (createdEngineer && engineer != null)
+                {
+                    UnityEngine.Object.Destroy(engineer);
+                }
+                for (int i = 0; i < consist.Count; i++)
+                {
+                    var c = consist[i];
+                    if (c == null) continue;
+                    TrainSpawner.ApplyAIDamageImmunity(c, false);
+                    AITraffic.Compat.AIDamageImmunityPatches.UnregisterAISimComponents(c);
+                }
                 statusMessage = "Run-Around could not start: the Head-End Traction Set could not be isolated!";
                 return false;
             }

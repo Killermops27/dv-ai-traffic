@@ -13107,6 +13107,9 @@ namespace AITraffic.Driver
 			}
 		}
 
+		private const float RunAroundDeadEndBufferStandoffMeters = 5.5f;
+		private const float RunAroundDeadEndClearanceMeters = 12.0f;
+
 		private bool HasLocoSetClearedJunction(Junction junc, float minMeters, RailTrack mustBeOffTrack)
 		{
 			if (junc == null) return true;
@@ -13115,6 +13118,7 @@ namespace AITraffic.Driver
 			{
 				return false;
 			}
+			float minBogieMeters = Mathf.Max(9.0f, minMeters - 4f);
 			for (int i = 0; i < _runAroundLocoSet.Count; i++)
 			{
 				var c = _runAroundLocoSet[i];
@@ -13126,9 +13130,9 @@ namespace AITraffic.Driver
 				}
 				if (Vector3.Distance(c.transform.position, junc.position) < minMeters)
 					return false;
-				if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, junc.position) < minMeters - 4f)
+				if (c.FrontBogie != null && Vector3.Distance(c.FrontBogie.transform.position, junc.position) < minBogieMeters)
 					return false;
-				if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, junc.position) < minMeters - 4f)
+				if (c.RearBogie != null && Vector3.Distance(c.RearBogie.transform.position, junc.position) < minBogieMeters)
 					return false;
 			}
 			return true;
@@ -13263,12 +13267,16 @@ namespace AITraffic.Driver
 						_runAroundPassedFrontThroat = true;
 					}
 					RailTrack trackBeforeFrontJunc = FindTrackBeforeJunctionInPath(_runAroundPlan.AdvancePath, _runAroundPlan.FrontSwitch, _runAroundPlan.ConsistFrontTrack);
-					bool clearedThroat = _runAroundPassedFrontThroat && HasLocoSetClearedJunction(_runAroundPlan.FrontSwitch, 22f, trackBeforeFrontJunc);
+					float frontClearanceMin = endsInDeadEnd ? RunAroundDeadEndClearanceMeters : 22f;
+					bool clearedThroat = _runAroundPassedFrontThroat && HasLocoSetClearedJunction(_runAroundPlan.FrontSwitch, frontClearanceMin, trackBeforeFrontJunc);
+					bool atFrontPocketLimit = endsInDeadEnd
+						? (deadEndDist <= RunAroundDeadEndBufferStandoffMeters)
+						: (pocketEndDist <= 8f);
 
 					bool alertBlocked = false;
 					string alertReason = null;
 
-					if (clearedThroat || deadEndDist <= 12f || pocketEndDist <= 8f)
+					if (clearedThroat || atFrontPocketLimit)
 					{
 						ApplyTurnaroundDriveControl(rev, 0f, dt, false);
 						UpdateTurnaroundStallCheck(dt, false, ref _runAroundStallTimer, ref _runAroundLastProgressPos);
@@ -13311,7 +13319,7 @@ namespace AITraffic.Driver
 						float stopMargin = Mathf.Min(
 							switchDenied ? Mathf.Max(0f, unalignedDist - 15f) : float.PositiveInfinity,
 							Mathf.Min(hasObs ? Mathf.Max(0f, obsDist - 22f) : float.PositiveInfinity,
-							Mathf.Min(endsInDeadEnd ? Mathf.Max(0f, deadEndDist - 12f) : Mathf.Max(0f, pocketEndDist - 8f), float.PositiveInfinity)));
+							Mathf.Min(endsInDeadEnd ? Mathf.Max(0f, deadEndDist - RunAroundDeadEndBufferStandoffMeters) : Mathf.Max(0f, pocketEndDist - 8f), float.PositiveInfinity)));
 						targetSpd = Mathf.Min(targetSpd, ComputeTurnaroundRampSpeed(stopMargin, targetSpd));
 						ApplyTurnaroundDriveControl(rev, targetSpd, dt, false);
 						if (UpdateTurnaroundStallCheck(dt, targetSpd > 0.5f, ref _runAroundStallTimer, ref _runAroundLastProgressPos))
@@ -13346,12 +13354,16 @@ namespace AITraffic.Driver
 						? _runAroundPlan.LoopPath.Tracks[_runAroundPlan.LoopPath.Tracks.Count - 2]
 						: null;
 					RailTrack trackBeforeRearJunc = FindTrackBeforeJunctionInPath(_runAroundPlan.LoopPath, _runAroundPlan.RearSwitch, fallbackPrevLoop);
-					bool clearedRearSwitch = _runAroundPassedRearThroat && HasLocoSetClearedJunction(_runAroundPlan.RearSwitch, 22f, trackBeforeRearJunc);
+					float rearClearanceMin = endsInDeadEnd ? RunAroundDeadEndClearanceMeters : 22f;
+					bool clearedRearSwitch = _runAroundPassedRearThroat && HasLocoSetClearedJunction(_runAroundPlan.RearSwitch, rearClearanceMin, trackBeforeRearJunc);
+					bool atRearPocketLimit = endsInDeadEnd
+						? (deadEndDist <= RunAroundDeadEndBufferStandoffMeters)
+						: (pocketEndDist <= 8f);
 
 					bool alertBlocked = false;
 					string alertReason = null;
 
-					if (clearedRearSwitch || deadEndDist <= 12f || pocketEndDist <= 8f)
+					if (clearedRearSwitch || atRearPocketLimit)
 					{
 						ApplyTurnaroundDriveControl(rev, 0f, dt, false);
 						UpdateTurnaroundStallCheck(dt, false, ref _runAroundStallTimer, ref _runAroundLastProgressPos);
@@ -13394,7 +13406,7 @@ namespace AITraffic.Driver
 						float stopMargin = Mathf.Min(
 							switchDenied ? Mathf.Max(0f, unalignedDist - 15f) : float.PositiveInfinity,
 							Mathf.Min(hasObs ? Mathf.Max(0f, obsDist - 22f) : float.PositiveInfinity,
-							endsInDeadEnd ? Mathf.Max(0f, deadEndDist - 12f) : Mathf.Max(0f, pocketEndDist - 8f)));
+							endsInDeadEnd ? Mathf.Max(0f, deadEndDist - RunAroundDeadEndBufferStandoffMeters) : Mathf.Max(0f, pocketEndDist - 8f)));
 						targetSpd = Mathf.Min(targetSpd, ComputeTurnaroundRampSpeed(stopMargin, targetSpd));
 						ApplyTurnaroundDriveControl(rev, targetSpd, dt, false);
 						if (UpdateTurnaroundStallCheck(dt, targetSpd > 0.5f, ref _runAroundStallTimer, ref _runAroundLastProgressPos))
@@ -13431,11 +13443,11 @@ namespace AITraffic.Driver
 						: (_runAroundTargetWagon != null ? _runAroundTargetWagon.transform.position : _trainCar.transform.position);
 
 					// CRITICAL INVARIANT [AIE-10, JNC-01, WRK-13]: Gate SwitchBack -> CouplingApproach on !switchDenied so no
-					// unaligned or contended switch on SwitchBackPath is ever bypassed; require ConsistRearTrack or final-hop proximity.
+					// unaligned or contended switch on SwitchBackPath is ever bypassed; require ConsistRearTrack within 60m or final-hop proximity.
 					bool onConsistRearTrack = IsAnyLocoSetCarOnTrack(_runAroundPlan.ConsistRearTrack);
 					bool onFinalHop = (_runAroundPlan.SwitchBackPath != null && _runAroundPlan.SwitchBackPath.Tracks != null
 						&& _runAroundSubPathIndex >= Mathf.Max(0, _runAroundPlan.SwitchBackPath.Tracks.Count - 2));
-					if (!switchDenied && (onConsistRearTrack || (onFinalHop && IsAnyLocoSetCarNearPosition(targetPos, 35f))))
+					if (!switchDenied && (onConsistRearTrack && IsAnyLocoSetCarNearPosition(targetPos, 60f) || (onFinalHop && IsAnyLocoSetCarNearPosition(targetPos, 35f))))
 					{
 						_runAroundStage = RunAroundStage.CouplingApproach;
 						_runAroundStageTimer = 0f;
