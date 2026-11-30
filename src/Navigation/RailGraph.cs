@@ -926,7 +926,7 @@ namespace AITraffic.Navigation
                                     edge.IsIndustrialYardOrStorageTrack = false;
                                     edge.IsStrictlyAvoidedThroughTrack = false;
                                 }
-                                else if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || Pathfinder.IsPassingLoopTrack(edge.Track) || Pathfinder.IsFarmThroughTrack(edge.Track))
+                                else if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || Pathfinder.IsPassingLoopTrack(edge.Track) || Pathfinder.IsFarmThroughTrack(edge.Track) || Pathfinder.IsGoodsFactoryThroughTrack(edge.Track))
                                 {
                                     edge.IsYardTrack = false;
                                 }
@@ -978,7 +978,7 @@ namespace AITraffic.Navigation
                                 edge.IsIndustrialYardOrStorageTrack = false;
                                 edge.IsStrictlyAvoidedThroughTrack = false;
                             }
-                            else if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || Pathfinder.IsPassingLoopTrack(edge.Track) || Pathfinder.IsFarmThroughTrack(edge.Track))
+                            else if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || Pathfinder.IsPassingLoopTrack(edge.Track) || Pathfinder.IsFarmThroughTrack(edge.Track) || Pathfinder.IsGoodsFactoryThroughTrack(edge.Track))
                             {
                                 edge.IsYardTrack = false;
                             }
@@ -1078,9 +1078,11 @@ namespace AITraffic.Navigation
                 else geoLimit = 30f;
 
                 string tName = edge.TrackName ?? string.Empty;
+                bool isGfThrough = Pathfinder.IsGoodsFactoryThroughTrack(edge.Track);
                 bool isPlatform = tName.StartsWith("[P]", StringComparison.OrdinalIgnoreCase) ||
                                   tName.IndexOf("Platform", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                  tName.IndexOf("Pax", StringComparison.OrdinalIgnoreCase) >= 0;
+                                  tName.IndexOf("Pax", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                  isGfThrough;
 
                 edge.IsStrictlyAvoidedThroughTrack = Pathfinder.IsStrictlyAvoidedThroughTrack(edge.Track);
                 edge.IsPassingLoop = Pathfinder.IsPassingLoopTrack(edge.Track);
@@ -1096,7 +1098,7 @@ namespace AITraffic.Navigation
                                           tName.Contains("[#]") ||
                                           Pathfinder.IsFarmThroughTrack(edge.Track) ||
                                           IsCrossoverTrackName(tName)) && !isDeadEnd;
-                if (isOpenCountryRoad)
+                if (isOpenCountryRoad || (!edge.IsGatedMilitaryTrack && isGfThrough && !isDeadEnd))
                 {
                     edge.IsYardTrack = false;
                     edge.IsStorageOrShuntingTrack = false;

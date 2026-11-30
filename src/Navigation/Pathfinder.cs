@@ -4405,6 +4405,65 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
+        /// Determines whether a given track is Goods Factory's (GF) double-ended through-track (`[Y]_[GF]_[C-03-LP]` / `C-03-P`)
+        /// connecting `[Y]_[GF]_[--]` / `Road 72` onto `[#] Road 53` across yard boundaries.
+        /// </summary>
+        // CRITICAL INVARIANT [RGR-14]: Exempt GF's double-ended through-line (`[Y]_[GF]_[C-03-LP]`) both with and
+        // without PassengerJobs installed (never misclassified by `EndsWith(PARKING_TYPE)` `"P"` or `GetStationYardGONames()`),
+        // while keeping GF freight `-L]`/`-I]`/`-O]`/`-S]` yard tracks strictly avoided.
+        public static bool IsGoodsFactoryThroughTrack(RailTrack track)
+        {
+            if (track == null) return false;
+            if (track.inJunction == null || track.outJunction == null) return false;
+
+            string tName = track.name ?? string.Empty;
+            if (tName.EndsWith("-L]", StringComparison.OrdinalIgnoreCase) ||
+                tName.EndsWith("-I]", StringComparison.OrdinalIgnoreCase) ||
+                tName.EndsWith("-O]", StringComparison.OrdinalIgnoreCase) ||
+                tName.EndsWith("-S]", StringComparison.OrdinalIgnoreCase) ||
+                tName.EndsWith("-C]", StringComparison.OrdinalIgnoreCase) ||
+                tName.EndsWith("-T]", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            bool isGfTrack = tName.Contains("[GF]") || tName.Contains(" GF ") || tName.Contains("_GF_");
+            bool isThroughTrackName = tName.IndexOf("C-03-LP", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      tName.IndexOf("C-03-P", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      tName.EndsWith("-LP]", StringComparison.OrdinalIgnoreCase);
+            bool isThroughLogicType = false;
+
+            var logicTrack = (Main.IsBackgroundThread ? null : AITraffic.Compat.ModCompatManager.GetLogicTrack(track));
+            if (logicTrack?.ID != null)
+            {
+                string tType = s_trackTypeGetter(logicTrack.ID) ?? string.Empty;
+                if (string.Equals(tType, DV.Logic.Job.TrackID.LOADING_TYPE, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(tType, DV.Logic.Job.TrackID.REGULAR_IN_TYPE, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(tType, DV.Logic.Job.TrackID.REGULAR_OUT_TYPE, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(tType, DV.Logic.Job.TrackID.STORAGE_TYPE, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(tType, DV.Logic.Job.TrackID.STORAGE_PASSENGER_TYPE, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                if (string.Equals(s_trackYardIdGetter(logicTrack.ID), "GF", StringComparison.OrdinalIgnoreCase))
+                {
+                    isGfTrack = true;
+                }
+
+                string part = logicTrack.ID.TrackPartOnly ?? string.Empty;
+                if (string.Equals(tType, DV.Logic.Job.TrackID.LOADING_PASSENGER_TYPE, StringComparison.OrdinalIgnoreCase) ||
+                    part.IndexOf("C-03-LP", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    part.IndexOf("C-03-P", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    isThroughLogicType = true;
+                }
+            }
+
+            return isGfTrack && (isThroughTrackName || isThroughLogicType);
+        }
+
+        /// <summary>
         /// Determines whether a track is an industrial or station yard Storage/Shunting Track (e.g. [Y]_[OWN]_[A-01-S]).
         /// </summary>
         public static bool IsStorageOrShuntingTrack(RailTrack track)
@@ -4427,7 +4486,7 @@ namespace AITraffic.Navigation
             }
 
             // Station central running/bypass lines (ending in [--]) are Through Tracks, NOT Storage/Shunting Tracks
-            if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || IsFarmThroughTrack(track))
+            if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || IsFarmThroughTrack(track) || IsGoodsFactoryThroughTrack(track))
             {
                 return false;
             }
@@ -4590,7 +4649,7 @@ namespace AITraffic.Navigation
             }
 
             // Station central running/bypass lines (ending in [--]) are through-tracks, NOT avoided tracks
-            if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || IsFarmThroughTrack(track))
+            if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || IsFarmThroughTrack(track) || IsGoodsFactoryThroughTrack(track))
             {
                 return false;
             }
@@ -4686,7 +4745,7 @@ namespace AITraffic.Navigation
             }
 
             // Station central running/bypass lines (ending in [--]) are Through Tracks, NOT industrial Yard Tracks
-            if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || IsFarmThroughTrack(track))
+            if (tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) || IsFarmThroughTrack(track) || IsGoodsFactoryThroughTrack(track))
             {
                 return false;
             }

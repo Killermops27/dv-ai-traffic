@@ -124,7 +124,7 @@ A dead-end **Yard Track** or **Spur** connected at only one end (buffer stop at 
 Canonical term for the physical and operational track branching point where one track splits into two or more branches. Contains a 7 m **Blade Zone** and 35 m **Frog Zone**.
 
 ### Through Track
-Unrestricted station mainline bypass track (not a **Yard Track**), prioritized for **Ambient Trains** passing through stations.
+Unrestricted station mainline or designated through-running track (not a **Yard Track**), including station `--` lines and double-ended station through-connections such as Farm (`FM`) and Goods Factory (`GF` `C-03-LP`), prioritized for **Ambient Trains** and **Worker Trains** passing through stations.
 
 ### Trailing Switch
 A **Switch** approached from one of its converging branches toward the stem (heel-to-point direction).

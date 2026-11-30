@@ -1798,6 +1798,16 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "SetDestinationReverseShovePlan("],
                [], "WRK-18")
 
+    # RGR-14: Goods Factory C-03-LP through-track exemption (with or without PassengerJobs)
+    check_file("Navigation/Pathfinder.cs",
+               ["CRITICAL INVARIANT [RGR-14]",
+                "IsGoodsFactoryThroughTrack(",
+                "IsFarmThroughTrack(track) || IsGoodsFactoryThroughTrack(track)"],
+               [], "RGR-14")
+    check_file("Navigation/RailGraph.cs",
+               ["Pathfinder.IsGoodsFactoryThroughTrack(edge.Track)"],
+               [], "RGR-14")
+
     return len(errors) == 0, errors
 
 
