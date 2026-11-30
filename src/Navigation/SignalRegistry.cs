@@ -530,6 +530,111 @@ namespace AITraffic.Navigation
         }
 
         /// <summary>
+        /// Checks whether a track segment is currently occupied by an actual player train, PlayerManager.Car,
+        /// LastLoco, or active non-AI locomotive (excluding player-avatar on-foot proximity checks).
+        /// </summary>
+        public static bool IsTrackOccupiedByPlayerTrain(RailTrack track, Trainset ignoringTrainset = null)
+        {
+            return IsTrackOccupiedByPlayerTrainAhead(track, 0.0, 0f, ignoringTrainset, checkAheadOnly: false);
+        }
+
+        /// <summary>
+        /// Checks whether a track segment is occupied by a player train/loco, optionally filtering bogies on
+        /// the current track to those strictly ahead of currentSpan in direction.
+        /// </summary>
+        public static bool IsTrackOccupiedByPlayerTrainAhead(
+            RailTrack track,
+            double currentSpan,
+            float direction,
+            Trainset ignoringTrainset = null,
+            bool checkAheadOnly = true)
+        {
+            if (track == null) return false;
+            if (Main.Settings != null && Main.Settings.RideAlongMode)
+            {
+                return false;
+            }
+
+            try
+            {
+                Trainset pTrainset;
+                Vector3 pPos;
+                float pSpeed;
+                if (TryGetPlayerTrainInfo(out pTrainset, out pPos, out pSpeed) && pTrainset != null && pTrainset.cars != null)
+                {
+                    bool isIgnoringTrain = (ignoringTrainset != null && pTrainset == ignoringTrainset);
+                    bool isAITrain = AITraffic.Compat.ModCompatManager.IsAITrain(pTrainset);
+
+                    if (!isIgnoringTrain && !isAITrain)
+                    {
+                        for (int i = 0; i < pTrainset.cars.Count; i++)
+                        {
+                            var car = pTrainset.cars[i];
+                            if (car == null) continue;
+                            if (IsBogieOnTrackMatchingAhead(car.FrontBogie, track, currentSpan, direction, checkAheadOnly)) return true;
+                            if (IsBogieOnTrackMatchingAhead(car.RearBogie, track, currentSpan, direction, checkAheadOnly)) return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            var bogiesComp = GetBogiesOnTrack(track);
+            if (bogiesComp != null && bogiesComp.bogiesOnTrack != null)
+            {
+                Trainset lastLocoTrainset = (PlayerManager.LastLoco != null && !AITraffic.Compat.ModCompatManager.IsAITrain(PlayerManager.LastLoco)) ? PlayerManager.LastLoco.trainset : null;
+
+                foreach (var bogie in bogiesComp.bogiesOnTrack)
+                {
+                    if (bogie == null || bogie.Car == null) continue;
+                    if (!IsBogieOnTrackMatchingAhead(bogie, track, currentSpan, direction, checkAheadOnly)) continue;
+
+                    if (ignoringTrainset != null)
+                    {
+                        if (bogie.Car.trainset == ignoringTrainset) continue;
+                        if (ignoringTrainset.cars != null && ignoringTrainset.cars.Contains(bogie.Car)) continue;
+                    }
+
+                    if (AITraffic.Compat.ModCompatManager.IsAITrain(bogie.Car))
+                    {
+                        continue;
+                    }
+
+                    if (PlayerManager.Car == bogie.Car || (PlayerManager.Car != null && PlayerManager.Car.trainset == bogie.Car.trainset))
+                    {
+                        return true;
+                    }
+
+                    if (bogie.Car == PlayerManager.LastLoco || (lastLocoTrainset != null && bogie.Car.trainset == lastLocoTrainset))
+                    {
+                        return true;
+                    }
+
+                    if (bogie.Car.IsLoco && !bogie.Car.preventDebtDisplay)
+                    {
+                        float spd = Mathf.Abs(bogie.Car.GetForwardSpeed());
+                        if (spd > 0.5f) return true;
+                        var ctrl = (bogie.Car.SimController != null) ? bogie.Car.SimController.controlsOverrider : bogie.Car.GetComponent<BaseControlsOverrider>();
+                        if (ctrl != null && ctrl.EngineOnReader != null && ctrl.EngineOnReader.IsOn)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsBogieOnTrackMatchingAhead(Bogie bogie, RailTrack track, double currentSpan, float direction, bool checkAheadOnly)
+        {
+            if (bogie == null || bogie.track != track) return false;
+            if (!checkAheadOnly || bogie.traveller == null) return true;
+            double bSpan = bogie.traveller.Span;
+            return (direction >= 0f) ? (bSpan > currentSpan + 0.5) : (bSpan < currentSpan - 0.5);
+        }
+
+        /// <summary>
         /// Checks whether a Switch or any of its connecting branches is currently occupied by the player.
         /// </summary>
         public static bool IsSwitchOccupiedByPlayer(Junction junction, Trainset ignoringTrainset = null)
@@ -1776,6 +1881,40 @@ namespace AITraffic.Navigation
                 {
                     if (by != null && !IsSignalReservedByAI(by))
                     {
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// Checks whether currentTrack has a player signal reservation that is not solely from a
+        /// same-direction signal already passed behind currentSpan.
+        /// </summary>
+        public static bool IsTrackReservedByAheadOrOpposingPlayerSignal(RailTrack currentTrack, double currentSpan, float direction)
+        {
+            if (currentTrack == null || !ModCompatManager.IsDVSignalsLoaded) return false;
+            try
+            {
+                DVSignal by;
+                if (Signals.Game.Railway.TrackReserver.IsTrackReserved(currentTrack, out by))
+                {
+                    if (by != null && !IsSignalReservedByAI(by))
+                    {
+                        RailTrack sigTrack;
+                        double sigSpan;
+                        if (TryGetSignalPlacement(by, out sigTrack, out sigSpan) &&
+                            sigTrack == currentTrack &&
+                            IsSignalFacingTrain(by, direction))
+                        {
+                            bool behindTrain = (direction >= 0f) ? (sigSpan < currentSpan - 0.5) : (sigSpan > currentSpan + 0.5);
+                            if (behindTrain)
+                            {
+                                return false;
+                            }
+                        }
                         return true;
                     }
                 }
