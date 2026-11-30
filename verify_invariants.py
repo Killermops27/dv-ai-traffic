@@ -747,6 +747,8 @@ def verify_rgr07_guards(src_dir: Path) -> Tuple[bool, List[str]]:
             "IsCrossoverTrackName",
             '"SX"',
             '"DTC-"',
+            "validSectionCount < 2",
+            "hasExplicitDoubleTrackToken",
         ],
         "[RGR-07] RailGraph zero-stagger cross-section pairing, shorter-edge projection seeding, colinear lead propagation & bounded split-to-merge continuation",
     )

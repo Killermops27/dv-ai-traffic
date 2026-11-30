@@ -1550,11 +1550,26 @@ namespace AITraffic.Navigation
                     continue;
 
                 string tName = edge.TrackDisplayName;
+                string rawName = edge.Track.name ?? string.Empty;
                 bool isCrossover = IsCrossoverTrackName(tName);
                 if (isCrossover) continue;
 
-                if (edge.IsYardTrack && !edge.IsPassingLoop &&
-                    (tName.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) < 0 && tName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) < 0))
+                bool hasExplicitDoubleTrackToken =
+                    tName.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    tName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    rawName.IndexOf("DT-", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    rawName.IndexOf("doubletrack", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                bool isStationThroughStub =
+                    tName.Contains("[--]") || tName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || tName.EndsWith("--]", StringComparison.OrdinalIgnoreCase) ||
+                    rawName.Contains("[--]") || rawName.EndsWith("--", StringComparison.OrdinalIgnoreCase) || rawName.EndsWith("--]", StringComparison.OrdinalIgnoreCase);
+
+                // CRITICAL INVARIANT [RGR-07]: Short (< 60m) [--] station yard ladder connector stubs sit parallel inside
+                // yard throats without representing double-track corridors; never stamp one-way PreferredForward onto them.
+                if (!hasExplicitDoubleTrackToken && edge.Length < 60.0f && isStationThroughStub)
+                    continue;
+
+                if (edge.IsYardTrack && !edge.IsPassingLoop && !hasExplicitDoubleTrackToken)
                     continue;
 
                 if (Pathfinder.IsIndustrialYardOrStorageTrack(edge.Track))
@@ -1609,6 +1624,11 @@ namespace AITraffic.Navigation
                     Vector3 bestPtLong = Vector3.zero;
                     Vector3 bestTanLong = Vector3.zero;
                     bool foundValidSection = false;
+                    int validSectionCount = 0;
+                    float minSampleDist = float.MaxValue;
+                    float maxSampleDist = -1f;
+                    float minSampleFrac = 0f;
+                    float maxSampleFrac = 0f;
 
                     for (int s = 0; s < shortSeedFractions.Length; s++)
                     {
@@ -1650,6 +1670,17 @@ namespace AITraffic.Navigation
                         if (longStagger > maxLongitudinalStagger) continue;
 
                         float horizDist = new Vector2(diff.x, diff.z).magnitude;
+                        if (horizDist < minSampleDist)
+                        {
+                            minSampleDist = horizDist;
+                            minSampleFrac = shortSeedFractions[s];
+                        }
+                        if (horizDist > maxSampleDist)
+                        {
+                            maxSampleDist = horizDist;
+                            maxSampleFrac = shortSeedFractions[s];
+                        }
+
                         if (horizDist < minParallelDistance || horizDist > maxParallelDistance) continue;
 
                         Vector3 flatTanLong = new Vector3(tanLong.x, 0f, tanLong.z);
@@ -1659,6 +1690,7 @@ namespace AITraffic.Navigation
                         float dot = Vector3.Dot(flatTanShort, flatTanLong);
                         if (Mathf.Abs(dot) < minTangentAlignment) continue;
 
+                        validSectionCount++;
                         if (horizDist < bestPairDist)
                         {
                             bestPairDist = horizDist;
@@ -1670,7 +1702,16 @@ namespace AITraffic.Navigation
                         }
                     }
 
-                    if (!foundValidSection) continue;
+                    // CRITICAL INVARIANT [RGR-07]: Reject single-sample turnout grazes and diverging Wye wedges
+                    // (e.g. Road 3/5, Road 28/29, Road 35B/44) whose lateral separation fans > 4.5m at > 0.12 slope.
+                    if (!foundValidSection || validSectionCount < 2) continue;
+                    if (maxSampleDist >= 0f && minSampleDist < float.MaxValue)
+                    {
+                        float hSpan = maxSampleDist - minSampleDist;
+                        float spanDelta = Mathf.Abs(maxSampleFrac - minSampleFrac) * edgeShort.Length;
+                        if (hSpan > 4.5f && (hSpan / Mathf.Max(1.0f, spanDelta)) > 0.12f)
+                            continue;
+                    }
 
                     Vector3 rightNormalShort = Vector3.Cross(Vector3.up, bestTanShort).normalized;
                     float lateralFromShort = Vector3.Dot(bestPtLong - bestPtShort, rightNormalShort);
