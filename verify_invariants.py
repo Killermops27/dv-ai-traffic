@@ -1808,6 +1808,14 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                ["Pathfinder.IsGoodsFactoryThroughTrack(edge.Track)"],
                [], "RGR-14")
 
+    # JNC-09: Crossover Lock Acquisition, Bottleneck Hold Isolation & Clear-Block-1 Protection
+    check_file("Driver/AIEngineer.cs",
+               ["CRITICAL INVARIANT [JNC-09]",
+                "canProtectClearUnalignedBlock1",
+                "flagReadyToDepartLock",
+                "else if (_isHoldingInMultiTrack)"],
+               [], "JNC-09")
+
     return len(errors) == 0, errors
 
 

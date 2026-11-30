@@ -1557,7 +1557,7 @@ namespace AITraffic.Driver
 					flag = signal2.CurrentAspect.DisallowPassing;
 				}
 			}
-			if ((CurrentSpeedKmh < 1.5f && (State == EngineState.StationHold || State == EngineState.TerminusStop || DistanceToObstacle < 150f)) || _isApproachStaging)
+			if ((CurrentSpeedKmh < 1.5f && (State == EngineState.StationHold || State == EngineState.TerminusStop || DistanceToObstacle < 150f || _isHoldingForCorridor || _isHoldingInMultiTrack)) || _isApproachStaging)
 			{
 				return false;
 			}
@@ -1578,10 +1578,20 @@ namespace AITraffic.Driver
 					}
 				}
 			}
-			// CRITICAL INVARIANT [JNC-09]: Protect switches in the reserved signal block (Block 1 / direct signal reservation) when holding an active DVSignals reservation so ReleasePassedAndConflictingSwitches does not drop crossover locks before Hp 1/Hp 2 clears
-			if (!flag2 && _playerYieldWaitTimer <= 0f && HasActiveSignalReservation() && !SignalRegistry.IsSwitchReservedByPlayerSignal(junction))
+			// CRITICAL INVARIANT [JNC-09]: Protect switches in the reserved signal block (Block 1 / direct signal reservation) when holding an active DVSignals reservation or actively aligning clear unaligned Block-1 crossover switches so ReleasePassedAndConflictingSwitches does not drop locks before Hp 1/Hp 2 clears
+			bool canProtectClearUnalignedBlock1 = false;
+			if (!flag2 && _playerYieldWaitTimer <= 0f && !_isHoldingForCorridor && !_isHoldingInMultiTrack && !_isEmergencyStop && !IsPermanentlyStalled && DistanceToObstacle >= 150f && State != EngineState.StationHold && State != EngineState.TerminusStop && State != EngineState.CoPilotStandby && !_isApproachStaging && _upcomingSignalBlocks != null && _upcomingSignalBlocks.Count > 1)
 			{
-				if (SignalRegistry.GetEngineerReservingSwitchSignal(junction) == this)
+				SignalBlockInfo block0 = _upcomingSignalBlocks[0];
+				SignalBlockInfo block1 = _upcomingSignalBlocks[1];
+				if (block0 != null && block0.IsClear && !block0.IsPlayerOccupied && block1 != null && block1.IsClear && !block1.IsPlayerOccupied && !block1.AreSwitchesAligned)
+				{
+					canProtectClearUnalignedBlock1 = true;
+				}
+			}
+			if (!flag2 && _playerYieldWaitTimer <= 0f && (HasActiveSignalReservation() || canProtectClearUnalignedBlock1) && !SignalRegistry.IsSwitchReservedByPlayerSignal(junction))
+			{
+				if (HasActiveSignalReservation() && SignalRegistry.GetEngineerReservingSwitchSignal(junction) == this)
 				{
 					flag2 = true;
 				}
@@ -3811,6 +3821,11 @@ namespace AITraffic.Driver
 				{
 					num23 = Mathf.Min(num23, num24 - 15f);
 				}
+				else if (_isHoldingInMultiTrack)
+				{
+					// CRITICAL INVARIANT [JNC-09]: Once stopped/halted at a Bottleneck Hold boundary (num24 <= 15f), never reach past the hold point to throw crossover/bottleneck switches.
+					num23 = 0f;
+				}
 			}
 			if (!float.IsInfinity(DistanceToObstacle))
 			{
@@ -3819,6 +3834,7 @@ namespace AITraffic.Driver
 			bool flag12 = CurrentSpeedKmh < 1.5f && (flag11 || flag8);
 			_seenSwitchesThisPass.Clear();
 			int num25 = 0;
+			bool anySwitchChanged = false;
 			for (int k = 1; k < _upcomingTracks.Count && k < num22 && !(num21 > num23) && !(num23 <= 0f); k++)
 			{
 				RailTrack railTrack8 = _upcomingTracks[k - 1];
@@ -3952,6 +3968,10 @@ namespace AITraffic.Driver
 							flag21 = false;
 						}
 					}
+					if (_isHoldingInMultiTrack && (!flag14 || (!float.IsInfinity(_corridorHoldDistance) && num27 >= _corridorHoldDistance)))
+					{
+						flag21 = false;
+					}
 					if (!flag20 && flag21)
 					{
 						int selectedBranch = junction3.selectedBranch;
@@ -3963,6 +3983,7 @@ namespace AITraffic.Driver
 							if (junction3.selectedBranch != selectedBranch)
 							{
 								flag26 = true;
+								anySwitchChanged = true;
 							}
 						}
 						else
@@ -4036,12 +4057,15 @@ namespace AITraffic.Driver
 					bool flag29 = CurrentSpeedKmh >= 0.5f && !flag11 && !flag8;
 					bool flag30 = _isOnSightShuntingMode && _isSelfBlockedShunting && (CurrentSpeedKmh >= 0.5f || _commandedThrottle > 0.05f) && !flag8;
 					// CRITICAL INVARIANT [AIE-19]: Lock aligned Block-0 / protected throat switches while waiting at Hp 0 when not holding/yielding
-					bool flagRedBlock0Lock = flag11 && !flag8 && !flag19 && !_isHoldingForCorridor && !_isHoldingInMultiTrack && _playerYieldWaitTimer <= 0f && flag20 && (flag14 || flag17);
-					bool flag31 = flag29 || flag28 || flag30 || flagRedBlock0Lock;
+					bool flagRedBlock0Lock = flag11 && !flag8 && !flag19 && !_isHoldingForCorridor && !_isHoldingInMultiTrack && !_isApproachStaging && _playerYieldWaitTimer <= 0f && flag20 && (flag14 || flag17);
+					// CRITICAL INVARIANT [JNC-09]: Lock aligned route switches when ready to depart (including from stationary switch-hold) so lower-priority trains cannot flip unlocked crossover switches back.
+					bool flagReadyToDepartLock = !flag11 && !flag8 && !flag19 && !_isHoldingForCorridor && !_isHoldingInMultiTrack && !_isApproachStaging && !_isEmergencyStop && !IsPermanentlyStalled && State != EngineState.CoPilotStandby && _playerYieldWaitTimer <= 0f && flag20 && (flag14 || flag17 || num27 < 250f || num26 < 250f);
+					bool flag31 = flag29 || flag28 || flag30 || flagRedBlock0Lock || flagReadyToDepartLock;
 					bool flag32 = !flag11 && !flag8 && TargetSpeedKmh > 0f && (num27 < 50f || num26 < 50f);
-					if ((flag31 || flag32) && (flag14 || flag17 || flag30 || num27 < 150f || num26 < 150f) && (num27 < 150f || num26 < 150f || flag14))
+					bool suppressHoldLock = (CurrentSpeedKmh < 1.5f && (_isHoldingForCorridor || _isHoldingInMultiTrack)) || (_isHoldingInMultiTrack && (!flag14 || (!float.IsInfinity(_corridorHoldDistance) && num27 >= _corridorHoldDistance)));
+					if ((flag31 || flag32) && (flag14 || flag17 || flag30 || num27 < 250f || num26 < 250f))
 					{
-						if (!flag19)
+						if (!flag19 && !suppressHoldLock)
 						{
 							SwitchController.Instance.TryLockSwitch(junction3, this, 60f);
 							if (!flag11 && (num27 < 40f || num26 < 40f) && bogie != null)
@@ -4049,7 +4073,7 @@ namespace AITraffic.Driver
 								SwitchController.Instance.RegisterTrainPassing(this, junction3, bogie, railTrack9, 90f);
 							}
 						}
-						else
+						else if (flag19)
 						{
 							SwitchController.Instance.ReleaseSwitch(junction3, this);
 						}
@@ -4062,6 +4086,15 @@ namespace AITraffic.Driver
 				if (num21 > num23 || k >= num22)
 				{
 					break;
+				}
+			}
+			if (anySwitchChanged)
+			{
+				SignalRegistry.CalculateUpcomingSignalBlocks(railTrack, num12, TargetDirection, UpcomingTracks, (_trainCar != null) ? _trainCar.trainset : null, _upcomingSignalBlocks, 3000f);
+				_speedProfileUpdateCooldown = 0f;
+				if (signal5 != null)
+				{
+					SignalRegistry.ClearSignalReserveCooldown(signal5);
 				}
 			}
 			// CRITICAL INVARIANT [AIE-19]: Pre-gate signal5 reservation with !flag33 && _playerYieldWaitTimer <= 0f to prevent same-tick reserve-then-purge storms, and enforce 5s retry cooldown per [AIE-08]
@@ -4435,8 +4468,23 @@ namespace AITraffic.Driver
 					continue;
 				}
 				bool flag = false;
+				float distAlongRoute = float.PositiveInfinity;
 				if (_upcomingTracks != null && _upcomingTracks.Count > 1)
 				{
+					float accumRouteDist = 0f;
+					RailTrack firstTrack = _upcomingTracks[0];
+					if (firstTrack != null && firstTrack.curve != null)
+					{
+						if (_trainCar != null && _trainCar.FrontBogie != null && _trainCar.FrontBogie.track == firstTrack && _trainCar.FrontBogie.traveller != null)
+						{
+							double span0 = _trainCar.FrontBogie.traveller.Span;
+							accumRouteDist = (TargetDirection >= 0f) ? Mathf.Max(0f, firstTrack.curve.length - (float)span0) : Mathf.Max(0f, (float)span0);
+						}
+						else
+						{
+							accumRouteDist = firstTrack.curve.length;
+						}
+					}
 					int num = Math.Min(_upcomingTracks.Count, 64);
 					for (int j = 1; j < num; j++)
 					{
@@ -4445,7 +4493,13 @@ namespace AITraffic.Driver
 						if (SignalRegistry.TryGetSwitchBetweenTracks(_upcomingTracks[j - 1], _upcomingTracks[j], out junction2, out requiredBranch) && junction2 == junction)
 						{
 							flag = true;
+							distAlongRoute = accumRouteDist;
 							break;
+						}
+						RailTrack nextTrk = _upcomingTracks[j];
+						if (nextTrk != null && nextTrk.curve != null)
+						{
+							accumRouteDist += nextTrk.curve.length;
 						}
 					}
 				}
@@ -4461,6 +4515,11 @@ namespace AITraffic.Driver
 				}
 				else
 				{
+					if (_isHoldingInMultiTrack && !float.IsInfinity(_corridorHoldDistance) && distAlongRoute >= _corridorHoldDistance)
+					{
+						SwitchController.Instance.ReleaseSwitch(junction, this);
+						continue;
+					}
 					if (ShouldProtectSwitchLock(junction))
 					{
 						continue;
@@ -4485,7 +4544,7 @@ namespace AITraffic.Driver
 							flag5 = signal2.CurrentAspect.DisallowPassing;
 						}
 					}
-					if ((CurrentSpeedKmh < 1.5f && (flag5 || State == EngineState.StationHold || State == EngineState.TerminusStop)) || flag2 || (flag3 && flag4))
+					if ((CurrentSpeedKmh < 1.5f && (flag5 || State == EngineState.StationHold || State == EngineState.TerminusStop || _isHoldingForCorridor || _isHoldingInMultiTrack)) || flag2 || (flag3 && flag4))
 					{
 						_switchAlignCooldownUntil[junction] = Time.time + 5f;
 						SwitchController.Instance.ReleaseSwitch(junction, this);
