@@ -524,7 +524,7 @@ namespace AITraffic.Workers
         /// LightEngineFlip (zero wagons), in-place RunAround, or bounded ReverseShove (Switchback / Shove-to-Loop)
         /// when the rear exit is open and the forward route exceeds the minimum savings threshold.
         /// </summary>
-        public bool CanAttemptShorterTurnaround(TrainCar leadLoco, RailTrack originTrack, RailPath forwardPath)
+        public bool CanAttemptShorterTurnaround(TrainCar leadLoco, RailTrack originTrack, RailPath forwardPath, bool allowDestinationShove = true)
         {
             if (leadLoco == null || originTrack == null || forwardPath == null || !forwardPath.IsValid || forwardPath.Tracks == null || forwardPath.Tracks.Count < 2)
                 return false;
@@ -551,6 +551,8 @@ namespace AITraffic.Workers
 
             if (!hasAnyWagon)
             {
+                if (allowDestinationShove && forwardPath.TotalDistance > Pathfinder.MinReverseShoveSavingsMeters)
+                    return true;
                 if (forwardPath.TotalDistance <= Pathfinder.MinLightFlipSavingsMeters)
                     return false;
                 var originEdge = RailGraph.Instance.GetEdge(originTrack);
@@ -565,6 +567,9 @@ namespace AITraffic.Workers
                 : Pathfinder.MinReverseShoveSavingsMeters;
             if (forwardPath.TotalDistance <= minThreshold)
                 return false;
+
+            if (allowDestinationShove && forwardPath.TotalDistance > Pathfinder.MinReverseShoveSavingsMeters)
+                return true;
 
             var frontEdge = RailGraph.Instance.GetEdge(consistFrontTrack);
             var rearEdge = RailGraph.Instance.GetEdge(consistRearTrack);
@@ -591,7 +596,8 @@ namespace AITraffic.Workers
             TrainCar leadLoco,
             PathfinderOptions opts,
             ref TurnaroundPlan plan,
-            bool useSyncTightBudget = false)
+            bool useSyncTightBudget = false,
+            bool allowDestinationShove = true)
         {
             if (pathfinder == null || originTrack == null || destTrack == null || leadLoco == null
                 || plan == null || plan.Kind != TurnaroundKind.None || plan.DirectPath == null)
@@ -622,15 +628,49 @@ namespace AITraffic.Workers
             if (!hasAnyWagon)
             {
                 bool forwardOnOrigin = GetPullingForwardOnTrack(leadLoco, originTrack);
+                DestinationReverseShovePlan directLightDs = null;
+                if (allowDestinationShove)
+                {
+                    pathfinder.TryFindDestinationReverseShovePlan(originTrack, forwardOnOrigin, consistTracks, totalLen, destTrack, evalOpts, out directLightDs, useSyncTightBudget ? 4 : 8, plan.DirectPath);
+                }
                 var flipPath = pathfinder.FindPath(originTrack, destTrack, !forwardOnOrigin, evalOpts);
-                if (Pathfinder.ShouldPreferLightFlipOverForward(plan.DirectPath, flipPath))
+                bool hasFlipFwd = Pathfinder.IsPathContiguous(flipPath);
+                DestinationReverseShovePlan flipDs = null;
+                if (allowDestinationShove)
+                {
+                    DestinationReverseShovePlan candFlipDs;
+                    if (pathfinder.TryFindDestinationReverseShovePlan(originTrack, !forwardOnOrigin, consistTracks, totalLen, destTrack, evalOpts, out candFlipDs, useSyncTightBudget ? 4 : 6, hasFlipFwd ? flipPath : null)
+                        && Pathfinder.ShouldPreferDestinationReverseShoveOverForward(hasFlipFwd ? flipPath : null, candFlipDs))
+                    {
+                        flipDs = candFlipDs;
+                        flipPath = candFlipDs.ApproachPath;
+                    }
+                }
+                float baseDist = (directLightDs != null && Pathfinder.ShouldPreferDestinationReverseShoveOverForward(plan.DirectPath, directLightDs))
+                    ? directLightDs.EffectiveTotalDistance
+                    : plan.DirectPath.TotalDistance;
+                float flipEval = (flipDs != null) ? flipDs.EffectiveTotalDistance : (Pathfinder.IsPathContiguous(flipPath) ? flipPath.TotalDistance : float.PositiveInfinity);
+                if (Pathfinder.IsPathContiguous(flipPath) && baseDist - flipEval >= Pathfinder.MinLightFlipSavingsMeters)
                 {
                     plan = new TurnaroundPlan
                     {
                         Kind = TurnaroundKind.LightEngineFlip,
                         OriginTrack = originTrack,
                         PullingForwardOnOrigin = forwardOnOrigin,
-                        DirectPath = flipPath
+                        DirectPath = flipPath,
+                        DestinationReverseShove = flipDs
+                    };
+                    return true;
+                }
+                if (directLightDs != null && Pathfinder.ShouldPreferDestinationReverseShoveOverForward(plan.DirectPath, directLightDs))
+                {
+                    plan = new TurnaroundPlan
+                    {
+                        Kind = TurnaroundKind.None,
+                        OriginTrack = originTrack,
+                        PullingForwardOnOrigin = forwardOnOrigin,
+                        DirectPath = directLightDs.ApproachPath,
+                        DestinationReverseShove = directLightDs
                     };
                     return true;
                 }
@@ -643,25 +683,49 @@ namespace AITraffic.Workers
             if (plan.DirectPath.TotalDistance <= minSavings)
                 return false;
 
+            bool forwardOnOriginWagon = GetPullingForwardOnTrack(leadLoco, originTrack);
+            DestinationReverseShovePlan directDestShove = null;
+            if (allowDestinationShove)
+            {
+                DestinationReverseShovePlan candDirectDs;
+                if (pathfinder.TryFindDestinationReverseShovePlan(
+                    originTrack, forwardOnOriginWagon, consistTracks, totalLen, destTrack, evalOpts, out candDirectDs,
+                    useSyncTightBudget ? 4 : 8, plan.DirectPath)
+                    && Pathfinder.ShouldPreferDestinationReverseShoveOverForward(plan.DirectPath, candDirectDs))
+                {
+                    directDestShove = candDirectDs;
+                }
+            }
+
+            RailPath baselineFwd = (directDestShove != null) ? null : plan.DirectPath;
+            float baselineDist = (directDestShove != null) ? directDestShove.EffectiveTotalDistance : plan.DirectPath.TotalDistance;
+
             HashSet<Junction> fouledSwitches = BuildFouledSwitchesForConsist(consist, consistTracks);
             int maxLoopPairs = useSyncTightBudget ? 2 : 4;
             if (canRunAround)
             {
                 RunAroundPlan raPlan;
-                if (pathfinder.TryFindRunAroundPlan(
-                    consistFrontTrack, consistRearTrack, pullingFwdOnFront, consistTracks, locoSetLen, destTrack, evalOpts,
-                    out raPlan, fouledSwitches, maxLoopPairs, plan.DirectPath)
-                    && Pathfinder.ShouldPreferRunAroundOverForward(plan.DirectPath, raPlan)
+                RunAroundDiagnostics raDiag;
+                DestinationReverseShovePlan raDestShove;
+                if (pathfinder.TryFindRunAroundPlanWithDestinationShove(
+                    consistFrontTrack, consistRearTrack, pullingFwdOnFront, consistTracks, locoSetLen, totalLen, destTrack, evalOpts,
+                    out raPlan, out raDiag, out raDestShove, fouledSwitches, maxLoopPairs, baselineFwd, 0f, allowDestinationShove)
                     && AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, raPlan))
                 {
-                    plan = new TurnaroundPlan
+                    float depDist = (raDestShove != null) ? raDestShove.EffectiveTotalDistance : raPlan.DeparturePath.TotalDistance;
+                    float loopDist = (raPlan.LoopPath != null) ? raPlan.LoopPath.TotalDistance : 0f;
+                    if ((baselineDist - depDist >= Pathfinder.MinRunAroundSavingsMeters) && (depDist + loopDist < baselineDist))
                     {
-                        Kind = TurnaroundKind.RunAround,
-                        OriginTrack = consistFrontTrack,
-                        PullingForwardOnOrigin = pullingFwdOnFront,
-                        RunAround = raPlan
-                    };
-                    return true;
+                        plan = new TurnaroundPlan
+                        {
+                            Kind = TurnaroundKind.RunAround,
+                            OriginTrack = consistFrontTrack,
+                            PullingForwardOnOrigin = pullingFwdOnFront,
+                            RunAround = raPlan,
+                            DestinationReverseShove = raDestShove
+                        };
+                        return true;
+                    }
                 }
             }
 
@@ -670,15 +734,38 @@ namespace AITraffic.Workers
             ReverseShovePlan rsPlan;
             if (pathfinder.TryFindReverseShovePlan(
                 consistFrontTrack, pullingFwdOnFront, consistTracks, totalLen, locoSetLen, canRunAround, destTrack, evalOpts, out rsPlan,
-                maxShoveEvals, maxShoveToLoop, maxLoopPairs, plan.DirectPath)
-                && Pathfinder.ShouldPreferReverseShoveOverForward(plan.DirectPath, rsPlan))
+                maxShoveEvals, maxShoveToLoop, maxLoopPairs, baselineFwd, allowDestinationShove)
+                && Pathfinder.ShouldPreferReverseShoveOverForward(baselineFwd, rsPlan))
+            {
+                float baseDist = (rsPlan.DepartureDestinationShove != null) ? rsPlan.DepartureDestinationShove.EffectiveTotalDistance : rsPlan.ForwardDeparturePath.TotalDistance;
+                float overhead = Mathf.Max(0f, rsPlan.ShoveDistance);
+                if (rsPlan.EndsInRunAround && rsPlan.PostShoveRunAround != null && rsPlan.PostShoveRunAround.LoopPath != null)
+                {
+                    overhead += Mathf.Max(0f, rsPlan.PostShoveRunAround.LoopPath.TotalDistance);
+                }
+                if (baselineDist - (baseDist + overhead) >= Pathfinder.MinReverseShoveSavingsMeters)
+                {
+                    plan = new TurnaroundPlan
+                    {
+                        Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
+                        OriginTrack = consistFrontTrack,
+                        PullingForwardOnOrigin = pullingFwdOnFront,
+                        ReverseShove = rsPlan,
+                        DestinationReverseShove = rsPlan.DepartureDestinationShove
+                    };
+                    return true;
+                }
+            }
+
+            if (directDestShove != null)
             {
                 plan = new TurnaroundPlan
                 {
-                    Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
-                    OriginTrack = consistFrontTrack,
-                    PullingForwardOnOrigin = pullingFwdOnFront,
-                    ReverseShove = rsPlan
+                    Kind = TurnaroundKind.None,
+                    OriginTrack = originTrack,
+                    PullingForwardOnOrigin = forwardOnOriginWagon,
+                    DirectPath = directDestShove.ApproachPath,
+                    DestinationReverseShove = directDestShove
                 };
                 return true;
             }
@@ -695,7 +782,8 @@ namespace AITraffic.Workers
             out TurnaroundPlan plan,
             bool allowFullTurnaroundSearch = true,
             bool skipDirectAndSpur = false,
-            bool useSyncTightBudget = false)
+            bool useSyncTightBudget = false,
+            bool allowDestinationShove = true)
         {
             plan = null;
             if (pathfinder == null || originTrack == null || destTrack == null || leadLoco == null)
@@ -738,23 +826,52 @@ namespace AITraffic.Workers
                     };
                     if (allowFullTurnaroundSearch)
                     {
-                        TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, destTrack, leadLoco, opts, ref plan, useSyncTightBudget);
+                        TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, destTrack, leadLoco, opts, ref plan, useSyncTightBudget, allowDestinationShove);
                     }
                     return true;
                 }
 
-                // 2. Light-engine / MU-only consist (zero wagons): flip direction directly without uncoupling
+                // 2. Light-engine / MU-only consist (zero wagons): flip direction or Destination Reverse Shove
                 if (!hasAnyWagon)
                 {
+                    DestinationReverseShovePlan directLightDs = null;
+                    if (allowDestinationShove)
+                    {
+                        pathfinder.TryFindDestinationReverseShovePlan(originTrack, forwardOnOrigin, consistTracks, totalLen, destTrack, opts, out directLightDs, useSyncTightBudget ? 4 : 8, null);
+                    }
                     var flipPath = pathfinder.FindPath(originTrack, destTrack, !forwardOnOrigin, opts);
-                    if (flipPath != null && flipPath.IsValid && flipPath.Tracks != null && flipPath.Tracks.Count >= 2)
+                    bool hasFlipFwd = Pathfinder.IsPathContiguous(flipPath);
+                    DestinationReverseShovePlan flipDs = null;
+                    if (allowDestinationShove)
+                    {
+                        DestinationReverseShovePlan candFlipDs;
+                        if (pathfinder.TryFindDestinationReverseShovePlan(originTrack, !forwardOnOrigin, consistTracks, totalLen, destTrack, opts, out candFlipDs, useSyncTightBudget ? 4 : 6, hasFlipFwd ? flipPath : null)
+                            && Pathfinder.ShouldPreferDestinationReverseShoveOverForward(hasFlipFwd ? flipPath : null, candFlipDs))
+                        {
+                            flipDs = candFlipDs;
+                            flipPath = candFlipDs.ApproachPath;
+                        }
+                    }
+                    if (directLightDs != null)
+                    {
+                        float flipEval = (flipDs != null) ? flipDs.EffectiveTotalDistance : (Pathfinder.IsPathContiguous(flipPath) ? flipPath.TotalDistance : float.PositiveInfinity);
+                        if (Pathfinder.IsPathContiguous(flipPath) && directLightDs.EffectiveTotalDistance - flipEval >= Pathfinder.MinLightFlipSavingsMeters)
+                        {
+                            plan = new TurnaroundPlan { Kind = TurnaroundKind.LightEngineFlip, OriginTrack = originTrack, PullingForwardOnOrigin = forwardOnOrigin, DirectPath = flipPath, DestinationReverseShove = flipDs };
+                            return true;
+                        }
+                        plan = new TurnaroundPlan { Kind = TurnaroundKind.None, OriginTrack = originTrack, PullingForwardOnOrigin = forwardOnOrigin, DirectPath = directLightDs.ApproachPath, DestinationReverseShove = directLightDs };
+                        return true;
+                    }
+                    if (Pathfinder.IsPathContiguous(flipPath) && flipPath.Tracks != null && flipPath.Tracks.Count >= 2)
                     {
                         plan = new TurnaroundPlan
                         {
                             Kind = TurnaroundKind.LightEngineFlip,
                             OriginTrack = originTrack,
                             PullingForwardOnOrigin = forwardOnOrigin,
-                            DirectPath = flipPath
+                            DirectPath = flipPath,
+                            DestinationReverseShove = flipDs
                         };
                         return true;
                     }
@@ -801,21 +918,36 @@ namespace AITraffic.Workers
             int maxShoveEvals = useSyncTightBudget ? 3 : 6;
             int maxShoveToLoop = useSyncTightBudget ? 2 : 3;
 
-            // 4. Primary Choice: Locomotive Run-Around via Clear Parallel Loop
+            DestinationReverseShovePlan directDestShoveFallback = null;
+            if (allowDestinationShove)
+            {
+                pathfinder.TryFindDestinationReverseShovePlan(originTrack, forwardOnOrigin, consistTracks, totalLen, destTrack, opts, out directDestShoveFallback, useSyncTightBudget ? 4 : 8, null);
+            }
+            float syncBaselineDist = (directDestShoveFallback != null) ? directDestShoveFallback.EffectiveTotalDistance : float.PositiveInfinity;
+
+            // 4. Primary Choice: Locomotive Run-Around via Clear Parallel Loop (with optional Destination Reverse Shove)
             if (canRunAround)
             {
                 RunAroundPlan raPlan;
-                if (pathfinder.TryFindRunAroundPlan(
-                    consistFrontTrack, consistRearTrack, pullingFwdOnFront, consistTracks, locoSetLen, destTrack, opts, out raPlan, fouledSwitches, maxLoopPairs))
+                RunAroundDiagnostics raDiag;
+                DestinationReverseShovePlan raDestShove;
+                if (pathfinder.TryFindRunAroundPlanWithDestinationShove(
+                    consistFrontTrack, consistRearTrack, pullingFwdOnFront, consistTracks, locoSetLen, totalLen, destTrack, opts,
+                    out raPlan, out raDiag, out raDestShove, fouledSwitches, maxLoopPairs, null, 0f, allowDestinationShove))
                 {
-                    if (AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, raPlan))
+                    float depDist = (raDestShove != null) ? raDestShove.EffectiveTotalDistance : raPlan.DeparturePath.TotalDistance;
+                    float loopDist = (raPlan.LoopPath != null) ? raPlan.LoopPath.TotalDistance : 0f;
+                    bool beatsFallback = float.IsInfinity(syncBaselineDist)
+                        || ((syncBaselineDist - depDist >= Pathfinder.MinRunAroundSavingsMeters) && (depDist + loopDist < syncBaselineDist));
+                    if (beatsFallback && AIEngineer.AreConsistBogiesClearOfRunAroundSwitches(consist, raPlan))
                     {
                         plan = new TurnaroundPlan
                         {
                             Kind = TurnaroundKind.RunAround,
                             OriginTrack = consistFrontTrack,
                             PullingForwardOnOrigin = pullingFwdOnFront,
-                            RunAround = raPlan
+                            RunAround = raPlan,
+                            DestinationReverseShove = raDestShove
                         };
                         return true;
                     }
@@ -826,14 +958,37 @@ namespace AITraffic.Workers
             ReverseShovePlan rsPlan;
             if (pathfinder.TryFindReverseShovePlan(
                 consistFrontTrack, pullingFwdOnFront, consistTracks, totalLen, locoSetLen, canRunAround, destTrack, opts, out rsPlan,
-                maxShoveEvals, maxShoveToLoop, maxLoopPairs))
+                maxShoveEvals, maxShoveToLoop, maxLoopPairs, null, allowDestinationShove))
+            {
+                float baseDist = (rsPlan.DepartureDestinationShove != null) ? rsPlan.DepartureDestinationShove.EffectiveTotalDistance : rsPlan.ForwardDeparturePath.TotalDistance;
+                float overhead = Mathf.Max(0f, rsPlan.ShoveDistance);
+                if (rsPlan.EndsInRunAround && rsPlan.PostShoveRunAround != null && rsPlan.PostShoveRunAround.LoopPath != null)
+                {
+                    overhead += Mathf.Max(0f, rsPlan.PostShoveRunAround.LoopPath.TotalDistance);
+                }
+                if (float.IsInfinity(syncBaselineDist) || (syncBaselineDist - (baseDist + overhead) >= Pathfinder.MinReverseShoveSavingsMeters))
+                {
+                    plan = new TurnaroundPlan
+                    {
+                        Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
+                        OriginTrack = consistFrontTrack,
+                        PullingForwardOnOrigin = pullingFwdOnFront,
+                        ReverseShove = rsPlan,
+                        DestinationReverseShove = rsPlan.DepartureDestinationShove
+                    };
+                    return true;
+                }
+            }
+
+            if (directDestShoveFallback != null)
             {
                 plan = new TurnaroundPlan
                 {
-                    Kind = rsPlan.EndsInRunAround ? TurnaroundKind.ReverseShoveToLoop : TurnaroundKind.ReverseShoveSwitchback,
-                    OriginTrack = consistFrontTrack,
-                    PullingForwardOnOrigin = pullingFwdOnFront,
-                    ReverseShove = rsPlan
+                    Kind = TurnaroundKind.None,
+                    OriginTrack = originTrack,
+                    PullingForwardOnOrigin = forwardOnOrigin,
+                    DirectPath = directDestShoveFallback.ApproachPath,
+                    DestinationReverseShove = directDestShoveFallback
                 };
                 return true;
             }
@@ -958,8 +1113,29 @@ namespace AITraffic.Workers
             RailPath effPath = plan.EffectiveDeparturePath;
             if (effPath == null || !effPath.IsValid || effPath.Tracks == null || effPath.Tracks.Count < 2)
                 return false;
-            if (effPath.Tracks[effPath.Tracks.Count - 1] != destTrack)
+            if (plan.DestinationReverseShove != null)
+            {
+                var ds = plan.DestinationReverseShove;
+                if (ds.DestTrack != destTrack || ds.PullPastSwitch == null || ds.PullPastStemTrack == null || ds.DestEntrySwitch == null)
+                    return false;
+                if (!Pathfinder.IsPathContiguous(ds.ApproachPath) || !Pathfinder.IsPathContiguous(ds.ShovePath))
+                    return false;
+                if (ds.ShovePath.Tracks[ds.ShovePath.Tracks.Count - 1] != destTrack)
+                    return false;
+                if (destTrack.curve == null || destTrack.curve.length < Mathf.Max(26f, totalLength + Pathfinder.MinDestShoveTrackClearanceMarginMeters))
+                    return false;
+                RailTrack expectedApproachEnd = ds.ApproachPath.Tracks[ds.ApproachPath.Tracks.Count - 1];
+                if (effPath.Tracks[effPath.Tracks.Count - 1] != expectedApproachEnd)
+                    return false;
+                if (IsTrackOccupiedForTurnaroundValidation(destTrack, leadLoco))
+                    return false;
+                if (!IsTurnaroundSubPathClear(ds.ShovePath, leadLoco, allowTransientReservedOnly: true))
+                    return false;
+            }
+            else if (effPath.Tracks[effPath.Tracks.Count - 1] != destTrack)
+            {
                 return false;
+            }
 
             RailTrack consistFrontTrack, consistRearTrack;
             bool pullingFwdOnFront;
@@ -1064,7 +1240,8 @@ namespace AITraffic.Workers
             RailTrack destTrack,
             PathfinderOptions baseOptions,
             bool allowOriginRunAround = true,
-            RailPath existingForwardPath = null)
+            RailPath existingForwardPath = null,
+            bool allowDestinationShove = true)
         {
             if (leadLoco == null || originTrack == null || destTrack == null)
                 return System.Threading.Tasks.Task.FromResult<TurnaroundPlan>(null);
@@ -1101,26 +1278,33 @@ namespace AITraffic.Workers
                 allowOriginRunAround,
                 existingForwardPath,
                 originTrack,
-                forwardOnOrigin);
+                forwardOnOrigin,
+                allowDestinationShove);
         }
 
         public static string GetTurnaroundPreviewLabel(TurnaroundPlan plan)
         {
             if (plan == null) return string.Empty;
+            string originLabel = string.Empty;
             switch (plan.Kind)
             {
-                case TurnaroundKind.LightEngineFlip: return "LIGHT FLIP";
-                case TurnaroundKind.SpurEscape: return "SPUR ESCAPE";
-                case TurnaroundKind.RunAround: return "RUN-AROUND";
-                case TurnaroundKind.ReverseShoveSwitchback: return "REV SHOVE <=15";
-                case TurnaroundKind.ReverseShoveToLoop: return "SHOVE -> LOOP";
-                default: return string.Empty;
+                case TurnaroundKind.LightEngineFlip: originLabel = "LIGHT FLIP"; break;
+                case TurnaroundKind.SpurEscape: originLabel = "SPUR ESCAPE"; break;
+                case TurnaroundKind.RunAround: originLabel = "RUN-AROUND"; break;
+                case TurnaroundKind.ReverseShoveSwitchback: originLabel = "REV SHOVE <=15"; break;
+                case TurnaroundKind.ReverseShoveToLoop: originLabel = "SHOVE -> LOOP"; break;
             }
+            if (plan.DestinationReverseShove != null)
+            {
+                return string.IsNullOrEmpty(originLabel) ? "DEST SHOVE" : (originLabel + " + D.SHOVE");
+            }
+            return originLabel;
         }
 
         private static bool ApplyTurnaroundPlanToEngineer(AIEngineer engineer, TurnaroundPlan plan, float pullingReverser)
         {
             if (engineer == null) return false;
+            engineer.SetDestinationReverseShovePlan(plan != null ? plan.DestinationReverseShove : null);
             if (plan == null || plan.Kind == TurnaroundKind.None)
             {
                 engineer.SetLockedPullingReverser(pullingReverser);
@@ -1351,12 +1535,12 @@ namespace AITraffic.Workers
                         TurnaroundPlan candPlan;
                         if (leadLoco != null)
                         {
-                            if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, out candPlan, allowFullTurnaroundSearch: false)
+                            if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, out candPlan, allowFullTurnaroundSearch: false, skipDirectAndSpur: false, useSyncTightBudget: false, allowDestinationShove: !requireDoubleEnded)
                                 && candPlan != null && candPlan.EffectiveDeparturePath != null && candPlan.EffectiveDeparturePath.IsValid)
                             {
                                 if (allowSyncTurnaroundFallback && candPlan.Kind == TurnaroundKind.None)
                                 {
-                                    TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, ref candPlan, useSyncTightBudget: true);
+                                    TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, ref candPlan, useSyncTightBudget: true, allowDestinationShove: !requireDoubleEnded);
                                 }
                                 bestCandidate = track;
                                 resolvedPlan = candPlan;
@@ -1406,12 +1590,12 @@ namespace AITraffic.Workers
                             TurnaroundPlan candPlan;
                             if (leadLoco != null)
                             {
-                                if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, out candPlan, allowFullTurnaroundSearch: false)
+                                if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, out candPlan, allowFullTurnaroundSearch: false, skipDirectAndSpur: false, useSyncTightBudget: false, allowDestinationShove: !requireDoubleEnded)
                                     && candPlan != null && candPlan.EffectiveDeparturePath != null && candPlan.EffectiveDeparturePath.IsValid)
                                 {
                                     if (allowSyncTurnaroundFallback && candPlan.Kind == TurnaroundKind.None)
                                     {
-                                        TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, ref candPlan, useSyncTightBudget: true);
+                                        TryUpgradeForwardPlanWithShorterTurnaround(pathfinder, originTrack, track, leadLoco, pathOptions, ref candPlan, useSyncTightBudget: true, allowDestinationShove: !requireDoubleEnded);
                                     }
                                     bestCandidate = track;
                                     resolvedPlan = candPlan;
@@ -1442,7 +1626,7 @@ namespace AITraffic.Workers
                     RailTrack candTrack = turnaroundCandidates[tc];
                     TurnaroundPlan fallbackPlan;
                     if (FindWorkerRouteWithTurnaround(pathfinder, originTrack, candTrack, leadLoco, pathOptions, out fallbackPlan,
-                        allowFullTurnaroundSearch: true, skipDirectAndSpur: true, useSyncTightBudget: true)
+                        allowFullTurnaroundSearch: true, skipDirectAndSpur: true, useSyncTightBudget: true, allowDestinationShove: !requireDoubleEnded)
                         && fallbackPlan != null && fallbackPlan.EffectiveDeparturePath != null && fallbackPlan.EffectiveDeparturePath.IsValid)
                     {
                         bestCandidate = candTrack;
@@ -2074,13 +2258,14 @@ namespace AITraffic.Workers
                 RailPath legPath;
                 if (i == 0)
                 {
-                    if (IsPrecomputedTurnaroundPlanValid(precomputedFirstLegPlan, leadLoco, currentLegOriginTrack, legDestTrack, consist, totalLength))
+                    bool precomputedAllowed = !(isIntermediateSetOut && precomputedFirstLegPlan != null && precomputedFirstLegPlan.DestinationReverseShove != null);
+                    if (precomputedAllowed && IsPrecomputedTurnaroundPlanValid(precomputedFirstLegPlan, leadLoco, currentLegOriginTrack, legDestTrack, consist, totalLength))
                     {
                         firstTurnaroundPlan = precomputedFirstLegPlan;
                     }
                     else
                     {
-                        if (!FindWorkerRouteWithTurnaround(pathfinder, currentLegOriginTrack, legDestTrack, leadLoco, pathOptions, out firstTurnaroundPlan, true) && isAuto)
+                        if (!FindWorkerRouteWithTurnaround(pathfinder, currentLegOriginTrack, legDestTrack, leadLoco, pathOptions, out firstTurnaroundPlan, true, false, false, !isIntermediateSetOut) && isAuto)
                         {
                             TurnaroundPlan fallbackAutoPlan;
                             RailTrack fallbackTrack = SelectBestArrivalTrack(req.DestinationStation, projectedLength, currentLegOriginTrack, leadLoco, out fallbackAutoPlan, true, isIntermediateSetOut);
@@ -2102,8 +2287,30 @@ namespace AITraffic.Workers
                 }
                 else
                 {
-                    legPath = pathfinder.FindPath(currentLegOriginTrack, legDestTrack, true, pathOptions)
-                              ?? pathfinder.FindPath(currentLegOriginTrack, legDestTrack, false, pathOptions);
+                    var legFwdPath = pathfinder.FindPath(currentLegOriginTrack, legDestTrack, true, pathOptions)
+                                  ?? pathfinder.FindPath(currentLegOriginTrack, legDestTrack, false, pathOptions);
+                    legPath = legFwdPath;
+                    if (!isIntermediateSetOut)
+                    {
+                        DestinationReverseShovePlan bestDsLeg = null;
+                        DestinationReverseShovePlan dsFwd;
+                        if (pathfinder.TryFindDestinationReverseShovePlan(currentLegOriginTrack, true, null, projectedLength, legDestTrack, pathOptions, out dsFwd, 6, legFwdPath)
+                            && Pathfinder.ShouldPreferDestinationReverseShoveOverForward(legFwdPath, dsFwd))
+                        {
+                            bestDsLeg = dsFwd;
+                        }
+                        DestinationReverseShovePlan dsRev;
+                        if (pathfinder.TryFindDestinationReverseShovePlan(currentLegOriginTrack, false, null, projectedLength, legDestTrack, pathOptions, out dsRev, 6, legFwdPath)
+                            && Pathfinder.ShouldPreferDestinationReverseShoveOverForward(legFwdPath, dsRev))
+                        {
+                            if (bestDsLeg == null || dsRev.EffectiveTotalDistance < bestDsLeg.EffectiveTotalDistance)
+                                bestDsLeg = dsRev;
+                        }
+                        if (bestDsLeg != null)
+                        {
+                            legPath = bestDsLeg.ApproachPath;
+                        }
+                    }
                 }
 
                 if (legPath == null || !legPath.IsValid || legPath.Tracks == null || legPath.Tracks.Count < 2)
@@ -3153,7 +3360,8 @@ namespace AITraffic.Workers
                 && path.Tracks[path.Tracks.Count - 1] == target;
             if (pathOk)
             {
-                if (!task.AdvanceSpurPhase && CanAttemptShorterTurnaround(task.LeadLocomotive, task.AdvanceOriginTrack, path))
+                bool allowDestShove = !(task.CurrentLegIndex + 1 < task.Legs.Count - 1 && nextLeg.SetOutCutCount > 0);
+                if (!task.AdvanceSpurPhase && CanAttemptShorterTurnaround(task.LeadLocomotive, task.AdvanceOriginTrack, path, allowDestShove))
                 {
                     task.AdvancePendingForwardPath = path;
                     LaunchIntermediateTurnaroundSearch(task, true, path);
@@ -3267,8 +3475,13 @@ namespace AITraffic.Workers
                 MaxSearchDistance = 5000000f
             };
 
+            bool allowLegDestShove = true;
+            if (task.Legs != null && task.AdvanceLegIndex >= 0 && task.AdvanceLegIndex < task.Legs.Count - 1)
+            {
+                allowLegDestShove = (task.Legs[task.AdvanceLegIndex].SetOutCutCount <= 0);
+            }
             task.AdvanceTurnaroundTask = BeginAsyncWorkerTurnaroundSearch(
-                task.LeadLocomotive, task.AdvanceOriginTrack, target, options, allowOriginRunAround, existingForwardPath);
+                task.LeadLocomotive, task.AdvanceOriginTrack, target, options, allowOriginRunAround, existingForwardPath, allowLegDestShove);
         }
 
         private bool CompleteIntermediateTurnaroundSearch(HaulTask task, int nextIdx, ItineraryLeg nextLeg, out bool isPending)
@@ -3326,8 +3539,11 @@ namespace AITraffic.Workers
             }
 
             RailPath effPath = (plan != null) ? plan.EffectiveDeparturePath : null;
+            bool destMatchOk = (plan != null && plan.DestinationReverseShove != null)
+                ? (plan.DestinationReverseShove.DestTrack == target && Pathfinder.IsPathContiguous(plan.DestinationReverseShove.ShovePath))
+                : (effPath != null && effPath.Tracks != null && effPath.Tracks.Count >= 2 && effPath.Tracks[effPath.Tracks.Count - 1] == target);
             bool planOk = plan != null && effPath != null && effPath.IsValid && effPath.Tracks != null && effPath.Tracks.Count >= 2
-                && effPath.Tracks[effPath.Tracks.Count - 1] == target;
+                && destMatchOk;
             bool hasValidPendingFwd = (pendingFwd != null && pendingFwd.IsValid && pendingFwd.Tracks != null && pendingFwd.Tracks.Count >= 2
                 && pendingFwd.Tracks[pendingFwd.Tracks.Count - 1] == target);
 

@@ -94,6 +94,14 @@ namespace AITraffic.Driver
 			AligningAndResuming
 		}
 
+		// CRITICAL INVARIANT [WRK-18]: Destination Reverse Shove arrival protocol state machine
+		public enum DestinationShoveStage
+		{
+			None,
+			HaltingForShove,
+			ShovingToDestination
+		}
+
 		// CRITICAL INVARIANT [WRK-14]: Package 6 3-stage Intermediate Consist Set-Out state machine
 		public enum SetOutStage
 		{
@@ -387,6 +395,22 @@ namespace AITraffic.Driver
 		private bool _reverseShoveReachedStem = false;
 
 		private int _reverseShovePathIndex = 0;
+
+		private DestinationShoveStage _destinationShoveStage = DestinationShoveStage.None;
+
+		private DestinationReverseShovePlan _destinationShovePlan = null;
+
+		private float _destinationShoveTimer = 0f;
+
+		private float _destinationShoveBlockedTimer = 0f;
+
+		private float _destinationShoveStallTimer = 0f;
+
+		private Vector3 _destinationShoveLastProgressPos = Vector3.zero;
+
+		private int _destinationShovePathIndex = 0;
+
+		private float _destinationShovePullingReverser = 1f;
 
 		private readonly Dictionary<Junction, float> _turnaroundSwitchCooldowns = new Dictionary<Junction, float>();
 
@@ -1288,13 +1312,16 @@ namespace AITraffic.Driver
 				return _yieldReverseStage == YieldReverseStage.ReversingToPassingLoop
 					|| _yieldReverseStage == YieldReverseStage.DuckingIntoPassingLoop
 					|| _offRouteRecoveryStage == OffRouteRecoveryStage.ReversingBehindSwitch
-					|| _reverseShoveStage == ReverseShoveStage.ShovingToTurnaround;
+					|| _reverseShoveStage == ReverseShoveStage.ShovingToTurnaround
+					|| _destinationShoveStage == DestinationShoveStage.ShovingToDestination;
 			}
 		}
 
 		public RunAroundStage CurrentRunAroundStage { get { return _runAroundStage; } }
 
 		public ReverseShoveStage CurrentReverseShoveStage { get { return _reverseShoveStage; } }
+
+		public DestinationShoveStage CurrentDestinationShoveStage { get { return _destinationShoveStage; } }
 
 		public bool IsRunAroundActive { get { return _runAroundStage != RunAroundStage.None; } }
 
@@ -1303,7 +1330,11 @@ namespace AITraffic.Driver
 
 		public bool IsReverseShoveActive { get { return _reverseShoveStage != ReverseShoveStage.None; } }
 
-		public bool IsTurnaroundActive { get { return _runAroundStage != RunAroundStage.None || _reverseShoveStage != ReverseShoveStage.None; } }
+		public bool IsDestinationShoveActive { get { return _destinationShoveStage != DestinationShoveStage.None; } }
+
+		public bool HasPendingDestinationShovePlan { get { return _destinationShovePlan != null; } }
+
+		public bool IsTurnaroundActive { get { return _runAroundStage != RunAroundStage.None || _reverseShoveStage != ReverseShoveStage.None || _destinationShoveStage != DestinationShoveStage.None; } }
 
 		public IReadOnlyList<TrainCar> RunAroundParkedCars { get { return _runAroundParkedCars; } }
 
@@ -1348,6 +1379,14 @@ namespace AITraffic.Driver
 						case ReverseShoveStage.HaltingForShove: return "SHOVE: PREPARING";
 						case ReverseShoveStage.ShovingToTurnaround: return "SHOVING <=15 KM/H";
 						case ReverseShoveStage.AligningAndResuming: return "SHOVE: REALIGNING";
+					}
+				}
+				if (_destinationShoveStage != DestinationShoveStage.None)
+				{
+					switch (_destinationShoveStage)
+					{
+						case DestinationShoveStage.HaltingForShove: return "DEST SHOVE: PREPARING";
+						case DestinationShoveStage.ShovingToDestination: return "DEST SHOVE <=15 KM/H";
 					}
 				}
 				return string.Empty;
@@ -1902,6 +1941,7 @@ namespace AITraffic.Driver
 			RailTrack actualOriginTrack = null)
 		{
 			ClearTurnaroundState();
+			ClearDestinationShoveState();
 			ClearSetOutState();
 			CurrentPath = nextPath;
 			CurrentPathTrackIndex = 0;
@@ -1985,6 +2025,7 @@ namespace AITraffic.Driver
 			{
 				SetLockedPullingReverser(pullingReverser);
 			}
+			SetDestinationReverseShovePlan(turnaroundPlan != null ? turnaroundPlan.DestinationReverseShove : null);
 
 			if (_dm3Controller != null && _dm3Controller.IsDM3)
 			{
@@ -2296,6 +2337,10 @@ namespace AITraffic.Driver
 					else if (_reverseShoveStage != ReverseShoveStage.None)
 					{
 						UpdateReverseShoveProtocol(deltaTime);
+					}
+					else if (_destinationShoveStage != DestinationShoveStage.None)
+					{
+						UpdateDestinationReverseShoveProtocol(deltaTime);
 					}
 					// Post-protocol safety gate: dead engine or overheat ([AIE-24]) must never release holding brakes during turnaround
 					if (IsTurnaroundActive && (!IsEngineRunning() || _isOverheated))
@@ -2840,6 +2885,32 @@ namespace AITraffic.Driver
 			if (!IsStationDestination && !IsTerminusDestination)
 			{
 				return 0f;
+			}
+			// CRITICAL INVARIANT [WRK-18]: While pulling forward past PullPastSwitch for a Destination Reverse Shove,
+			// place the stop line at PullPastClearanceMeters (+ leading MU overhang) past PullPastSwitch rather than
+			// running to the far end of a long mainline/headshunt block.
+			if (_destinationShovePlan != null && _destinationShoveStage == DestinationShoveStage.None
+				&& CurrentPath != null && CurrentPath.Tracks != null && _destinationShovePlan.PullPastStemTrack != null)
+			{
+				int stemIdx = CurrentPath.Tracks.LastIndexOf(_destinationShovePlan.PullPastStemTrack);
+				if (stemIdx >= 0)
+				{
+					float pullPastChainLen = 0f;
+					for (int i = stemIdx; i < CurrentPath.Tracks.Count; i++)
+					{
+						RailTrack trk = CurrentPath.Tracks[i];
+						if (trk != null && trk.curve != null)
+						{
+							pullPastChainLen += trk.curve.length;
+						}
+					}
+					bool endsInDeadEnd = (CurrentPath.Nodes != null && CurrentPath.Nodes.Count > 0
+						&& CurrentPath.Nodes[CurrentPath.Nodes.Count - 1] != null
+						&& CurrentPath.Nodes[CurrentPath.Nodes.Count - 1].IsDeadEnd);
+					float maxSafePullPast = endsInDeadEnd ? Mathf.Max(26f, pullPastChainLen - 10f) : pullPastChainLen;
+					float desiredPastSwitch = Mathf.Min(_destinationShovePlan.PullPastClearanceMeters + GetLeadingMUOverhangMeters(), maxSafePullPast);
+					return Mathf.Max(0f, pullPastChainLen - desiredPastSwitch);
+				}
 			}
 			RailTrack destTrack;
 			bool destForward;
@@ -9487,6 +9558,16 @@ namespace AITraffic.Driver
 			bool arrivedWithEntryOverhang = false;
 			if ((IsStationDestination || IsTerminusDestination) && CurrentSpeedKmh < 0.5f && StationaryTimer >= 2f)
 			{
+				// If Co-Pilot manually pushed onto the final Destination Reverse Shove track and parked cleanly, finalize arrival.
+				if (State == EngineState.CoPilotStandby && _destinationShovePlan != null && _destinationShoveStage == DestinationShoveStage.None
+					&& IsDestinationShoveConsistParkedCleanly(_destinationShovePlan.DestTrack, _destinationShovePlan.DestEntrySwitch))
+				{
+					ClearDestinationShoveState();
+					HasArrivedAtDestination = true;
+					EnterTerminusStop();
+					return;
+				}
+
 				RailTrack resolvedDestTrack;
 				bool destForward;
 				bool isTwoOpenSides;
@@ -9498,30 +9579,64 @@ namespace AITraffic.Driver
 				float effDistToDest = Mathf.Max(0f, DistanceToDestination - GetLeadingMUOverhangMeters());
 				if (effDistToDest <= 6f)
 				{
-					flag2 = true;
-					if (flag && resolvedDestTrack != null && !IsConsistClearOnDestinationTrack(resolvedDestTrack, destForward, isTwoOpenSides))
+					if (_destinationShovePlan != null && _destinationShoveStage == DestinationShoveStage.None)
 					{
-						arrivedWithEntryOverhang = true;
+						if (IsDestinationShovePullPastClear())
+						{
+							flag2 = true;
+						}
+						else if (State != EngineState.CoPilotStandby && DistanceToObstacle > 12f)
+						{
+							TargetSpeedKmh = Mathf.Max(TargetSpeedKmh, 5f);
+						}
+					}
+					else
+					{
+						flag2 = true;
+						if (flag && resolvedDestTrack != null && !IsConsistClearOnDestinationTrack(resolvedDestTrack, destForward, isTwoOpenSides))
+						{
+							arrivedWithEntryOverhang = true;
+						}
 					}
 				}
 				else if (flag)
 				{
 					bool flag3 = DistanceToObstacle < 12f;
 					bool flag4 = effDistToDest <= 12f;
-					bool flag5 = IsConsistClearOnDestinationTrack(resolvedDestTrack, destForward, isTwoOpenSides);
+					bool flag5 = (_destinationShovePlan != null && _destinationShoveStage == DestinationShoveStage.None)
+						? IsDestinationShovePullPastClear()
+						: IsConsistClearOnDestinationTrack(resolvedDestTrack, destForward, isTwoOpenSides);
 					if (!flag5 && !flag3 && effDistToDest > 6f)
 					{
 						TargetSpeedKmh = Mathf.Max(TargetSpeedKmh, 5f);
 					}
 					if (effDistToDest <= 6f || (flag3 && CurrentSpeedKmh < 1.5f) || (flag4 && flag5))
 					{
-						flag2 = true;
-						if (!flag5)
+						if (_destinationShovePlan != null && _destinationShoveStage == DestinationShoveStage.None)
 						{
-							arrivedWithEntryOverhang = true;
+							if (IsDestinationShovePullPastClear())
+							{
+								flag2 = true;
+							}
+						}
+						else
+						{
+							flag2 = true;
+							if (!flag5)
+							{
+								arrivedWithEntryOverhang = true;
+							}
 						}
 					}
 				}
+			}
+			if (flag2 && _destinationShovePlan != null && _destinationShoveStage == DestinationShoveStage.None)
+			{
+				if (State != EngineState.CoPilotStandby)
+				{
+					InitiateDestinationReverseShove();
+				}
+				return;
 			}
 			if (flag2)
 			{
@@ -10340,6 +10455,7 @@ namespace AITraffic.Driver
 			_yieldReverseStage = YieldReverseStage.None;
 			_yieldReverseTimer = 0f;
 			ClearYieldReversePlanState();
+			ClearDestinationShoveState();
 			_isHoldingForCorridor = false;
 			_isHoldingInMultiTrack = false;
 			_corridorHoldReason = null;
@@ -11811,12 +11927,18 @@ namespace AITraffic.Driver
 				{
 					return;
 				}
-				RailTrack railTrack = CurrentPath.Tracks[CurrentPath.Tracks.Count - 1];
-				if (railTrack == null || CurrentPathTrackIndex >= CurrentPath.Tracks.Count - 1)
+				bool hasDestShove = (_destinationShovePlan != null && _destinationShoveStage == DestinationShoveStage.None && _destinationShovePlan.DestTrack != null);
+				RailTrack railTrack = hasDestShove ? _destinationShovePlan.DestTrack : CurrentPath.Tracks[CurrentPath.Tracks.Count - 1];
+				int commitIdx = hasDestShove && _destinationShovePlan.PullPastStemTrack != null
+					? CurrentPath.Tracks.LastIndexOf(_destinationShovePlan.PullPastStemTrack)
+					: (CurrentPath.Tracks.Count - 1);
+				if (commitIdx < 0) commitIdx = CurrentPath.Tracks.Count - 1;
+				if (railTrack == null || CurrentPathTrackIndex >= commitIdx)
 				{
 					ClearWorkerApproachStaging();
 					return;
 				}
+				bool isReceivingBlocked = hasDestShove ? IsDestinationShoveReceivingBlocked() : IsWorkerStagingTrackBlocked(railTrack);
 				if (!_isWorkerApproachStaging)
 				{
 					_workerApproachAuditTimer -= dt;
@@ -11825,7 +11947,7 @@ namespace AITraffic.Driver
 						return;
 					}
 					_workerApproachAuditTimer = 1f;
-					if (!IsWorkerStagingTrackBlocked(railTrack) || !WorkerManager.TryGetWorkerApproachContext(this, out var station, out var isAutoSelectedTrack))
+					if (!isReceivingBlocked || !WorkerManager.TryGetWorkerApproachContext(this, out var station, out var isAutoSelectedTrack))
 					{
 						return;
 					}
@@ -11855,7 +11977,7 @@ namespace AITraffic.Driver
 					if (_workerApproachAuditTimer <= 0f)
 					{
 						_workerApproachAuditTimer = 1f;
-						if (!IsWorkerStagingTrackBlocked(railTrack))
+						if (!(hasDestShove ? IsDestinationShoveReceivingBlocked() : IsWorkerStagingTrackBlocked(railTrack)))
 						{
 							ClearWorkerApproachStaging();
 							return;
@@ -11888,7 +12010,7 @@ namespace AITraffic.Driver
 					return;
 				}
 				_approachStagingPollTimer = 15f;
-				if (!IsWorkerStagingTrackBlocked(railTrack))
+				if (!(hasDestShove ? IsDestinationShoveReceivingBlocked() : IsWorkerStagingTrackBlocked(railTrack)))
 				{
 					WorkerManager.SetWorkerTaskStatusMessage(this, $"En route to {text}");
 					if (WorkerManager.Instance != null)
@@ -12124,6 +12246,7 @@ namespace AITraffic.Driver
 					{
 						_upcomingTracks.Add(CurrentPath.Tracks[j]);
 					}
+					ClearDestinationShoveState();
 					DestinationTrackName = railTrack2.name;
 					DistanceToDestination = path.TotalDistance;
 					ClearWorkerApproachStaging();
@@ -12242,6 +12365,7 @@ namespace AITraffic.Driver
 				}
 			}
 
+			ClearDestinationShoveState();
 			DestinationTrackName = newDestTrack.name;
 			DistanceToDestination = (remainingDist > 0f) ? remainingDist : newPath.TotalDistance;
 			ClearWorkerApproachStaging();
@@ -12726,6 +12850,15 @@ namespace AITraffic.Driver
 				activeSub = _reverseShovePlan.ShovePath;
 				startIdx = _reverseShovePathIndex;
 			}
+			else if (_destinationShoveStage != DestinationShoveStage.None && _destinationShovePlan != null)
+			{
+				if (_destinationShoveStage == DestinationShoveStage.HaltingForShove)
+					return false;
+				if (junction == _destinationShovePlan.PullPastSwitch || junction == _destinationShovePlan.DestEntrySwitch)
+					return true;
+				activeSub = _destinationShovePlan.ShovePath;
+				startIdx = _destinationShovePathIndex;
+			}
 
 			if (activeSub != null && activeSub.Tracks != null && activeSub.Tracks.Count >= 2)
 			{
@@ -12898,6 +13031,7 @@ namespace AITraffic.Driver
 				}
 			}
 			ClearTurnaroundState();
+			ClearDestinationShoveState();
 			if (SwitchController.Instance != null)
 			{
 				SwitchController.Instance.ReleaseAllLocksFor(this);
@@ -12933,6 +13067,23 @@ namespace AITraffic.Driver
 			_reverseShoveReachedStem = false;
 			_reverseShovePathIndex = 0;
 			_turnaroundSwitchCooldowns.Clear();
+		}
+
+		private void ClearDestinationShoveState()
+		{
+			_destinationShoveStage = DestinationShoveStage.None;
+			_destinationShovePlan = null;
+			_destinationShoveTimer = 0f;
+			_destinationShoveBlockedTimer = 0f;
+			_destinationShoveStallTimer = 0f;
+			_destinationShovePathIndex = 0;
+			_turnaroundSwitchCooldowns.Clear();
+		}
+
+		public void SetDestinationReverseShovePlan(DestinationReverseShovePlan plan)
+		{
+			ClearDestinationShoveState();
+			_destinationShovePlan = plan;
 		}
 
 		private void ResetStaleTurnaroundSensorHolds()
@@ -12972,7 +13123,19 @@ namespace AITraffic.Driver
 			if (CurrentSpeedKmh >= 0.5f || StationaryTimer < 2.0f) return;
 			if (CurrentPath == null || CurrentPath.Tracks == null || CurrentPath.Tracks.Count == 0) return;
 
-			RailTrack destTrack = CurrentPath.Tracks[CurrentPath.Tracks.Count - 1];
+			RailTrack destTrack = (_destinationShovePlan != null && _destinationShovePlan.DestTrack != null)
+				? _destinationShovePlan.DestTrack
+				: CurrentPath.Tracks[CurrentPath.Tracks.Count - 1];
+			if (_destinationShovePlan != null && _destinationShovePlan.DestTrack != null)
+			{
+				if (!IsDestinationShoveConsistParkedCleanly(_destinationShovePlan.DestTrack, _destinationShovePlan.DestEntrySwitch))
+					return;
+				ClearTurnaroundState();
+				ClearDestinationShoveState();
+				HasArrivedAtDestination = true;
+				EnterTerminusStop();
+				return;
+			}
 			RailTrack leadTrack = CurrentTrack;
 			if (destTrack == null || leadTrack == null) return;
 			bool leadOnDest = (leadTrack == destTrack || (!string.IsNullOrEmpty(DestinationTrackName) && leadTrack.name == DestinationTrackName));
@@ -13710,6 +13873,7 @@ namespace AITraffic.Driver
 			{
 				_runAroundBlockedTimer = 0f;
 				_reverseShoveBlockedTimer = 0f;
+				_destinationShoveBlockedTimer = 0f;
 				return;
 			}
 			if (_runAroundStage != RunAroundStage.None)
@@ -13717,13 +13881,7 @@ namespace AITraffic.Driver
 				_runAroundBlockedTimer += dt;
 				if (_runAroundBlockedTimer >= 30f && _workerBlockedAlertCooldown <= 0f && !_hasPendingWorkerBlockedAlert)
 				{
-					_precalculatedWorkerBypassPath = null;
-					_hasPrecalculatedWorkerPassingLoop = false;
-					_precalculatedWorkerLoopSwitch = null;
-					_precalculatedWorkerLoopTrack = null;
-					_hasPendingWorkerBlockedAlert = true;
-					_workerBlockedReason = reason;
-					ReleaseYieldableTurnaroundLocks();
+					LatchWorkerTurnaroundBlockedAlert(reason);
 				}
 			}
 			else if (_reverseShoveStage != ReverseShoveStage.None)
@@ -13731,15 +13889,28 @@ namespace AITraffic.Driver
 				_reverseShoveBlockedTimer += dt;
 				if (_reverseShoveBlockedTimer >= 30f && _workerBlockedAlertCooldown <= 0f && !_hasPendingWorkerBlockedAlert)
 				{
-					_precalculatedWorkerBypassPath = null;
-					_hasPrecalculatedWorkerPassingLoop = false;
-					_precalculatedWorkerLoopSwitch = null;
-					_precalculatedWorkerLoopTrack = null;
-					_hasPendingWorkerBlockedAlert = true;
-					_workerBlockedReason = reason;
-					ReleaseYieldableTurnaroundLocks();
+					LatchWorkerTurnaroundBlockedAlert(reason);
 				}
 			}
+			else if (_destinationShoveStage != DestinationShoveStage.None)
+			{
+				_destinationShoveBlockedTimer += dt;
+				if (_destinationShoveBlockedTimer >= 30f && _workerBlockedAlertCooldown <= 0f && !_hasPendingWorkerBlockedAlert)
+				{
+					LatchWorkerTurnaroundBlockedAlert(reason);
+				}
+			}
+		}
+
+		private void LatchWorkerTurnaroundBlockedAlert(string reason)
+		{
+			_precalculatedWorkerBypassPath = null;
+			_hasPrecalculatedWorkerPassingLoop = false;
+			_precalculatedWorkerLoopSwitch = null;
+			_precalculatedWorkerLoopTrack = null;
+			_hasPendingWorkerBlockedAlert = true;
+			_workerBlockedReason = reason;
+			ReleaseYieldableTurnaroundLocks();
 		}
 
 		private const float RunAroundDeadEndBufferStandoffMeters = 5.0f;
@@ -14647,9 +14818,11 @@ namespace AITraffic.Driver
 			RailPath refPath = (_runAroundPlan != null && _runAroundPlan.DeparturePath != null)
 				? _runAroundPlan.DeparturePath
 				: CurrentPath;
-			RailTrack destTrack = (refPath != null && refPath.Tracks != null && refPath.Tracks.Count > 0)
-				? refPath.Tracks[refPath.Tracks.Count - 1]
-				: null;
+			RailTrack destTrack = (_destinationShovePlan != null && _destinationShovePlan.DestTrack != null)
+				? _destinationShovePlan.DestTrack
+				: ((refPath != null && refPath.Tracks != null && refPath.Tracks.Count > 0)
+					? refPath.Tracks[refPath.Tracks.Count - 1]
+					: null);
 
 			RailPath forwardPath = null;
 			string rerouteKey = null;
@@ -14702,6 +14875,7 @@ namespace AITraffic.Driver
 			{
 				ReleaseAllConsistHandbrakes();
 				ClearTurnaroundState();
+				ClearDestinationShoveState();
 				ResetStaleTurnaroundSensorHolds();
 				if (SwitchController.Instance != null)
 				{
@@ -14998,6 +15172,232 @@ namespace AITraffic.Driver
 						Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Reverse Shove '{0}' complete! Pulling forward in On-Sight Shunting Mode toward '{1}'.",
 							LocoId, DestinationStationName));
 					}
+					break;
+				}
+			}
+		}
+
+		private bool IsDestinationShoveReceivingBlocked()
+		{
+			if (_destinationShovePlan == null) return false;
+			if (_destinationShovePlan.DestTrack != null && IsWorkerStagingTrackBlocked(_destinationShovePlan.DestTrack))
+				return true;
+			if (_destinationShovePlan.PullPastStemTrack != null && IsWorkerStagingTrackBlocked(_destinationShovePlan.PullPastStemTrack))
+				return true;
+			if (_destinationShovePlan.ShovePath != null && _destinationShovePlan.ShovePath.Tracks != null)
+			{
+				for (int i = 0; i < _destinationShovePlan.ShovePath.Tracks.Count; i++)
+				{
+					RailTrack trk = _destinationShovePlan.ShovePath.Tracks[i];
+					if (trk != null && IsWorkerStagingTrackBlocked(trk))
+						return true;
+				}
+			}
+			return false;
+		}
+
+		private List<RailTrack> BuildPrePullPastForbiddenTracks()
+		{
+			if (_destinationShovePlan == null || CurrentPath == null || CurrentPath.Tracks == null || _destinationShovePlan.PullPastStemTrack == null)
+				return null;
+			int stemIdx = CurrentPath.Tracks.LastIndexOf(_destinationShovePlan.PullPastStemTrack);
+			if (stemIdx <= 0) return null;
+			var list = new List<RailTrack>(Mathf.Min(stemIdx, 4));
+			int start = Mathf.Max(0, stemIdx - 4);
+			for (int i = start; i < stemIdx; i++)
+			{
+				if (CurrentPath.Tracks[i] != null) list.Add(CurrentPath.Tracks[i]);
+			}
+			return list;
+		}
+
+		private List<RailTrack> BuildPreDestEntryForbiddenTracks()
+		{
+			if (_destinationShovePlan == null || _destinationShovePlan.ShovePath == null || _destinationShovePlan.ShovePath.Tracks == null || _destinationShovePlan.DestTrack == null)
+				return null;
+			var shoveTracks = _destinationShovePlan.ShovePath.Tracks;
+			int destIdx = shoveTracks.Count - 1;
+			if (destIdx <= 0) return null;
+			var list = new List<RailTrack>(destIdx);
+			for (int i = 0; i < destIdx; i++)
+			{
+				if (shoveTracks[i] != null && shoveTracks[i] != _destinationShovePlan.DestTrack)
+					list.Add(shoveTracks[i]);
+			}
+			return list;
+		}
+
+		private bool IsDestinationShovePullPastClear()
+		{
+			if (_destinationShovePlan == null || _destinationShovePlan.PullPastSwitch == null) return false;
+			var prePullPast = BuildPrePullPastForbiddenTracks();
+			return IsWholeConsistClearOfSwitch(_destinationShovePlan.PullPastSwitch, 12f, prePullPast);
+		}
+
+		private bool AreAllConsistCarsOnTrack(RailTrack targetTrack)
+		{
+			if (targetTrack == null || _trainCar == null) return false;
+			List<TrainCar> cars = (_trainCar.trainset != null && _trainCar.trainset.cars != null && _trainCar.trainset.cars.Count > 0)
+				? _trainCar.trainset.cars
+				: _registeredConsistCars;
+			if (cars == null || cars.Count == 0) return false;
+			for (int i = 0; i < cars.Count; i++)
+			{
+				var c = cars[i];
+				if (c == null) continue;
+				if (c.FrontBogie == null || c.FrontBogie.track != targetTrack) return false;
+				if (c.RearBogie == null || c.RearBogie.track != targetTrack) return false;
+			}
+			return true;
+		}
+
+		private bool IsDestinationShoveConsistParkedCleanly(RailTrack destTrack, Junction destEntrySwitch)
+		{
+			if (!AreAllConsistCarsOnTrack(destTrack)) return false;
+			if (destEntrySwitch != null && !IsWholeConsistClearOfSwitch(destEntrySwitch, 12f, BuildPreDestEntryForbiddenTracks()))
+				return false;
+			return true;
+		}
+
+		private void InitiateDestinationReverseShove()
+		{
+			if (_destinationShovePlan == null || _destinationShovePlan.ShovePath == null || _trainCar == null)
+			{
+				ClearDestinationShoveState();
+				HasArrivedAtDestination = true;
+				EnterTerminusStop();
+				return;
+			}
+
+			ResetStaleTurnaroundSensorHolds();
+			_parkedStateLatched = false;
+			IsPermanentlyStalled = false;
+			HillStage = HillLaunchStage.None;
+			IsHillLaunching = false;
+			_isRollbackDetected = false;
+
+			_destinationShovePullingReverser = (_ambientLockedReverser != 0f)
+				? _ambientLockedReverser
+				: ((_desiredReverser != 0f) ? _desiredReverser : 1f);
+			_destinationShoveStage = DestinationShoveStage.HaltingForShove;
+			_destinationShoveTimer = 0f;
+			_destinationShoveBlockedTimer = 0f;
+			_destinationShoveStallTimer = 0f;
+			_destinationShoveLastProgressPos = _trainCar.transform.position;
+			_destinationShovePathIndex = 0;
+			_isOnSightShuntingMode = true;
+			_isSelfBlockedShunting = false;
+			ClearWorkerApproachStaging();
+
+			if (Main.ModEntry != null && Main.ModEntry.Logger != null)
+			{
+				Main.ModEntry.Logger.Log(string.Format("[AIEngineer] Starting Destination Reverse Shove on '{0}' -> '{1}' (shove={2:F0}m).",
+					LocoId, DestinationTrackName ?? "Destination", _destinationShovePlan.ShoveDistance));
+			}
+		}
+
+		// CRITICAL INVARIANT [WRK-18]: Bounded <=15 km/h On-Sight Shunting Destination Reverse Shove protocol.
+		private void UpdateDestinationReverseShoveProtocol(float dt)
+		{
+			if (_destinationShovePlan == null || _destinationShovePlan.ShovePath == null || _trainCar == null)
+			{
+				ClearDestinationShoveState();
+				return;
+			}
+
+			_destinationShoveTimer += dt;
+			float shoveRev = ComputeReverserAlongSubPath(_destinationShovePlan.ShovePath, ref _destinationShovePathIndex);
+
+			switch (_destinationShoveStage)
+			{
+				case DestinationShoveStage.HaltingForShove:
+				{
+					ApplyTurnaroundDriveControl(shoveRev, 0f, dt, true);
+					if (CurrentSpeedKmh < 0.2f && _destinationShoveTimer >= 0.5f)
+					{
+						_destinationShoveStage = DestinationShoveStage.ShovingToDestination;
+						_destinationShoveTimer = 0f;
+						_destinationShoveBlockedTimer = 0f;
+						_destinationShoveStallTimer = 0f;
+						_destinationShoveLastProgressPos = _trainCar.transform.position;
+						break;
+					}
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, _destinationShoveTimer >= 15f && CurrentSpeedKmh >= 0.2f, "Destination reverse shove failed to halt before shove");
+					break;
+				}
+
+				case DestinationShoveStage.ShovingToDestination:
+				{
+					bool switchDenied;
+					float unalignedDist;
+					AlignUpcomingTurnaroundSwitches(_destinationShovePlan.ShovePath, _destinationShovePathIndex, shoveRev, dt, out switchDenied, out unalignedDist);
+
+					float obsDist;
+					bool hasObs = ScanTurnaroundObstacle(_destinationShovePlan.ShovePath, _destinationShovePathIndex, shoveRev, false, out obsDist);
+					bool endsInDeadEnd;
+					float pathEndDist = GetDistanceToSubPathEndAhead(_destinationShovePlan.ShovePath, _destinationShovePathIndex, shoveRev, out endsInDeadEnd);
+					float bufferRem = endsInDeadEnd ? Mathf.Max(0f, pathEndDist - 8.5f) : Mathf.Max(0f, pathEndDist - 6f);
+					bool blocked = (switchDenied && unalignedDist <= 25f) || (hasObs && obsDist <= 25f);
+
+					bool allOnDest = AreAllConsistCarsOnTrack(_destinationShovePlan.DestTrack);
+					Junction entrySw = _destinationShovePlan.DestEntrySwitch ?? _destinationShovePlan.PullPastSwitch;
+					bool clearedDestEntry = allOnDest && IsWholeConsistClearOfSwitch(entrySw, 12f, BuildPreDestEntryForbiddenTracks());
+
+					bool alertBlocked = false;
+					string alertReason = null;
+
+					if (clearedDestEntry)
+					{
+						ApplyTurnaroundDriveControl(shoveRev, 0f, dt, true);
+						UpdateTurnaroundStallCheck(dt, false, ref _destinationShoveStallTimer, ref _destinationShoveLastProgressPos);
+						if (CurrentSpeedKmh < 0.2f)
+						{
+							ClearDestinationShoveState();
+							HasArrivedAtDestination = true;
+							EnterTerminusStop();
+							return;
+						}
+					}
+					else if (bufferRem <= 0.5f)
+					{
+						ApplyTurnaroundDriveControl(shoveRev, 0f, dt, true);
+						UpdateTurnaroundStallCheck(dt, false, ref _destinationShoveStallTimer, ref _destinationShoveLastProgressPos);
+						alertBlocked = (CurrentSpeedKmh < 0.5f);
+						alertReason = "Destination track headroom exhausted before clearing entry switch";
+					}
+					else if (blocked)
+					{
+						ApplyTurnaroundDriveControl(shoveRev, 0f, dt, true);
+						UpdateTurnaroundStallCheck(dt, false, ref _destinationShoveStallTimer, ref _destinationShoveLastProgressPos);
+						alertBlocked = (CurrentSpeedKmh < 0.5f);
+						alertReason = "Destination reverse shove route obstructed";
+					}
+					else
+					{
+						float targetSpd = allOnDest ? 6f : 15f;
+						float distToClearEntry = float.PositiveInfinity;
+						if (entrySw != null)
+						{
+							TrainCar leadC, trailC;
+							Bogie leadB, trailB;
+							ResolveTurnaroundLeadingAndTrailingCars(shoveRev, out leadC, out leadB, out trailC, out trailB);
+							Vector3 trailPos = (trailB != null) ? trailB.transform.position : ((trailC != null) ? trailC.transform.position : _trainCar.transform.position);
+							float rawSwDist = Vector3.Distance(trailPos, entrySw.position);
+							distToClearEntry = allOnDest ? Mathf.Max(0f, 14f - rawSwDist) : (rawSwDist + 14f);
+						}
+						float stopMargin = Mathf.Min(
+							switchDenied ? Mathf.Max(0f, unalignedDist - 15f) : float.PositiveInfinity,
+							Mathf.Min(hasObs ? Mathf.Max(0f, obsDist - 22f) : float.PositiveInfinity,
+							Mathf.Min(bufferRem, distToClearEntry)));
+						targetSpd = Mathf.Min(targetSpd, ComputeTurnaroundRampSpeed(stopMargin, targetSpd));
+						ApplyTurnaroundDriveControl(shoveRev, targetSpd, dt, true);
+						if (UpdateTurnaroundStallCheck(dt, targetSpd > 0.5f, ref _destinationShoveStallTimer, ref _destinationShoveLastProgressPos))
+						{
+							alertBlocked = true;
+							alertReason = "Destination reverse shove stalled on grade";
+						}
+					}
+					RaiseTurnaroundBlockedAlertIfNeeded(dt, alertBlocked, alertReason);
 					break;
 				}
 			}

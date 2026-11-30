@@ -231,6 +231,8 @@ namespace AITraffic.Workers.Paperwork
         private RailTrack _previewLeg0SpurStem;
         private System.Threading.Tasks.Task<TurnaroundPlan> _previewTurnaroundTask;
         private System.Threading.Tasks.Task<RailPath> _previewPathTask;
+        private System.Threading.Tasks.Task<DestinationReverseShovePlan> _previewNextLegDestShoveTask;
+        private RailPath _previewNextLegFallbackPath;
         private bool _previewPathTriedReverse;
         private RailTrack _previewTargetTrack;
         private bool _previewLegIsAuto;
@@ -1169,6 +1171,8 @@ namespace AITraffic.Workers.Paperwork
             _previewLeg0SpurStem = null;
             _previewTurnaroundTask = null;
             _previewPathTask = null;
+            _previewNextLegDestShoveTask = null;
+            _previewNextLegFallbackPath = null;
             _previewPathTriedReverse = false;
             _previewTargetTrack = null;
             _previewLegIsAuto = false;
@@ -1215,6 +1219,14 @@ namespace AITraffic.Workers.Paperwork
             {
                 if (!_previewPathTask.IsCompleted) return;
                 HandleNextLegPathPreviewCompleted();
+                _activeConsoleScreenDirty = true;
+                return;
+            }
+
+            if (_previewNextLegDestShoveTask != null)
+            {
+                if (!_previewNextLegDestShoveTask.IsCompleted) return;
+                HandleNextLegDestShovePreviewCompleted();
                 _activeConsoleScreenDirty = true;
             }
         }
@@ -1385,7 +1397,8 @@ namespace AITraffic.Workers.Paperwork
                 };
                 _previewLeg0FallbackForwardPlan = forwardPlan;
 
-                if (WorkerManager.Instance.CanAttemptShorterTurnaround(_cachedConsistLoco, _cachedOriginTrack, directPath))
+                bool allowLeg0DestShove = !(_legs.Count > 1 && _legs[0].SetOutCutCount > 0);
+                if (WorkerManager.Instance.CanAttemptShorterTurnaround(_cachedConsistLoco, _cachedOriginTrack, directPath, allowLeg0DestShove))
                 {
                     LaunchLeg0TurnaroundPreviewSearch(allowOriginRunAround: true, existingForwardPath: directPath);
                     return;
@@ -1495,8 +1508,9 @@ namespace AITraffic.Workers.Paperwork
 
         private void LaunchLeg0TurnaroundPreviewSearch(bool allowOriginRunAround, RailPath existingForwardPath)
         {
+            bool allowLeg0DestShove = !(_legs.Count > 1 && _legs[0].SetOutCutCount > 0);
             _previewTurnaroundTask = WorkerManager.Instance.BeginAsyncWorkerTurnaroundSearch(
-                _cachedConsistLoco, _cachedOriginTrack, _previewTargetTrack, BuildLeg0PathfinderOptions(), allowOriginRunAround, existingForwardPath);
+                _cachedConsistLoco, _cachedOriginTrack, _previewTargetTrack, BuildLeg0PathfinderOptions(), allowOriginRunAround, existingForwardPath, allowLeg0DestShove);
         }
 
         private void HandleLeg0TurnaroundPreviewCompleted()
@@ -1527,7 +1541,8 @@ namespace AITraffic.Workers.Paperwork
             }
 
             RailPath eff = (plan != null) ? plan.EffectiveDeparturePath : null;
-            if (plan == null || eff == null || !eff.IsValid || eff.Tracks == null || eff.Tracks.Count < 2)
+            bool destShoveOk = (plan == null || plan.DestinationReverseShove == null || Pathfinder.IsPathContiguous(plan.DestinationReverseShove.ShovePath));
+            if (plan == null || !destShoveOk || eff == null || !eff.IsValid || eff.Tracks == null || eff.Tracks.Count < 2)
             {
                 plan = _previewLeg0FallbackForwardPlan;
                 eff = (plan != null) ? plan.EffectiveDeparturePath : null;
@@ -1687,19 +1702,71 @@ namespace AITraffic.Workers.Paperwork
                 : null;
             _previewPathTask = null;
 
-            if (path == null || !path.IsValid || path.Tracks == null || path.Tracks.Count < 2)
+            PlannerLegEntry curLeg = _legs[_previewLegCursor];
+            bool isSetOut = (_previewLegCursor < _legs.Count - 1 && curLeg.SetOutCutCount > 0);
+            bool pathValid = (path != null && path.IsValid && path.Tracks != null && path.Tracks.Count >= 2);
+
+            if (!pathValid && !_previewPathTriedReverse)
             {
-                if (!_previewPathTriedReverse)
+                _previewPathTriedReverse = true;
+                LaunchLegPathAsync(_previewPrevTrack, _previewTargetTrack, false);
+                return;
+            }
+
+            if (!isSetOut && (!pathValid || path.TotalDistance > Pathfinder.MinReverseShoveSavingsMeters))
+            {
+                _previewNextLegFallbackPath = pathValid ? path : null;
+                var opts = new PathfinderOptions
                 {
-                    _previewPathTriedReverse = true;
-                    LaunchLegPathAsync(_previewPrevTrack, _previewTargetTrack, false);
-                    return;
-                }
+                    Requester = _cachedConsistLoco,
+                    RequesterTrainset = _cachedConsistLoco != null ? _cachedConsistLoco.trainset : null,
+                    ConsistLength = Mathf.Max(12f, _previewProjLen),
+                    PreferSpeedOverDistance = true,
+                    AvoidOccupiedTracks = true,
+                    StrictlyAvoidOccupied = true,
+                    PreventPlayerOvertake = false,
+                    MaxSearchDistance = 5000000f
+                };
+                _previewNextLegDestShoveTask = Pathfinder.FindDestinationReverseShoveAsync(
+                    _previewPrevTrack, true, _previewProjLen, _previewTargetTrack, opts, _previewNextLegFallbackPath, true);
+                return;
+            }
+
+            if (!pathValid)
+            {
                 _previewPending = false;
                 _previewError = string.Format("Stop {0}: no clear route to '{1}'.", _previewLegCursor + 1, _previewTargetTrack != null ? _previewTargetTrack.name : "destination");
                 return;
             }
 
+            CommitNextLegPreviewPath(path);
+        }
+
+        private void HandleNextLegDestShovePreviewCompleted()
+        {
+            DestinationReverseShovePlan dsPlan = (_previewNextLegDestShoveTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+                ? _previewNextLegDestShoveTask.Result
+                : null;
+            _previewNextLegDestShoveTask = null;
+            RailPath fallback = _previewNextLegFallbackPath;
+            _previewNextLegFallbackPath = null;
+
+            RailPath chosenPath = (dsPlan != null && Pathfinder.ShouldPreferDestinationReverseShoveOverForward(fallback, dsPlan))
+                ? dsPlan.ApproachPath
+                : fallback;
+
+            if (chosenPath == null || !chosenPath.IsValid || chosenPath.Tracks == null || chosenPath.Tracks.Count < 2)
+            {
+                _previewPending = false;
+                _previewError = string.Format("Stop {0}: no clear route to '{1}'.", _previewLegCursor + 1, _previewTargetTrack != null ? _previewTargetTrack.name : "destination");
+                return;
+            }
+
+            CommitNextLegPreviewPath(chosenPath);
+        }
+
+        private void CommitNextLegPreviewPath(RailPath path)
+        {
             PlannerLegEntry leg = _legs[_previewLegCursor];
             leg.PreviewDistance = path.TotalDistance;
             leg.PreviewFee = WorkerManager.Instance.CalculateLegVariableFee(path.TotalDistance, _previewProjMass);

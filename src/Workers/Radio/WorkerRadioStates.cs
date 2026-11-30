@@ -1114,7 +1114,8 @@ namespace AITraffic.Workers.Radio
                     }
                 }
                 RailPath effPath = (asyncPlan != null) ? asyncPlan.EffectiveDeparturePath : null;
-                bool hasValidPlan = (asyncPlan != null && effPath != null && effPath.IsValid && effPath.Tracks != null && effPath.Tracks.Count >= 2);
+                bool hasValidDestShove = (asyncPlan == null || asyncPlan.DestinationReverseShove == null || Pathfinder.IsPathContiguous(asyncPlan.DestinationReverseShove.ShovePath));
+                bool hasValidPlan = (asyncPlan != null && effPath != null && effPath.IsValid && effPath.Tracks != null && effPath.Tracks.Count >= 2 && hasValidDestShove);
                 if (!hasValidPlan && _specificTrack == null && _autoCandidates != null && _loco != null && _station != null)
                 {
                     RailTrack liveOrigin = WorkerManager.Instance.GetCurrentTrack(_loco) ?? _originTrack;
@@ -1273,7 +1274,7 @@ namespace AITraffic.Workers.Radio
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.State == EngineState.CoPilotStandby) stateTag = "CO-PILOT";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsEmergencyStopped) stateTag = "E-STOP";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsRunAroundActive) stateTag = "RUN-AROUND";
-                else if (selectedTask.Engineer != null && selectedTask.Engineer.IsReverseShoveActive) stateTag = "SHOVING";
+                else if (selectedTask.Engineer != null && (selectedTask.Engineer.IsReverseShoveActive || selectedTask.Engineer.IsDestinationShoveActive)) stateTag = "SHOVING";
                 // CRITICAL INVARIANT [WRK-14]: Surface live SET-OUT state in the valley-wide active fleet carousel
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsSetOutActive) stateTag = "SET-OUT";
                 else if (selectedTask.Engineer != null && selectedTask.Engineer.IsHoldingAtLoop) stateTag = "HOLD-LOOP";

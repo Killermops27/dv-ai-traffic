@@ -203,6 +203,9 @@ Waiting at a **Passing Loop** or multi-track boundary because the single-track c
 ### Cut Handbrake
 The single mechanical handbrake applied to the **front car** of a **Wagon Cut** or **Consist** whenever it is secured (parking, holding, **Locomotive Run-Around**, or **Set-Out**). Exactly one per cut/consist; **Emergency Stop** is the sole permitted multi-car exception.
 
+### Destination Reverse Shove
+End-of-haul variant of **Reverse Shove** (`[WRK-18]`) where a **Worker Train** pulls forward across a destination throat trailing **Switch** onto an unoccupied pull-past stem (`>= consistLength + 24 m`), halts clear of the switch, and pushes tail-first (`<= 15 km/h`) into a **Spur**, **Stub Track**, or wrong-facing **Yard Track** (`>= consistLength + 20 m`) until the **Lead Locomotive** clears the entry switch. Selected whenever forward entry is blocked or net route savings are `>= 500 m` (excluded for intermediate **Set-Outs**).
+
 ### Locomotive Run-Around
 Multi-stage turnaround maneuver where the **Head-End Traction Set** uncouples, traverses an unoccupied parallel loop around its **Wagon Cut**, recouples to the opposite end, recharges the brake pipe, and departs pulling forward.
 
@@ -219,7 +222,7 @@ Immediate yield of physical cab controls to the player upon touching any cab lev
 Patient 120-second hold at a **Main Signal** triggered when a player throws a contended downstream **Switch**, releasing downstream **Switch Locks** and **Signal Reservations** until the timer expires.
 
 ### Reverse Shove
-Bounded backward pushing maneuver (<= 15 km/h, <= 1,200 m / <= 8 tracks) used to push a **Consist** back to a switchback **Switch** or **Double-Ended Track** for a **Locomotive Run-Around**.
+Bounded backward pushing maneuver (<= 15 km/h, <= 1,200 m / <= 8 tracks) used either at origin/waypoint departure to push a **Consist** back to a switchback **Switch** or **Double-Ended Track** for a **Locomotive Run-Around**, or at destination arrival as a **Destination Reverse Shove**.
 
 ### Spur Escape
 Single-switch forward/reverse pull-out maneuver used to exit a **Stub Track** or **Spur** onto the mainline.

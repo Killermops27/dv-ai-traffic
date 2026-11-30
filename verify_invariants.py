@@ -1779,6 +1779,25 @@ def verify_v029_invariants(src_dir: Path) -> Tuple[bool, List[str]]:
                 "TryAcquireCorridorTokens(corridorTracksCache"],
                ["if (!flag && (flag2 || flag3) && (flag5 || flag6))"], "AIE-26")
 
+    # WRK-18: Destination Reverse Shove
+    check_file("Navigation/Pathfinder.cs",
+               ["CRITICAL INVARIANT [WRK-18]",
+                "class DestinationReverseShovePlan",
+                "TryFindDestinationReverseShovePlan(",
+                "ShouldPreferDestinationReverseShoveOverForward("],
+               [], "WRK-18")
+    check_file("Driver/AIEngineer.cs",
+               ["CRITICAL INVARIANT [WRK-18]",
+                "enum DestinationShoveStage",
+                "ClearDestinationShoveState(",
+                "InitiateDestinationReverseShove(",
+                "UpdateDestinationReverseShoveProtocol("],
+               [], "WRK-18")
+    check_file("Workers/WorkerManager.cs",
+               ["DestinationReverseShove",
+                "SetDestinationReverseShovePlan("],
+               [], "WRK-18")
+
     return len(errors) == 0, errors
 
 
