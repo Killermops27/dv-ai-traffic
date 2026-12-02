@@ -40,7 +40,20 @@ namespace AITraffic.Driver
         private const float UpdateInterval = 0.5f; // Stagger checks twice a second for high performance
 
         private bool _isNightOrTunnel = false;
+        private bool _hasEvaluatedEnvironment = false;
+        private float _lightingTransitionTimer = 0f;
+        private AILightingMode _lastEvaluatedMode = AILightingMode.Automatic;
         private bool _isInitialized = false;
+
+        // Twilight and weather hysteresis deadbands and confirmation intervals
+        private const float DayStartEnterTime = 0.2916667f; // ~7:00 AM (enter dark < 0.2917)
+        private const float DayStartExitTime = 0.2986111f;  // ~7:10 AM (exit dark >= 0.2986)
+        private const float DayEndEnterTime = 0.8333333f;   // ~8:00 PM (enter dark > 0.8333)
+        private const float DayEndExitTime = 0.8263889f;    // ~7:50 PM (exit dark <= 0.8264)
+        private const float FogEnterThreshold = 0.45f;
+        private const float FogExitThreshold = 0.38f;
+        private const float TwilightWeatherHysteresisSeconds = 5.0f;
+        private const float TunnelEnterHysteresisSeconds = 1.0f;
 
         public bool IsLightEngine
         {
@@ -111,6 +124,9 @@ namespace AITraffic.Driver
                 }
             }
 
+            _hasEvaluatedEnvironment = false;
+            _lightingTransitionTimer = 0f;
+            _lastEvaluatedMode = Mode;
             _isInitialized = true;
             UpdateLightingInstant();
         }
@@ -157,7 +173,7 @@ namespace AITraffic.Driver
             }
 
             // 1. Evaluate environmental illumination conditions
-            float desiredIntensity = CalculateDesiredHeadlightIntensity();
+            float desiredIntensity = CalculateDesiredHeadlightIntensity(dt);
 
             // 2. Update direction-aware forward headlights
             UpdateForwardHeadlights(desiredIntensity);
@@ -179,33 +195,76 @@ namespace AITraffic.Driver
 
         #region Environmental Evaluation
 
-        private float CalculateDesiredHeadlightIntensity()
+        private float CalculateDesiredHeadlightIntensity(float dt)
         {
+            if (_lastEvaluatedMode == AILightingMode.Off && Mode != AILightingMode.Off)
+            {
+                _hasEvaluatedEnvironment = false;
+                _lightingTransitionTimer = 0f;
+            }
+            _lastEvaluatedMode = Mode;
+
             switch (Mode)
             {
                 case AILightingMode.AlwaysHigh:
-                    _isNightOrTunnel = CheckNightOrTunnel();
+                    UpdateNightOrTunnelState(dt);
                     return 1.0f; // High beam
 
                 case AILightingMode.AlwaysLow:
-                    _isNightOrTunnel = CheckNightOrTunnel();
+                    UpdateNightOrTunnelState(dt);
                     return 0.8f; // Low / Mid beam
 
                 case AILightingMode.Off:
                     _isNightOrTunnel = false;
+                    _hasEvaluatedEnvironment = false;
+                    _lightingTransitionTimer = 0f;
                     return 0.4f; // Off (neutral)
 
                 case AILightingMode.Automatic:
                 default:
-                    _isNightOrTunnel = CheckNightOrTunnel();
+                    UpdateNightOrTunnelState(dt);
                     // High beam (1.0f) in dark/inclement conditions, low/normal beam (0.8f) during daytime for crossing warning
                     return _isNightOrTunnel ? 1.0f : 0.8f;
             }
         }
 
-        private bool CheckNightOrTunnel()
+        private void UpdateNightOrTunnelState(float dt)
         {
-            // 1. Check time of day (Night / Dawn / Dusk)
+            bool useExitDeadband = _hasEvaluatedEnvironment && _isNightOrTunnel;
+            bool isTunnel;
+            bool desiredDark = CheckNightOrTunnel(useExitDeadband, out isTunnel);
+
+            if (!_hasEvaluatedEnvironment || dt <= 0f)
+            {
+                _isNightOrTunnel = desiredDark;
+                _hasEvaluatedEnvironment = true;
+                _lightingTransitionTimer = 0f;
+                return;
+            }
+
+            if (desiredDark == _isNightOrTunnel)
+            {
+                _lightingTransitionTimer = 0f;
+                return;
+            }
+
+            _lightingTransitionTimer += dt;
+            float requiredConfirmSeconds = (desiredDark && isTunnel)
+                ? TunnelEnterHysteresisSeconds
+                : TwilightWeatherHysteresisSeconds;
+
+            if (_lightingTransitionTimer >= requiredConfirmSeconds - 0.001f)
+            {
+                _isNightOrTunnel = desiredDark;
+                _lightingTransitionTimer = 0f;
+            }
+        }
+
+        private bool CheckNightOrTunnel(bool useExitDeadband, out bool isTunnel)
+        {
+            isTunnel = false;
+
+            // 1. Check time of day (Night / Dawn / Dusk) with twilight deadband
             // Derail Valley timeOfDay is 0.0 to 1.0 (0.2917 ~ 7:00 AM, 0.8333 ~ 8:00 PM)
             float timeOfDay = 0.5f;
             try
@@ -217,10 +276,12 @@ namespace AITraffic.Driver
             }
             catch { }
 
-            bool isNight = (timeOfDay < 0.2916667f || timeOfDay > 0.8333333f);
+            float dayStartThreshold = useExitDeadband ? DayStartExitTime : DayStartEnterTime;
+            float dayEndThreshold = useExitDeadband ? DayEndExitTime : DayEndEnterTime;
+            bool isNight = (timeOfDay < dayStartThreshold || timeOfDay > dayEndThreshold);
             if (isNight) return true;
 
-            // 2. Check inclement weather / fog / rain
+            // 2. Check inclement weather / fog / rain with fog hysteresis band
             try
             {
                 if (WeatherDriver.Instance != null && WeatherDriver.Instance.IsRaining)
@@ -231,7 +292,8 @@ namespace AITraffic.Driver
                 if (WeatherDriver.Instance != null && Locomotive != null)
                 {
                     float fog = WeatherDriver.Instance.GetFogDensity(Locomotive.transform.position);
-                    if (fog > 0.45f) return true;
+                    float fogThreshold = useExitDeadband ? FogExitThreshold : FogEnterThreshold;
+                    if (fog > fogThreshold) return true;
                 }
             }
             catch { }
@@ -248,6 +310,7 @@ namespace AITraffic.Driver
                 {
                     if (hit.collider != null && !hit.collider.transform.IsChildOf(Locomotive.transform))
                     {
+                        isTunnel = true;
                         return true;
                     }
                 }
@@ -946,6 +1009,8 @@ namespace AITraffic.Driver
         public void Shutdown()
         {
             _isInitialized = false;
+            _hasEvaluatedEnvironment = false;
+            _lightingTransitionTimer = 0f;
 
             if (_controlsOverrider != null)
             {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using DV.ThingTypes;
 using UnityEngine;
 using AITraffic.Config;
 using AITraffic.Compat;
@@ -38,8 +39,55 @@ namespace AITraffic.Fleet
         private float _timer = 0f;
         private bool _isCurrentlyLit = false;
 
+        private static readonly Vector3 DefaultCouplerLocalOffset = new Vector3(0.20f, 0.32f, 0.05f);
+        // Flatbed cars (including stake cars) lack an upper end wall and have a low bed near coupler height;
+        // seat the lantern lower and slightly inward beside the coupler pocket so it never floats above the bed.
+        private static readonly Vector3 FlatbedCouplerLocalOffset = new Vector3(0.20f, 0.12f, -0.15f);
+
         private readonly Color _emissiveOn = new Color(1.0f, 0.06f, 0.06f, 1.0f);
         private readonly Color _emissiveOff = new Color(0.12f, 0.01f, 0.01f, 1.0f);
+
+        private static bool IsFlatbedCar(TrainCar car)
+        {
+            if (car == null) return false;
+
+            if (IsFlatbedType(car.carType))
+            {
+                return true;
+            }
+
+            if (car.carLivery != null)
+            {
+                if (IsFlatbedType(car.carLivery.v1))
+                {
+                    return true;
+                }
+
+                string liveryId = car.carLivery.id;
+                if (!string.IsNullOrEmpty(liveryId) &&
+                    liveryId.IndexOf("Flatbed", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+
+                if (car.carLivery.parentType != null &&
+                    !string.IsNullOrEmpty(car.carLivery.parentType.id) &&
+                    car.carLivery.parentType.id.IndexOf("Flatbed", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsFlatbedType(TrainCarType carType)
+        {
+            return carType == TrainCarType.FlatbedEmpty
+                || carType == TrainCarType.FlatbedStakes
+                || carType == TrainCarType.FlatbedMilitary
+                || carType == TrainCarType.FlatbedShort;
+        }
 
         /// <summary>
         /// Attaches or updates a standalone EOT marker lantern on the outer uncoupled coupler of the target car.
@@ -78,8 +126,10 @@ namespace AITraffic.Fleet
             var markerGo = new GameObject("ConsistEOTMarker_" + ModCompatManager.GetCarId(car));
             markerGo.transform.SetParent(targetCoupler.transform, false);
 
-            // Positioned slightly above and offset from the coupler knuckle pocket
-            markerGo.transform.localPosition = new Vector3(0.20f, 0.32f, 0.05f);
+            // Positioned slightly above and offset from the coupler knuckle pocket (lowered for flatbed cars)
+            markerGo.transform.localPosition = IsFlatbedCar(car)
+                ? FlatbedCouplerLocalOffset
+                : DefaultCouplerLocalOffset;
             markerGo.transform.localRotation = Quaternion.identity;
 
             var marker = markerGo.AddComponent<ConsistEOTMarker>();
