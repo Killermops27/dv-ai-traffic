@@ -218,11 +218,6 @@ namespace AITraffic.Navigation
         {
             var occupied = new HashSet<RailTrack>();
 
-            if (Main.Settings != null && Main.Settings.RideAlongMode)
-            {
-                return occupied;
-            }
-
             try
             {
                 Trainset pTrainset;
@@ -406,12 +401,6 @@ namespace AITraffic.Navigation
         {
             if (track == null) return false;
 
-            // In Ride-Along mode, completely suppress player obstacle checks so the player can ride or observe freely
-            if (Main.Settings != null && Main.Settings.RideAlongMode)
-            {
-                return false;
-            }
-
             // 1. Check player's active trainset (when boarded in a car)
             try
             {
@@ -550,10 +539,6 @@ namespace AITraffic.Navigation
             bool checkAheadOnly = true)
         {
             if (track == null) return false;
-            if (Main.Settings != null && Main.Settings.RideAlongMode)
-            {
-                return false;
-            }
 
             try
             {
@@ -640,11 +625,6 @@ namespace AITraffic.Navigation
         public static bool IsSwitchOccupiedByPlayer(Junction junction, Trainset ignoringTrainset = null)
         {
             if (junction == null) return false;
-
-            if (Main.Settings != null && Main.Settings.RideAlongMode)
-            {
-                return false;
-            }
 
             // 1. Check inBranch
             if (junction.inBranch != null && junction.inBranch.track != null)

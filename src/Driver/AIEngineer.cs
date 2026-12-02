@@ -3770,7 +3770,6 @@ namespace AITraffic.Driver
 				SwitchController.Instance.ReleaseAllLocksFor(this);
 			}
 			ReleasePassedAndConflictingSwitches();
-			bool flag10 = Main.Settings != null && Main.Settings.RideAlongMode;
 			// CRITICAL INVARIANT [AIE-17]: Resolve governing signal before distant ApproachingSignal so Vr 0 never masks Hp 0
 			Signals.Game.Signal signal5 = null;
 			float signal5Dist = float.PositiveInfinity;
@@ -3877,41 +3876,38 @@ namespace AITraffic.Driver
 								}
 							}
 						}
-						if (!flag10)
+						for (int m = 1; m < _upcomingSignalBlocks.Count; m++)
 						{
-							for (int m = 1; m < _upcomingSignalBlocks.Count; m++)
+							SignalBlockInfo signalBlockInfo2 = _upcomingSignalBlocks[m];
+							if (signalBlockInfo2 != null && signalBlockInfo2.EntrySignal != null && SignalRegistry.IsEntrySignal(signalBlockInfo2.EntrySignal))
 							{
-								SignalBlockInfo signalBlockInfo2 = _upcomingSignalBlocks[m];
-								if (signalBlockInfo2 != null && signalBlockInfo2.EntrySignal != null && SignalRegistry.IsEntrySignal(signalBlockInfo2.EntrySignal))
+								continue;
+							}
+							if (signalBlockInfo2 != null && signalBlockInfo2.IsPlayerOccupied && signalBlockInfo2.Switches != null)
+							{
+								for (int l = 0; l < signalBlockInfo2.Switches.Count; l++)
 								{
-									continue;
-								}
-								if (signalBlockInfo2 != null && signalBlockInfo2.IsPlayerOccupied && signalBlockInfo2.Switches != null)
-								{
-									for (int l = 0; l < signalBlockInfo2.Switches.Count; l++)
+									if (signalBlockInfo2.Switches[l].Junction == junction3)
 									{
-										if (signalBlockInfo2.Switches[l].Junction == junction3)
-										{
-											flag13 = true;
-											break;
-										}
+										flag13 = true;
+										break;
 									}
 								}
-								if (flag13)
-								{
-									break;
-								}
+							}
+							if (flag13)
+							{
+								break;
 							}
 						}
 					}
-					bool flag15 = !flag10 && SignalRegistry.IsSwitchOccupiedByPlayer(junction3, (_trainCar != null) ? _trainCar.trainset : null);
-					bool flag16 = !flag10 && SignalRegistry.IsSwitchReservedByPlayerSignal(junction3);
+					bool flag15 = SignalRegistry.IsSwitchOccupiedByPlayer(junction3, (_trainCar != null) ? _trainCar.trainset : null);
+					bool flag16 = SignalRegistry.IsSwitchReservedByPlayerSignal(junction3);
 					bool flag17 = ShouldProtectSwitchLock(junction3);
 					Trainset playerTrainset;
 					Vector3 playerPosition;
 					float playerSpeedKmh;
 					bool flag18 = SignalRegistry.TryGetPlayerTrainInfo(out playerTrainset, out playerPosition, out playerSpeedKmh) && playerSpeedKmh >= 1f;
-					if (!flag10 && !flag17 && (flag13 || flag16 || (flag15 && flag18)))
+					if (!flag17 && (flag13 || flag16 || (flag15 && flag18)))
 					{
 						SwitchController.Instance.ReleaseSwitch(junction3, this);
 						if (railTrack9 != null && railTrack9.curve != null)
@@ -5399,8 +5395,7 @@ namespace AITraffic.Driver
 			if (SignalRegistry.TryGetPlayerTrainInfo(out playerTrainset, out playerPosition, out playerSpeedKmh))
 			{
 				bool flag = _trainCar != null && (PlayerManager.Car == _trainCar || (playerTrainset != null && playerTrainset == _trainCar.trainset));
-				bool flag2 = Main.Settings != null && Main.Settings.RideAlongMode;
-				if (!flag && !flag2 && Vector3.Distance(SignalRegistry.GetSignalPosition(signal), playerPosition) < 150f)
+				if (!flag && Vector3.Distance(SignalRegistry.GetSignalPosition(signal), playerPosition) < 150f)
 				{
 					return false;
 				}
@@ -5575,8 +5570,7 @@ namespace AITraffic.Driver
 			if (SignalRegistry.TryGetPlayerTrainInfo(out playerTrainset, out playerPosition, out playerSpeedKmh))
 			{
 				bool flag = _trainCar != null && (PlayerManager.Car == _trainCar || (playerTrainset != null && playerTrainset == _trainCar.trainset));
-				bool flag2 = Main.Settings != null && Main.Settings.RideAlongMode;
-				if (!flag && !flag2 && Vector3.Distance(SignalRegistry.GetSignalPosition(signal), playerPosition) < 150f)
+				if (!flag && Vector3.Distance(SignalRegistry.GetSignalPosition(signal), playerPosition) < 150f)
 				{
 					return false;
 				}
@@ -5961,26 +5955,22 @@ namespace AITraffic.Driver
 			bool workerCommittedOnSingleTrack = false;
 			AIEngineer aIEngineer = null;
 			string text = null;
-			bool flag10 = Main.Settings != null && Main.Settings.RideAlongMode;
 			for (int j = 0; j < corridorTracksCache.Count; j++)
 			{
 				RailTrack track = corridorTracksCache[j];
 				bool isSelfCurTrack = (j == 0 && track == railTrack);
-				if (!flag10)
+				bool playerOnTrack = isSelfCurTrack
+					? SignalRegistry.IsTrackOccupiedByPlayerTrainAhead(track, num3, TargetDirection, _trainCar.trainset)
+					: SignalRegistry.IsTrackOccupiedByPlayerTrain(track, _trainCar.trainset);
+				bool playerSigOnTrack = isSelfCurTrack
+					? SignalRegistry.IsTrackReservedByAheadOrOpposingPlayerSignal(track, num3, TargetDirection)
+					: SignalRegistry.IsTrackReservedByPlayerSignal(track);
+				if (playerOnTrack || playerSigOnTrack)
 				{
-					bool playerOnTrack = isSelfCurTrack
-						? SignalRegistry.IsTrackOccupiedByPlayerTrainAhead(track, num3, TargetDirection, _trainCar.trainset)
-						: SignalRegistry.IsTrackOccupiedByPlayerTrain(track, _trainCar.trainset);
-					bool playerSigOnTrack = isSelfCurTrack
-						? SignalRegistry.IsTrackReservedByAheadOrOpposingPlayerSignal(track, num3, TargetDirection)
-						: SignalRegistry.IsTrackReservedByPlayerSignal(track);
-					if (playerOnTrack || playerSigOnTrack)
-					{
-						flag7 = true;
-						hasOpposingConflict = true;
-						text = FormatCorridorConflictReason("Player train", track, null);
-						break;
-					}
+					flag7 = true;
+					hasOpposingConflict = true;
+					text = FormatCorridorConflictReason("Player train", track, null);
+					break;
 				}
 				object holder;
 				if (RailGraph.Instance.TryGetTrackReservationHolder(track, this, out holder))

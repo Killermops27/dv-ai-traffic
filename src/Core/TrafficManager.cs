@@ -2151,7 +2151,6 @@ namespace AITraffic.Core
                     _settings.ShowLocoTags = GUILayout.Toggle(_settings.ShowLocoTags, " 3D Locos", GUILayout.Width(78));
                     _settings.ShowRouteVisualizer = GUILayout.Toggle(_settings.ShowRouteVisualizer, " 3D Path", GUILayout.Width(72));
                     _settings.ShowSignalTags = GUILayout.Toggle(_settings.ShowSignalTags, " 3D Signals", GUILayout.Width(86));
-                    _settings.RideAlongMode = GUILayout.Toggle(_settings.RideAlongMode, " Ride Along", GUILayout.Width(90));
                 }
                 bool newShowWorker = GUILayout.Toggle(_showWorkerDispatcher, " 👷 Workers", GUILayout.Width(92));
                 if (newShowWorker != _showWorkerDispatcher)
@@ -2175,9 +2174,8 @@ namespace AITraffic.Core
                     GUILayout.Space(6f);
                 }
 
-                string rideStatus = (_settings != null && _settings.RideAlongMode) ? " | <color=#00FF88><b>Ride-Along: Active</b></color>" : "";
-                GUILayout.Label(string.Format("<b>Mode:</b> {0} | <b>Density:</b> {1} | <b>Max Trains:</b> {2}{3}",
-                    _settings.Mode, _settings.Density, _settings.MaxActiveTrains, rideStatus));
+                GUILayout.Label(string.Format("<b>Mode:</b> {0} | <b>Density:</b> {1} | <b>Max Trains:</b> {2}",
+                    _settings.Mode, _settings.Density, _settings.MaxActiveTrains));
 
                 float timeToNext = Mathf.Max(0f, TrafficScheduler.Instance.DispatchIntervalSeconds - (Time.time - TrafficScheduler.Instance.LastDispatchTime));
                 GUILayout.Label(string.Format("<b>Active AI Trains:</b> {0} / {1} | <b>Next Dispatch:</b> {2:F0}s",
@@ -2292,7 +2290,6 @@ namespace AITraffic.Core
 
                         if (GUILayout.Button("Jump", GUILayout.Width(46), GUILayout.Height(19)))
                         {
-                            if (_settings != null) _settings.RideAlongMode = true;
                             TeleportPlayerToTrain(eng.TrainCar);
                         }
                         if (GUILayout.Button("Del", GUILayout.Width(35), GUILayout.Height(19)))

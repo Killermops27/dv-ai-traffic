@@ -205,13 +205,12 @@ namespace AITraffic.Navigation
                     return false;
                 }
 
-                // 2. Player occupancy / presence check (respects Ride-Along mode and ignores requester's train)
+                // 2. Player occupancy / presence check (ignores requester's own train)
                 if (requester != null && requester is AITraffic.Driver.AIEngineer)
                 {
                     var eng = (AITraffic.Driver.AIEngineer)requester;
-                    bool rideAlong = (Main.Settings != null && Main.Settings.RideAlongMode);
                     bool protectLock = eng.ShouldProtectSwitchLock(junction);
-                    if (!rideAlong && !protectLock)
+                    if (!protectLock)
                     {
                         Trainset pSet;
                         Vector3 pPos;
@@ -318,9 +317,8 @@ namespace AITraffic.Navigation
                 if (requester is AITraffic.Driver.AIEngineer)
                 {
                     var eng = (AITraffic.Driver.AIEngineer)requester;
-                    bool rideAlong = (Main.Settings != null && Main.Settings.RideAlongMode);
                     bool protectLock = eng.ShouldProtectSwitchLock(junction);
-                    if (!rideAlong && !protectLock)
+                    if (!protectLock)
                     {
                         if (SignalRegistry.IsSwitchOccupiedByPlayer(junction, requesterTrainset))
                         {
