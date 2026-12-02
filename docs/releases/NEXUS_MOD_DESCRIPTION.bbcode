@@ -1,8 +1,8 @@
 [center][size=5][b][color=#FFB833]Derail Valley AI Traffic (AITraffic)[/color][/b][/size]
-[size=3][i]Autonomous AI Train Traffic, Timetable Dispatching & Player-Employed AI Workers[/i][/size]
-[size=2]Author: [b]Killermops27[/b] | Version: [b][color=#55DD55]0.2.9 (Alpha)[/color][/b][/size]
+[size=3][i]Autonomous AI Train Traffic, Station Dispatching & Player-Employed AI Workers[/i][/size]
+[size=2]Author: [b]Killermops27[/b] | Version: [b][color=#55DD55]0.2.10 (Alpha)[/color][/b][/size]
 
-[url=https://github.com/Killermops27/dv-ai-traffic][b]GitHub Repository[/b][/url] • [url=https://github.com/Killermops27/dv-ai-traffic/releases/tag/v0.2.9][b]Latest Release[/b][/url] • [url=https://github.com/Killermops27/dv-ai-traffic/issues][b]Report a Bug[/b][/url] • [url=https://www.nexusmods.com/derailvalley/mods/1685][b]Nexus Mods #1685[/b][/url]
+[url=https://github.com/Killermops27/dv-ai-traffic][b]GitHub Repository[/b][/url] • [url=https://github.com/Killermops27/dv-ai-traffic/releases/tag/v0.2.10][b]Latest Release[/b][/url] • [url=https://github.com/Killermops27/dv-ai-traffic/issues][b]Report a Bug[/b][/url] • [url=https://www.nexusmods.com/derailvalley/mods/1685][b]Nexus Mods #1685[/b][/url]
 [/center]
 
 [quote]
@@ -12,37 +12,45 @@ Report reproducible bugs on our [url=https://github.com/Killermops27/dv-ai-traff
 [/quote]
 
 [quote]
-[center][size=3][color=#FFB833][b]📢 RELEASE NOTICE: v0.2.9 PULLED FORWARD FOR URGENT FIXES[/b][/color][/size][/center]
-This release was [b]pulled forward ahead of schedule to deliver urgent fixes[/b] for signaling, double-track right-hand running, DM3/thermal physics, MU lighting, and AI worker stability. Because of this expedited release, [b]not all new features originally planned for 0.2.9 made it in[/b] — remaining Phase 2 worker features (including in-game UI selection for Multi-Stop Itineraries, Intermediate Tail-Cut Wagon Drop-Offs, Diegetic Station Paperwork / Itinerary Sheets, and full Autonomous Run-Around / Reverse Shoving) have been deferred to the next update.
+[center][size=3][color=#55DD55][b]🎉 MILESTONE: PHASE 2 (AI WORKERS) IS NOW FEATURE-COMPLETE IN v0.2.10![/b][/color][/size][/center]
+v0.2.10 completes the entire [b]Phase 2: Player-Employed AI Worker[/b] feature suite — introducing [b]3D Station Dispatch Consoles[/b], physical [b]Itinerary Sheets[/b], [b]Multi-Stop Itineraries[/b], [b]Intermediate Tail-Cut Set-Outs[/b], [b]Autonomous Locomotive Run-Arounds & Reverse Shoves[/b], and [b]Standalone Comms Radio Run-Around Orders[/b] alongside major routing, signaling, and DM3 upgrades.
 [/quote]
 
-[size=4][b][color=#FFB833]✦ What's New in Version 0.2.9[/color][/b][/size]
-
+[size=4][b][color=#FFB833]✦ Phase 2 Spotlight: Player-Employed AI Workers[/color][/b][/size]
+Hire AI engineers to operate your consists across the valley using either the [b]Comms Radio (AI Worker mode)[/b] or the new [b]3D Station Dispatch Console[/b] on every station office desk:
 [list]
-[*][b]Signaling Classification & Contention Storm Fixes:[/b] Fixed combined Main/Entry masts (e.g. OWC Entry Signal A), added world-load/toggle signal index invalidation with post-load rescans, fixed aspect display labels, and added a 5s failure cooldown to stop per-tick DVSignals reservation storms.
-[*][b]Right-Hand Running & CW–OWC Routing Fixes:[/b] Separated 0.8m diamond crossings (0.35m merge threshold) from phantom degree-4 nodes, enabled safe same-direction following on paired right-hand double tracks, added proactive right-hand corridor realignment, prevented wrong-way parallel spawns, and fixed corridor token leaks.
-[*][b]Destination Exit Signal & Two-Open-Sided Track Stopping:[/b] Arriving trains now detect and brake cleanly before destination exit signals and forward switches instead of rolling past into the throat.
-[*][b]DM3 Gearbox, 65 km/h Cap & Thermal Protection:[/b] Fixed DM3 A2–B2 gear snap-back, froze hill-stagnation timers during DM3 shifts, capped DM3 speed at 65 km/h, added universal thermal throttle cut (>= 95°C) and dynamic brake thermal cutoff (> 90°C), and fixed false job completion on permanent hill stalls.
-[*][b]MU Headlight Cross-Talk & Terminal Parked Latch:[/b] Stopped MU-connected trailing helper locomotives from extinguishing the lead locomotive's forward headlights at night, and eliminated per-frame reverser/headlight servo ping-pong on parked consists.
-[*][b]AI Worker Cancellation Refunds & Multi-Stop Architecture [i](Multi-Stop Not Selectable In-Game Yet)[/i]:[/b] Added a 10s/25m 100% grace window and pro-rated mid-transit cancellation refunds for AI Workers. The underlying multi-stop itinerary & non-blocking waypoint departure system is implemented as backend architecture only and [b]cannot be selected in-game yet[/b] (in-game dispatch remains single A-to-B hauls until the next update).
-[*][b]Valley-Wide Comms Radio Worker Channel:[/b] Monitor active worker trains remotely from anywhere on the map, issue in-flight orders ([i]Resume Run[/i], [i]Hold at Next Loop[/i], [i]Emergency Stop[/i]), and resolve 30s blocked-track alerts via the Escalation Menu.
-[*][b]In-Cab Co-Pilot Touch-to-Yield & Destination Congestion Staging:[/b] Moving cab controls hands authority cleanly to the player (re-engage smoothly with [b]Ctrl+A[/b] or Comms Radio), caps slip/stall fuel/oil/sand burn, and safely holds workers outside occupied destination throats with Comms Radio warning pings.
+[*][b]3D Station Dispatch Consoles & Diegetic Itinerary Sheets:[/b] Plan multi-leg routes at any station desk with [b]1-Click Auto-Fill from Coupled Jobs[/b] and live async route, turnaround, and fee previews. Print a physical [b]Itinerary Sheet[/b], carry it to your locomotive, and activate it in the cab (pin/drop, left-click, or via Comms Radio).
+[*][b]Multi-Stop Itineraries & Tail-Cut Wagon Drop-Offs:[/b] Chain multiple destinations with timed dwells or manual Comms Radio holds. Workers can uncouple and drop trailing wagon cuts on double-ended intermediate tracks with automatic switch clearance checks, single-handbrake securing, angle cock isolation, and brake pipe recharge verification.
+[*][b]Autonomous Locomotive Run-Around & Reverse Shove:[/b] If your locomotive is facing the wrong way or a loop turnaround is shorter by 500m+, workers automatically secure the cut, uncouple the traction set (including slugs), run around via an unoccupied parallel loop, recouple at <= 5 km/h, and depart. Supports bounded On-Sight Reverse Shoves (<= 15 km/h) and [b]Destination Reverse Shoves[/b] into stub/dead-end sidings.
+[*][b]Standalone Run-Around Order ($150):[/b] Need your locomotive swapped to the other end of a consist without hiring a full haul? Aim the Comms Radio at any idle consist and order a [b]Standalone Run-Around[/b] — the AI runs around the cut, secures it, and returns 100% manual control.
+[*][b]Valley-Wide Comms Radio Fleet Channel & In-Flight Orders:[/b] Monitor every active Worker Train remotely from anywhere on the map with live status tags ([i]RUN-AROUND[/i], [i]SHOVING[/i], [i]SET-OUT[/i], [i]STAGING[/i]). Issue remote commands ([i]Resume Run[/i], [i]Change Dest. Track[/i], [i]Hold at Next Loop[/i], [i]Emergency Stop[/i], or [i]Cancel Task[/i] with a 10s/25m 100% grace window and pro-rated refunds) and resolve 30s blocked-track alerts.
+[*][b]In-Cab Co-Pilot Touch-to-Yield & Congestion Staging:[/b] Hop into an active worker cab and move any control lever to take manual control instantly; re-engage AI driving smoothly with [b]Ctrl+A[/b] or Comms Radio. Workers also audit destination tracks within 2,000m and stage cleanly outside occupied throats with Comms Radio alert pings.
 [/list]
 
-[size=4][b][color=#FFB833]✦ Core Features Overview[/color][/b][/size]
-
-[b][color=#55DD55]1. Player-Employed AI Workers (Phase 2)[/color][/b]
+[size=4][b][color=#FFB833]✦ What's New in Version 0.2.10[/color][/b][/size]
 [list]
-[*][b]Point-to-Point Delivery:[/b] Hire AI engineers via the Comms Radio ([b]AI Worker[/b] mode) to haul assembled consists from Station A to Station B.
-[*][b]Dynamic Clear Siding Auto-Selection:[/b] Evaluates receiving/yard tracks at destination for length and clearance before dispatch.
-[*][b]Realistic Economy & Automation:[/b] Charges distance/tonnage wages, connects air hoses, releases handbrakes, starts engines, and returns 100% control upon arrival.
+[*][b]Phase 2 Complete:[/b] Added 3D Station Dispatch Consoles, physical Itinerary Sheets, Multi-Stop Itineraries, Intermediate Tail-Cut Set-Outs, Autonomous Run-Arounds, Destination Reverse Shoves, Standalone Run-Around Orders, and In-Flight Destination Track Changes.
+[*][b]Proactive Worker Yield & Multi-Corridor T-Junctions:[/b] Ambient trains proactively yield passing loops/corridors to Worker Train route intent, corridor tokens now span 3-way T-junctions, and trains can yield-reverse on double-track corridors.
+[*][b]Transient AI Pass-Through & Right-Hand Routing Fixes:[/b] Healthy moving AI on single track and throats now incurs a soft path cost instead of triggering multi-km detours; excluded short [--] yard stubs/Wye wedges from double-track pairing, enabled Goods Factory C-03-LP through-routing, fixed HB–CS routing, and enclosed military bases topologically.
+[*][b]DM3 Load-Dependent Shifting & Physics Polish:[/b] Calibrated DM3 gear shifts to load and physical 1000-RPM gear speeds, improved brake slew symmetry, FSM hysteresis, cruise grade feed-forward, and observed-failure sanding.
+[*][b]Lighting, Cleanup & Stability:[/b] Added twilight headlight hysteresis, lit swapped lead cabs after run-arounds, seated flatbed EOT markers, added derailed AI auto-cleanup, enforced one handbrake per cut, removed obsolete Ride-Along toggle checks, and fixed a Steam running-state hang on exit.
 [/list]
 
-[b][color=#55DD55]2. Autonomous AI Traffic & Signaling[/color][/b]
+[size=4][b][color=#FFB833]✦ Core Traffic & Physics Features (Tier 1)[/color][/b][/size]
 [list]
-[*][b]Realistic Train Operations:[/b] Closed-loop PID throttle/brake regulation, speed profile calculations, Bezier curve evaluation, and powertrain thermal protection.
-[*][b]DVSignals Interlocking:[/b] Respects physical German H/V signals, block reservations, player right-of-way, and single-track corridor tokens.
-[*][b]Deadlock Immunity:[/b] Passing siding holds, dynamic alternate siding repathing, and safe 5-minute stuck-train despawn safeguards.
+[*][b]Living Valley Traffic:[/b] Autonomous freight and passenger consists circulate across island industry corridors, segregated from your career debt ledger.
+[*][b]DVSignals Interlocking & Right-Hand Running:[/b] Obeys German H/V signals, block reservations, player right-of-way, atomic single-track corridor tokens, and universal right-hand double-track running.
+[*][b]Realistic Physics & Protection:[/b] Closed-loop PID throttle/brake control, curve tail-speed protection, active Wheel Slide Protection (WSP), 5-stage wet hill-start machine, MU helper cabling/controls, and powertrain thermal protection.
+[*][b]Deadlock & Mod Compatibility:[/b] Passing loop holds, yield-reverse maneuvers, 5-minute deadlock despawn for ambient trains (workers exempt), plus full support for [b]Persistent Jobs[/b], [b]ZCouplers[/b], and [b]Double Track[/b].
+[/list]
+
+[size=4][b][color=#FFB833]✦ Upcoming Roadmap[/color][/b][/size]
+[list]
+[*][b][color=#FFD166]Phase 3 — Player Intent & Dispatch Signaling (Next Up):[/color][/b]
+  [i]Already active:[/i] Proactive worker yield & type-driven signal classification.
+  [i]Upcoming:[/i] [b]Player Intent Broadcast[/b] (declare your route & priority from the cab/radio so ambient traffic clears outer loops ahead of you), [b]Interactive Dispatcher Tablet / Map UI[/b], [b]DVSignals Strict Mode[/b] support, [b]Wayside Dispatch Telephones[/b], [b]Timetable Schedule Manager[/b], and [b]Spoken Cab Voice Lines / Radio Chatter[/b].
+[*][b][color=#7EC8E3]Phase 4 — Autonomous Yard Shunting & Classification (Planned):[/color][/b]
+  Autonomous ambient yard switchers sorting and classifying rolling stock, plus [b]Worker Shunting & Spotting Orders[/b] to break down consists and spot individual cuts into loading/unloading tracks — 100% native with seamless [i]Self Shunter[/i] coexistence.
 [/list]
 
 [size=4][b][color=#FFB833]✦ Requirements & Installation[/color][/b][/size]
@@ -54,4 +62,4 @@ This release was [b]pulled forward ahead of schedule to deliver urgent fixes[/b]
 [*][b]Persistent Jobs[/b] ([b]Fully Compatible & Supported![/b])
 [/list]
 
-[b]Install:[/b] Download [b]AITraffic-v0.2.9.zip[/b] and drop into UMM, or extract into [i]Derail Valley/Mods/[/i].
+[b]Install:[/b] Download [b]AITraffic-v0.2.10.zip[/b] and drop into UMM, or extract into [i]Derail Valley/Mods/[/i].

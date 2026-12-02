@@ -25,13 +25,14 @@ An autonomous AI train traffic, timetable dispatching, and player-employed AI wo
 
 ## 🚂 Key Features & Architecture
 
-### 1. 👷 Player-Employed AI Worker System (Phase 2)
-- **Point-to-Point Haul Tasks:** Dispatch **Worker Trains** to haul your assembled consists on **Haul Tasks** from station to station across the valley map.
-- **Diegetic Comms Radio Dispatch:** Equipped with a dedicated **AI Worker Mode** on the Comms Radio (cyan laser beam). Aim at any locomotive to inspect train car count, total length (meters), and mass (metric tons), cycle destination stations and arrival tracks via the scroll wheel, and pull the trigger to dispatch!
-- **Auto Clear Siding Selection:** Evaluates candidate Inbound (`-I` / `transferIn`) and Storage (`-S`) yard tracks at the destination station, verifying length ($\ge \text{consist} + 25\text{m}$), clearance (`!IsTrackOccupied`), and path navigability before selecting.
-- **Dynamic Economy & Dispatch Fee:** Computes realistic dispatch fees based on route distance and consist weight ($\text{Base } \$300 + \$0.06/\text{meter} + \$0.35/\text{ton}$), deducting fees directly from the player's wallet with an audio cash register chime.
-- **Consist Automation & Despawn Immunity:** Automatically locks couplers, connects air hoses, sets cock levers, releases handbrakes across the consist, and starts prime movers. Flagged with despawn immunity (`IsWorkerDriven = true`).
-- **Terminus Handover:** Halts on the target destination track, sets the parking handbrake, removes the AI driver component, and displays an on-screen toast banner returning 100% manual control to the player.
+### 1. 👷 Player-Employed AI Worker System (Phase 2 — Feature Complete)
+- **3D Station Dispatch Consoles & Diegetic Itinerary Sheets:** Desk-flush 3D Dispatch Terminals in every station office let you build multi-stop itineraries with **1-Click Auto-Fill from Coupled Jobs** and live async route, turnaround, and fee previews. Print physical **Itinerary Sheets** and activate them by pinning/dropping them in the cab, left-clicking in-cab, or via Comms Radio.
+- **Multi-Stop Itineraries & Tail-Cut Wagon Drop-Offs:** Chain multiple stops with timed dwells or manual holds, and uncouple trailing wagon cuts onto double-ended intermediate tracks with automatic switch clearance checks, single-handbrake securing, angle cock isolation, and brake pipe recharge verification.
+- **Autonomous Locomotive Run-Around & Reverse Shove:** Workers automatically uncouple the Head-End Traction Set (including `DE6 Slug` units), run around via an unoccupied parallel loop, recouple at `<= 5 km/h`, and depart whenever forward travel is blocked or opposite-way travel is shorter by `>= 500m`. Supports bounded On-Sight Reverse Shoves (`<= 15 km/h`) and **Destination Reverse Shoves** into dead-end/stub sidings.
+- **Standalone Run-Around Order:** Aim the Comms Radio at any idle consist and order a **Standalone Run-Around** (`$150` default flat fee) without creating a Haul Task.
+- **Valley-Wide Comms Radio Fleet Channel & In-Flight Orders:** Monitor active Worker Trains anywhere on the map with live telemetry (`RUN-AROUND`, `SHOVING`, `SET-OUT`, `STAGING`), issue remote orders (*Resume Run*, *Change Dest. Track*, *Hold at Next Loop*, *Emergency Stop*, *Cancel Task* with a 10s/25m 100% grace window and pro-rated refunds), and resolve 30s blocked-track alerts.
+- **In-Cab Co-Pilot Touch-to-Yield & Destination Congestion Staging:** Moving any primary cab control yields authority seamlessly to the player; resume AI driving smoothly (`Ctrl+A` or Comms Radio). Workers also audit destination tracks within 2,000m and stage cleanly outside occupied station throats.
+- **Auto Clear Siding Selection & Dynamic Economy:** Evaluates candidate Inbound (`-I` / `transferIn`) and Storage (`-S`) yard tracks sorted by station office proximity (`>= consist + 25m`, strict zero occupancy), computes distance/tonnage wages ($\text{Base } \$300 + \$0.06/\text{meter} + \$0.35/\text{ton}$), automates hoses/cocks/handbrakes/MU cables/engines, exempts workers from deadlock despawns, and hands back 100% manual control upon terminus arrival.
 
 ### 2. 🧠 Autonomous Virtual Engineer (`AIEngineer`)
 - **Closed-Loop Speed Regulation:** Custom PID controllers modulate throttle, dynamic braking, and independent/train air brakes to track dynamic target velocities smoothly across varying terrain and gradients.
@@ -57,8 +58,7 @@ An autonomous AI train traffic, timetable dispatching, and player-employed AI wo
 - **False Green Rejection:** AI engineers verify that upcoming switches within a signal's governing block are physically aligned before trusting a green aspect. Misaligned routes enforce an immediate 0 km/h stop line 15m before the signal.
 - **Whole-Trainset Switch Straddle Interlocking:** Evaluates entire consists across switches (`inBranch` and all `outBranches`). Switches are strictly locked against throwing while any car body or bogie is straddling switch points, preventing switch splits and derailments.
 - **Single-Track Corridor Protection:** Evaluates single-track corridors ahead of passing loops. If an opposing train is detected downstream, the train holds safely inside the passing loop outside the switch fouling envelope (with a 45m buffer) until the corridor clears.
-- **Direction-Aware Corridor Arbitration:** Distinguishes opposing trains from same-direction followers, allowing consecutive trains to proceed smoothly without deadlock.
-- **Ride-Along Mode:** Ride along as a passenger in an AI train cab or nearby track without triggering occupancy stop sensors.
+- **Direction-Aware Corridor Arbitration:** Distinguishes opposing trains from same-direction followers, allowing consecutive trains to proceed smoothly without deadlock, while proactively yielding to approaching Worker Train route intent across multi-corridor T-junctions.
 
 ### 4. 🗺️ Network Pathfinding & Yard Protection
 - **Forward Angular Continuity:** Enforces vector travel continuity (`alignment <= 0.0f`), strictly eliminating acute-angle hairpin U-turns (> 90 degrees) across switch frogs.
@@ -101,19 +101,15 @@ Built with cross-mod interoperability in mind:
 
 ## 🎮 Controls & Operation Guide
 
-### Diegetic Comms Radio (AI Worker Mode)
-1. Equip the **Comms Radio** from your inventory.
-2. Cycle modes until you reach **AI Worker Mode** (indicated by a cyan targeting laser beam).
-3. **Target Locomotive:** Aim at the locomotive you wish to dispatch. The LCD screen displays the loco ID, car count, train length (m), and total mass (t).
-4. **Select Destination:** Rotate the **Scroll Wheel** to cycle through valley stations and arrival tracks (or select `[Auto Clear Siding]` to let the AI automatically pick an empty track).
-5. **Dispatch:** Pull the **Trigger**. The system verifies route navigability, deducts the **Dispatch Fee** with a cash register chime, and dispatches the **Worker Train**!
-6. **Task Cancellation:** To cancel an active **Haul Task** and regain immediate manual control, target the locomotive again (or open **Active Fleet**), open **In-Flight Commands**, and select **Cancel Task**.
+### Diegetic Comms Radio & Station Dispatch Console
+1. **Quick Point-to-Point or Standalone Run-Around (Comms Radio):** Equip the **Comms Radio**, cycle to **AI Worker Mode** (cyan laser beam), aim at any locomotive to inspect length/mass, scroll to pick a destination (or `[Auto Clear Siding]`) or choose **Standalone Run-Around**, and pull the trigger to dispatch.
+2. **Multi-Stop & Tail-Cut Planning (Station Dispatch Console):** Use the **3D Dispatch Console** on any station office desk to configure multi-stop itineraries, intermediate tail-cut set-outs, or **1-Click Auto-Fill from Coupled Jobs**, print an **Itinerary Sheet**, and activate it inside the locomotive cab or via Comms Radio.
+3. **In-Flight Fleet Control & Co-Pilot:** Open **Active Fleet** on the Comms Radio from anywhere on the map to monitor telemetry or issue orders (*Resume Run*, *Change Dest. Track*, *Hold at Next Loop*, *Emergency Stop*, *Cancel Task*). Step into a worker cab and move any control lever to take manual control, then press <kbd>Ctrl</kbd> + <kbd>A</kbd> (configurable in `settings.ini`) or use Comms Radio to resume AI driving.
 
 ### Unity Mod Manager & HUD Overlays
 - Press <kbd>Ctrl</kbd> + <kbd>F10</kbd> to open Unity Mod Manager and configure mod settings.
 - Toggle **Debug HUD** to view real-time train status, current speed, PID output, and limiting speed factors.
 - Use **[ 3D Locos ]** to toggle overhead floating nameplates.
-- Use **[ Ride-Along ]** to enter passenger mode when boarding AI locomotives.
 
 ---
 
@@ -134,7 +130,7 @@ Built with cross-mod interoperability in mind:
 
 ## 🛠️ Installation
 
-1. Download the latest **`AITraffic-v0.2.9.zip`** from the **[Releases](https://github.com/Killermops27/dv-ai-traffic/releases)** section or **[Nexus Mods](https://www.nexusmods.com/derailvalley/mods/1685)**.
+1. Download the latest **`AITraffic-v0.2.10.zip`** from the **[Releases](https://github.com/Killermops27/dv-ai-traffic/releases)** section or **[Nexus Mods](https://www.nexusmods.com/derailvalley/mods/1685)**.
 2. Install via **Unity Mod Manager (UMM)**:
    - Drag and drop the downloaded `.zip` file directly into the UMM **Mods** tab, **OR**
    - Extract the `.zip` archive into your `Derail Valley/Mods/` folder so that `Info.json` is located at:
@@ -166,13 +162,19 @@ Built with cross-mod interoperability in mind:
 
 ---
 
-## 🗺️ Roadmap & Goals
+## 🗺️ Roadmap & Upcoming Phases
 
-- [ ] Interactive dispatcher map / tablet overview for live train monitoring.
-- [ ] Timetable schedule manager with customizable station dwell times.
-- [ ] Expanded AI communication (horns at grade crossings, cab lighting, radio alerts).
-- [ ] Full shunting yard automation and car classification movements.
-- [ ] Performance profiling and chunk-based train LOD physics suspension.
+- **Phase 1 & 2 (Complete in v0.2.10):** Autonomous Ambient Traffic, DVSignals interlocking, Right-Hand Running, and the complete Player-Employed AI Worker suite (Station Dispatch Consoles, Itinerary Sheets, Multi-Stop Itineraries, Tail-Cut Set-Outs, Run-Arounds & Reverse Shoves, Co-Pilot Touch-to-Yield, and Valley-Wide Fleet Radio).
+- **Phase 3 — Player Intent & Dispatch Signaling *(Next Up)*:**
+  - [x] Proactive worker route-intent yielding & type-driven signal classification.
+  - [ ] **Player Intent Broadcast:** Cab/radio transmitter to declare intended player route and priority ahead of departure.
+  - [ ] **Proactive Outer Loop Holding:** Ambient traffic holding at outer passing loops in advance for declared player runs.
+  - [ ] **Interactive Dispatcher Tablet / Map UI:** Visual valley-wide route reservations, signal setting, and live traffic monitoring.
+  - [ ] **DVSignals Strict Mode Support & Wayside Dispatch Telephones:** Full "Require Reserving Signals to Clear" support and station phone booths.
+  - [ ] **Timetable Schedule Manager & Spoken Radio/Cab Chatter:** Configurable station dwell schedules and diegetic worker voice callouts.
+- **Phase 4 — Autonomous Yard Shunting & Classification *(Planned)*:**
+  - [ ] **Automated Yard Switchers & Car Classification:** Ambient switchers sorting and classifying yard cars natively.
+  - [ ] **Worker Shunting & Spotting Orders:** Break down consists and spot individual wagon cuts onto designated loading/unloading tracks.
 
 ---
 
